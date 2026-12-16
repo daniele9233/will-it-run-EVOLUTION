@@ -1,0 +1,23 @@
+[package]
+name = "kikkoderiso-prism"
+version = "0.3.0"
+description = "Prism desktop app"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "~2.13.1", features = [] }
+base64 = "0.22"
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+tauri-plugin-dialog = "2"
+walkdir = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = "s"
+strip = true

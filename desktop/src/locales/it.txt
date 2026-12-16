@@ -1,0 +1,483 @@
+# kikkoderiso
+Transformer ||| Transformer
+Tokenizer ||| Tokenizer
+Embeddings ||| Embedding
+Sampling ||| Campionamento
+Runtime ||| Runtime
+Retrieval ||| Ricerca
+Module ||| Modulo
+Function ||| Funzione
+Parameter ||| Parametro
+Home ||| Home
+Chat ||| Chat
+Images ||| Immagini
+Videos ||| Video
+Memory ||| Memoria
+Explore the layers of the interactive diagram ||| Esplora i livelli del diagramma interattivo
+Write a message and attach photos or videos ||| Scrivi un messaggio e allega foto o video
+Compose an image prompt with visual references ||| Descrivi l’immagine e aggiungi riferimenti visivi
+Prepare keyframes and describe the movement ||| Prepara i fotogrammi chiave e descrivi il movimento
+Browse projects and their notes ||| Sfoglia i progetti e le relative note
+Preview ||| Anteprima
+Skip intro ||| Salta introduzione
+New context ||| Nuovo contesto
+Attention ||| Attenzione
+Vector ||| Vettore
+Probability ||| Probabilità
+Tokens ||| Token
+The tokenizer splits the prompt into pieces. Each piece gets an ID. A leading dot marks a space. ||| Il tokenizer divide il prompt in parti e assegna un ID a ciascuna. Il punto iniziale indica uno spazio.
+Embedding ||| Embedding
+The ID points to a vector. Here we show eight numbers per token. Select a piece to compare its values. ||| L’ID identifica un vettore. Qui mostriamo otto numeri per token. Seleziona un token per confrontare i valori.
+Each token can use earlier tokens. Attention weights how much they contribute to its representation at each layer. ||| Ogni token può usare i precedenti. A ogni livello, l’attenzione pesa quanto ciascuno contribuisce alla sua rappresentazione.
+The last position gives a score for every possible next token. Softmax turns these scores into probabilities. ||| Dall’ultima posizione si ricava un punteggio per ogni possibile token successivo. La funzione softmax converte i punteggi in probabilità.
+Choice ||| Scelta
+Here the most likely token wins unless you pick another one. It joins the context and the cycle begins again. ||| Qui vince il token più probabile, salvo una tua scelta diversa. Il token entra nel contesto e il ciclo ricomincia.
+How it works ||| Come funziona
+End of sequence ||| Fine sequenza
+The example ends here. A model can stop when it emits a special end token or reaches a length limit. ||| L’esempio finisce qui. Un modello può fermarsi quando genera un token di fine sequenza o raggiunge un limite di lunghezza.
+About the simulation ||| Come funziona la simulazione
+Selected token ||| Token selezionato
+Next token ||| Prossimo token
+Pick a token to change the continuation. ||| Scegli un token per cambiare il seguito.
+Generated text ||| Testo generato
+Review prediction ||| Rivedi previsione
+Previous stage ||| Fase precedente
+Next stage ||| Fase successiva
+Replay ||| Ripeti
+Generation stage ||| Fase di generazione
+Simulation ||| Simulazione
+Cycle ||| Ciclo
+Inside an LLM ||| Dentro un LLM
+Examples ||| Esempi
+Your prompt ||| Il tuo prompt
+Write a prompt… ||| Scrivi un prompt…
+Run ||| Avvia
+From tokens to the next prediction ||| Dai token alla previsione successiva
+A real LLM learns from text. It uses its vocabulary, learned vectors and attention layers to estimate probabilities for the next token. ||| Un LLM impara dai testi. Usa il vocabolario, i vettori appresi e i livelli di attenzione per stimare le probabilità del token successivo.
+This offline demo splits words and punctuation, assigns sample IDs and vectors, and uses a small set of weighted rules for four possible continuations. The light paths illustrate the idea. ||| Questa demo offline separa parole e punteggiatura, assegna ID e vettori di esempio e usa poche regole con pesi per proporre quattro continuazioni. I percorsi luminosi illustrano il meccanismo.
+Choosing the highest probability is greedy decoding. Sampling can produce a different token. Try choosing one manually. ||| Scegliere sempre il token più probabile è una strategia chiamata decodifica greedy. Con il campionamento può uscire un token diverso. Qui puoi sceglierlo a mano.
+Graph ||| Grafo
+LLM ||| LLM
+Run a prompt, pause at a stage and choose another token to change the continuation. ||| Scrivi un prompt, fermati su una fase e scegli un altro token per cambiare il seguito.
+Search for a node or drag it. Choose a starting point and select a second node to trace their shortest path. ||| Cerca un nodo o trascinalo. Scegli un punto di partenza e poi un secondo nodo per tracciare il percorso più breve.
+Search nodes… ||| Cerca nodi…
+Matches ||| Risultati
+Selected node ||| Nodo selezionato
+Center node ||| Centra nodo
+{n} links ||| {n} legami
+Neighbors ||| Vicini
+Path ||| Percorso
+Shortest path ||| Percorso più breve
+{n} hops ||| {n} passaggi
+Select another node on the map or search for it above. ||| Seleziona un altro nodo sulla mappa o cercalo qui sopra.
+No path in the visible groups. ||| Nessun percorso nei gruppi visibili.
+Connected nodes ||| Nodi collegati
+Show all ||| Mostra tutti
+Show less ||| Mostra meno
+Communities ||| Comunità
+Drag nodes or the map. Scroll to zoom. ||| Trascina un nodo o la mappa. Usa la rotella per lo zoom.
+Zoom out ||| Riduci
+Zoom in ||| Ingrandisci
+Fit map ||| Adatta mappa
+Interactive project graph ||| Grafo interattivo del progetto
+Demo ||| Demo
+Nodes ||| Nodi
+Links ||| Legami
+Groups ||| Gruppi
+Project graph ||| Grafo del progetto
+Sample project ||| Progetto di esempio
+Trace path ||| Traccia percorso
+Close path ||| Chiudi percorso
+Choose a photo. ||| Scegli una foto.
+Choose a video. ||| Scegli un video.
+Choose a photo or video. ||| Scegli una foto o un video.
+Skipped {file}. {hint} ||| File ignorato • {file}. {hint}
+Drop photos and videos here ||| Rilascia qui foto e video
+Dismiss ||| Chiudi
+Select photos and videos ||| Seleziona foto e video
+This browser cannot display the file. Try another format. ||| Il browser non può mostrare il file. Prova un altro formato.
+Local preview ||| Anteprima locale
+Photo ||| Foto
+Video ||| Video
+Close preview ||| Chiudi anteprima
+Previous file ||| File precedente
+Next file ||| File successivo
+Remove ||| Rimuovi
+Attached files ||| File allegati
+Preview {file} ||| Anteprima di {file}
+Remove {file} ||| Rimuovi {file}
+Clone a site ||| Clona sito
+Hardware ||| Hardware
+Models ||| Modelli
+Benchmarks ||| Benchmark
+Arena ||| Arena
+Downloads ||| Download
+Sessions ||| Sessioni
+Logs ||| Log
+Guide ||| Guida
+Settings ||| Impostazioni
+Terminal ||| Terminale
+Replay intro ||| Rivedi introduzione
+Import files ||| Importa file
+Sections ||| Sezioni
+Full screen ||| Schermo intero
+Find a section ||| Cerca una sezione
+Close ||| Chiudi
+No sections found. ||| Nessuna sezione trovata.
+Verify ||| Verifica
+INPUT ||| INGRESSO
+OUTPUT ||| USCITA
+Selected layer ||| Livello selezionato
+Signal ||| Segnale
+64 bands ||| 64 bande
+Layer spine ||| Sequenza livelli
+Light matrix ||| Matrice luminosa
+Paths ||| Percorsi
+Fibers ||| Fibre
+Tree ||| Albero
+Animation sequence ||| Sequenza animazione
+Frame ||| Fotogramma
+Axial ||| Assiale
+Exploded ||| Esplosa
+Labels ||| Etichette
+Interactive network. Drag to rotate and scroll to zoom. ||| Rete interattiva. Trascina per ruotare e usa la rotella per lo zoom.
+Click to select ||| Clic per selezionare
+Phase ||| Fase
+Layers ||| Livelli
+View ||| Vista
+Zoom ||| Zoom
+Adjust view ||| Regola vista
+40 hybrid layers ||| 40 livelli ibridi
+4 streams ||| 4 flussi
+Brightness ||| Luminosità
+Reset view ||| Ripristina vista
+Active paths ||| Percorsi attivi
+Previous frame ||| Fotogramma precedente
+Next frame ||| Fotogramma successivo
+Pause ||| Pausa
+Play ||| Riproduci
+Speed ||| Velocità
+steps/s ||| passi/s
+Export PNG ||| Esporta PNG
+Offline ||| Offline
+Model ||| Modello
+Catalog ||| Catalogo
+No model selected ||| Nessun modello selezionato
+Parameters ||| Parametri
+Precision ||| Precisione
+Context ||| Contesto
+Load ||| Uso
+Not measured ||| Nessuna misura
+Reserved ||| Riservata
+Animation time ||| Tempo animazione
+Monitor ||| Monitor
+Animation ||| Animazione
+Duration ||| Durata
+Playing ||| In corso
+Paused ||| In pausa
+Output ||| Uscita
+Answer ||| Risposta
+Restart animation ||| Riavvia animazione
+Session ||| Sessione
+Write a message… ||| Scrivi un messaggio…
+Describe the shot and the camera movement… ||| Descrivi l’inquadratura e il movimento della camera…
+Describe the subject, lighting and composition… ||| Descrivi il soggetto, la luce e la composizione…
+Describe the layout and interactions… ||| Descrivi la struttura e le interazioni…
+Chat mode ||| Modalità chat
+Source ||| Origine
+Video prompt ||| Prompt video
+Image prompt ||| Prompt immagine
+Text ||| Testo
+Keyframes ||| Fotogrammi chiave
+Reference ||| Riferimento
+Address ||| Indirizzo
+Screenshot ||| Screenshot
+You ||| Tu
+Local chat ||| Chat locale
+Choose an existing folder with an absolute path. ||| Indica il percorso assoluto di una cartella esistente.
+This model is no longer available. Scan the model folder again. ||| Questo modello non è più disponibile. Rileggi la cartella dei modelli.
+llama-server was not found. Configure a local runtime to chat. ||| llama-server non trovato. Configura un motore locale per usare la chat.
+The model took too long to load. ||| Il caricamento del modello ha superato il tempo disponibile.
+The conversation is too long. Start a new chat or shorten the message. ||| La conversazione è troppo lunga. Avvia una nuova chat o accorcia il messaggio.
+A response is already in progress. ||| È già in corso una risposta.
+The local model disconnected before completing the response. ||| Il modello locale si è scollegato prima di completare la risposta.
+The model returned no text. Try a shorter prompt or another model. ||| Il modello non ha restituito testo. Prova un prompt più breve o un altro modello.
+Loading model… ||| Caricamento modello…
+Generating response… ||| Generazione in corso…
+Stopping… ||| Arresto in corso…
+Starting local chat… ||| Avvio della chat locale…
+Response stopped. ||| Risposta interrotta.
+New chat ||| Nuova chat
+Model folder ||| Cartella dei modelli
+Scan models ||| Cerca modelli
+Conversation ||| Conversazione
+Scanning models… ||| Ricerca dei modelli…
+No GGUF models found. Open Model folder to choose a directory. ||| Nessun modello GGUF trovato. Apri Cartella dei modelli per scegliere una directory.
+Select a model and write a message. ||| Seleziona un modello e scrivi un messaggio.
+Stop response ||| Ferma risposta
+Send message ||| Invia messaggio
+Write a message. ||| Scrivi un messaggio.
+No supported text files found. ||| Nessun file di testo supportato trovato.
+Project context ||| Contesto progetto
+Choose project folder ||| Scegli cartella progetto
+Public GitHub repository ||| Repository GitHub pubblico
+Project file ||| File del progetto
+Add to chat ||| Aggiungi alla chat
+Local MCP endpoint, or leave empty for the Blender add-on ||| Endpoint MCP locale. Lascia vuoto per il componente aggiuntivo Blender.
+Blender scene added to the chat context. ||| Scena Blender aggiunta al contesto della chat.
+Read scene ||| Leggi scena
+Reading context. ||| Lettura del contesto in corso.
+Preparing attachments. ||| Preparazione degli allegati.
+Vision ||| Visione
+Text only ||| Solo testo
+Last measured ||| Ultima misurazione
+Estimated ||| Stima
+Speed estimate pending ||| Velocità da misurare
+Attachments and context ||| Allegati e contesto
+Videos are sent as three sampled frames, without audio. ||| Di ogni video vengono inviati tre fotogrammi, senza audio.
+Drop files here to attach them. ||| Trascina qui i file da allegare.
+Idle ||| Inattivo
+Prompt progress ||| Avanzamento prefill
+This model has no available vision projector. Select a vision model or remove the images and video. ||| Per questo modello manca un proiettore visivo compatibile. Scegli un modello con visione o rimuovi immagini e video.
+Too many visual attachments for this conversation. ||| Troppi allegati visivi per questa conversazione.
+This image or video could not be decoded. ||| Impossibile leggere questa immagine o questo video.
+Enter a public GitHub repository as owner/repository or a GitHub URL. ||| Indica un repository pubblico come proprietario/repository o un URL di GitHub.
+This repository is too large to list in chat. ||| Il repository contiene troppi file da elencare nella chat.
+The selected project file is unavailable or is not a supported text file. ||| Il file selezionato non è disponibile o non è un file di testo supportato.
+Use a local Streamable HTTP address, such as http://127.0.0.1:8000/mcp. ||| Usa un indirizzo Streamable HTTP locale, ad esempio http://127.0.0.1:8000/mcp.
+Blender is unreachable. Start the BlenderMCP add-on on port 9876 or enter a local MCP endpoint. ||| Blender non è raggiungibile. Avvia il componente aggiuntivo BlenderMCP sulla porta 9876 o indica un endpoint MCP locale.
+This MCP server does not expose a Blender scene tool. ||| Questo server MCP non espone uno strumento per leggere la scena Blender.
+Attach a supported image, video or text file. ||| Allega un’immagine, un video o un file di testo supportato.
+You can attach up to four files per turn. ||| Puoi allegare fino a quattro file per turno.
+Describe the attached files. ||| Descrivi i file allegati.
+Draft ||| Bozza
+Site address ||| Indirizzo del sito
+You can preview your message and attachments here. ||| Qui puoi vedere l’anteprima del messaggio e degli allegati.
+Format ||| Formato
+Open preview ||| Apri anteprima
+Import video ||| Importa video
+Add keyframes ||| Aggiungi fotogrammi chiave
+Import photo ||| Importa foto
+Or drop photos and videos here ||| Oppure trascina qui foto e video
+Attach ||| Allega
+Edit ||| Modifica
+Interface ||| Interfaccia
+Language ||| Lingua
+On ||| Attiva
+Off ||| Disattiva
+Startup ||| Avvio
+Local files ||| File locali
+Files and drafts stay in memory until you reload or close this window. ||| I file e le bozze restano in memoria finché non ricarichi o chiudi la finestra.
+Drag the diagram to rotate it. Scroll to zoom. Select a layer to inspect its paths. ||| Trascina il diagramma per ruotarlo. Usa la rotella per lo zoom. Seleziona un livello per esplorarne i percorsi.
+Write a draft. Use Ctrl+Enter to preview it without sending it. ||| Scrivi una bozza. Premi Ctrl+Invio per vederla in anteprima senza inviarla.
+Drop photos or videos into any tab. Click a thumbnail to open it and use the arrow keys to browse. ||| Trascina foto o video in qualsiasi scheda. Apri una miniatura e usa le frecce per scorrere i file.
+Switch languages, pause the animation or replay the intro. ||| Cambia lingua, metti in pausa l’animazione o rivedi l’introduzione.
+Shortcuts ||| Scorciatoie
+Play / pause ||| Riproduci / pausa
+Space ||| Spazio
+Back to Home ||| Torna alla Home
+Quick guide ||| Guida rapida
+All ||| Tutti
+Local ||| Locali
+Installed ||| Installati
+Size ||| Dimensione
+Fit ||| Compatibilità
+The catalog is offline. ||| Il catalogo è offline.
+Queue ||| In coda
+Completed ||| Completati
+File ||| File
+Progress ||| Progresso
+No downloads to display. ||| Nessun download da mostrare.
+Warnings ||| Avvisi
+Errors ||| Errori
+Time ||| Ora
+Level ||| Livello
+Event ||| Evento
+No events to display. ||| Nessun evento da mostrare.
+Open ||| Aperte
+Archived ||| Archiviate
+Project ||| Progetto
+Date ||| Data
+Status ||| Stato
+No sessions to display. ||| Nessuna sessione da mostrare.
+Projects ||| Progetti
+Notes ||| Note
+Decisions ||| Decisioni
+Name ||| Nome
+Type ||| Tipo
+Updated ||| Aggiornamento
+No project memory is connected. ||| Nessuna memoria di progetto collegata.
+Processor ||| Processore
+Cores ||| Core
+Threads ||| Thread
+Frequency ||| Frequenza
+Graphics card ||| Scheda grafica
+Driver ||| Driver
+Temperature ||| Temperatura
+Capacity ||| Capacità
+Available ||| Disponibile
+Storage ||| Archiviazione
+Drive ||| Unità
+Free ||| Libera
+Hardware scanning is off in this preview. ||| Scansione hardware disattivata in questa anteprima.
+New challenge ||| Nuova sfida
+Ranking ||| Classifica
+Comparison ||| Confronto
+New test ||| Nuovo test
+History ||| Cronologia
+Participants ||| Partecipanti
+Test setup ||| Configurazione test
+Test ||| Test
+Mode ||| Modalità
+Quick ||| Rapida
+Standard ||| Standard
+Full ||| Completa
+Code ||| Codice
+No results to display. ||| Nessun risultato da mostrare.
+Search… ||| Cerca…
+Clear ||| Cancella
+No matches. ||| Nessun risultato.
+Open chat ||| Apri chat
+Connected ||| Collegato
+Blender scene will be read for each message. ||| La chat leggerà la scena Blender a ogni messaggio.
+Connect ||| Collega
+Disconnect ||| Scollega
+Review Blender script ||| Controlla lo script per Blender
+Blender returned: {result} ||| Risposta di Blender · {result}
+Script executed in Blender. ||| Script eseguito in Blender.
+Run script in Blender ||| Esegui lo script in Blender
+On this computer ||| Su questo PC
+Live decode ||| Decode live
+Speed available after a response ||| Velocità disponibile dopo una risposta
+Choose model folder ||| Scegli la cartella dei modelli
+Open Prism Desktop to run local models, GitHub and Blender MCP. ||| Apri Prism Desktop per usare i modelli locali, GitHub e Blender MCP.
+Last decode ||| Ultimo decode
+Choose a local model and press Ctrl+Enter to send your message. ||| Seleziona un modello locale e premi Ctrl+Invio per inviare il messaggio.
+This MCP server does not expose the Blender Python tool. ||| Questo server MCP non espone lo strumento Python di Blender.
+The Blender response exceeded the size limit. ||| La risposta di Blender supera il limite di dimensione.
+The Blender script is empty or too large. ||| Lo script Blender è vuoto o troppo grande.
+Some files could not be attached. Choose an image, video or text file. ||| Alcuni file non sono stati allegati. Scegli immagini, video o file di testo.
+No models were listed by the server. ||| Il server non ha elencato alcun modello.
+Model runtime ||| Runtime del modello
+Local OpenAI-compatible server ||| Server locale compatibile con OpenAI
+List server models ||| Elenca modelli del server
+Server model ||| Modello sul server
+External runtime ||| Runtime esterno
+This model needs its own runtime. Connect its local OpenAI-compatible server. ||| Questo modello richiede il suo runtime. Collega il server locale compatibile con OpenAI.
+Enter a local HTTP server address such as http://127.0.0.1:8080/v1. ||| Inserisci un indirizzo HTTP locale come http://127.0.0.1:8080/v1.
+The model server did not return a model list. ||| Il server non ha restituito un elenco di modelli.
+Local API ||| API locale
+Blender Python script ||| Script Python per Blender
+Paste Blender Python here or ask the model to write a script. ||| Incolla uno script Python per Blender o chiedi al modello di scriverlo.
+Describe the selected project. ||| Descrivi il progetto selezionato.
+The selected GitHub repository could not be read. ||| Impossibile leggere il repository GitHub selezionato.
+Install GitHub CLI to connect your account. ||| Installa GitHub CLI per collegare il tuo account.
+Sign in to GitHub to list your repositories. ||| Accedi a GitHub per vedere i tuoi repository.
+GitHub sign-in did not finish. Try again. ||| L'accesso a GitHub non è stato completato. Riprova.
+GitHub sign-in is already in progress. ||| È già in corso un accesso a GitHub.
+The browser could not be opened. Open github.com/login/device with the displayed code. ||| Impossibile aprire il browser. Apri github.com/login/device e usa il codice mostrato.
+GitHub could not complete the request. Check the connection and repository access. ||| GitHub non ha completato la richiesta. Controlla la connessione e l'accesso al repository.
+Blender connected ||| Blender collegato
+Enter this code on GitHub in the browser ||| Inserisci questo codice su GitHub nel browser
+Cancel sign-in ||| Annulla accesso
+Search GitHub repositories ||| Cerca repository GitHub
+GitHub repository ||| Repository GitHub
+Private ||| Privato
+Use repository ||| Usa repository
+No repositories found. ||| Nessun repository trovato.
+{count} entries in context ||| {count} voci nel contesto
+partial list ||| elenco parziale
+Remove project context ||| Rimuovi contesto progetto
+No GGUF models found. Use the folder icon to find your models. ||| Nessun modello GGUF. Usa l'icona della cartella per scegliere i modelli.
+
+Chat history ||| Cronologia chat
+Saved chats ||| Chat salvate
+Archive ||| Archivia
+Restore ||| Ripristina
+Delete ||| Elimina
+Run again in Blender ||| Esegui di nuovo in Blender
+Ask model to fix ||| Chiedi al modello di correggere
+Connect Blender to run script ||| Collega Blender per eseguire lo script
+
+Architecture ||| Architettura
+Backend ||| Backend
+Loaded in VRAM ||| Caricato in VRAM
+Auto-unload ||| Scaricamento automatico
+Auto-unload off ||| Auto-unload disattivo
+VRAM idle ||| VRAM libera
+Context window ||| Finestra di contesto
+System prompt ||| Prompt di sistema
+Unload VRAM ||| Scarica VRAM
+External server ||| Server esterno
+Long context ||| Contesto lungo
+Truncation ||| Troncamento
+Sliding window ||| Finestra scorrevole
+Auto-summarize ||| Riassunto automatico
+Auto-unload VRAM ||| Auto-unload VRAM
+Search chats, tags and messages ||| Cerca chat, tag e messaggi
+Add tag ||| Aggiungi tag
+New project folder ||| Nuova cartella progetto
+Create ||| Crea
+Tags ||| Tag
+No sessions in this project. ||| Nessuna sessione in questo progetto.
+Live ||| Live
+Ready ||| Pronto
+Live token trace ||| Traccia token live
+Write a message to drive the Backbone. ||| Scrivi un messaggio per guidare il Backbone.
+Prompt-driven ||| Guidato dal prompt
+Real top-4 token probabilities streamed from the active model. ||| Probabilità reali dei primi 4 token trasmesse dal modello attivo.
+Write a prompt to stream real tokens from the model. ||| Scrivi un prompt per ricevere i token reali dal modello.
+In Prism Desktop, this visualization connects directly to the active local model and renders its real streamed tokens and top-4 probabilities. ||| In Prism Desktop questa visualizzazione si collega direttamente al modello locale attivo e mostra i token reali e le probabilità dei primi 4 candidati.
+
+Inspector ||| Ispettore
+
+No GGUF models found in the chosen folder. Keeping the current model library. ||| Nessun modello GGUF trovato nella cartella scelta. Mantengo la libreria modelli attiva.
+
+Save as PDF ||| Salva come PDF
+PDF saved: {file} ({pages} pages) ||| PDF salvato: {file} ({pages} pagine)
+File saved: {file} ||| File salvato: {file}
+Open file ||| Apri file
+
+Hide sidebar ||| Nascondi barra laterale
+Show projects ||| Mostra progetti
+Run Python in folder ||| Esegui script Python nella cartella
+Python output: {output} ||| Output Python · {output}
+Python script executed in folder. ||| Script Python eseguito nella cartella.
+Python script failed. ||| Errore nello script Python.
+
+Drop any file here ||| Trascina qui qualsiasi file
+You can attach up to eight files per turn. ||| Puoi allegare fino a otto file per turno.
+PC action: {summary} ||| Azione PC: {summary}
+Run again ||| Riesegui
+Run PC command ||| Esegui comando sul PC
+
+Zoom ||| Zoom
+Zoom in ||| Aumenta zoom
+Zoom out ||| Riduci zoom
+Reset zoom ||| Ripristina zoom
+Folder color ||| Colore cartella
+Show in Explorer ||| Mostra in Explorer
+Delete project ||| Elimina cartella progetto
+Remove project from Prism? ||| Eliminare il progetto e le sue chat da Prism?
+
+Memory engine ||| Motore di memoria
+Active memory ||| Memoria attiva
+Consolidate memory ||| Consolida memoria
+Anchor ||| Ancora
+Retrieved ||| Recuperati
+Superseded ||| Superati
+Accesses ||| Accessi
+Aliases ||| Alias
+Deprecate node ||| Depreca nodo
+Relations ||| Relazioni
+Active memory graph ||| Grafo memoria attiva
+Current goal ||| Obiettivo corrente
+Constraints ||| Vincoli
+Refresh ||| Aggiorna
+Power ||| Potenza
+Bandwidth ||| Banda passante
+Used ||| Usata
+Windows reserve ||| Riserva Windows
+Open Prism Desktop for live hardware detection. ||| Apri Prism Desktop per la rilevazione hardware in tempo reale.
+Cancel ||| Annulla
+Enter ||| Entra

@@ -1,0 +1,152 @@
+/* Unified Terminal Full-Stage Layout for Home (Backbone), LLM (Inside an LLM), and Graph */
+.terminal-stage {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: clamp(14px, 2.4vh, 30px);
+  padding-top: clamp(14px, 2.8vh, 34px);
+}
+.terminal-stage .console-head { animation: none }
+.stage-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.52fr) minmax(350px, 1fr);
+  gap: var(--gap);
+  min-height: 0;
+}
+.stage-grid.with-sidebar {
+  grid-template-columns: clamp(240px, 19vw, 295px) minmax(0, 1.3fr) minmax(330px, .95fr);
+}
+.stage-panel, .side-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 1.15em var(--edge) .75em;
+}
+.stage-panel { padding: .9em .85em .65em }
+.stage-panel .legend span, .side-panel .legend span { font-size: .92em }
+.side-panel .legend .switch { gap: .6em }
+.stage-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #0c0c0c;
+  border: 1px solid #22211e;
+}
+.stage-canvas-wrap > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+.stage-canvas-wrap > canvas:active { cursor: grabbing }
+.stage-files {
+  position: absolute;
+  top: .5em;
+  right: .5em;
+  z-index: 4;
+  max-width: 48%;
+  background: #131210ee;
+  border: 1px solid var(--line);
+  padding: 0 .5em;
+}
+.stage-hud {
+  position: absolute;
+  top: .55em;
+  left: .65em;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .85em;
+  padding: .36em .68em;
+  background: #0c0c0cd9;
+  border: 1px solid #2a2926;
+  font-size: .86em;
+  color: var(--second);
+  pointer-events: auto;
+}
+.stage-hud span { display: inline-flex; align-items: center; gap: .4em }
+.stage-hud b { color: var(--ink); font-weight: 500 }
+.stage-hud i.live-dot { display: inline-block; width: .52em; height: .52em; background: var(--green); box-shadow: 0 0 8px var(--green) }
+.stage-hud i.idle-dot { display: inline-block; width: .52em; height: .52em; background: var(--muted) }
+.stage-adjust {
+  position: absolute;
+  top: 2.95em;
+  left: .65em;
+  z-index: 3;
+  display: grid;
+  gap: .55em;
+  min-width: 17em;
+  padding: .7em .85em;
+  background: #12110ff2;
+  border: 1px solid var(--line);
+  font-size: .88em;
+}
+.stage-adjust label { display: flex; align-items: center; justify-content: space-between; gap: .8em; color: var(--second) }
+.stage-adjust input[type="range"] { accent-color: var(--green) }
+.stage-adjust button { justify-self: start; color: var(--green) }
+.stage-bubble {
+  position: absolute;
+  z-index: 3;
+  padding: .55em .75em;
+  background: #141612f5;
+  border: 1px solid #455238;
+  pointer-events: none;
+  font-size: .88em;
+  color: var(--ink);
+}
+.stage-bubble small { display: block; color: var(--muted); margin-top: .25em }
+.stage-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .85em;
+  padding-top: .55em;
+  margin-top: .55em;
+  border-top: 1px dashed var(--line);
+  font-size: .88em;
+  color: var(--muted);
+}
+.stage-bar .stage-group { display: inline-flex; align-items: center; gap: .45em; flex-wrap: wrap }
+.stage-bar button {
+  padding: .22em .48em;
+  border: 1px solid transparent;
+  color: var(--second);
+}
+.stage-bar button[aria-pressed="true"] {
+  color: var(--green);
+  background: #161b11;
+  border-color: #90c96144;
+}
+.stage-bar .stage-end { margin-left: auto; display: inline-flex; align-items: center; gap: .6em }
+.stage-key { display: inline-flex; align-items: center; gap: .8em; font-size: .92em }
+.stage-key span { display: inline-flex; align-items: center; gap: .38em }
+.stage-key span:before { content: ""; width: .9em; height: 2px; background: var(--ink) }
+.stage-key span:nth-child(2):before { background: var(--pink) }
+.stage-key span:nth-child(3):before { background: var(--green) }
+.stage-inspect {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15em;
+  padding-right: .2em;
+}
+.stage-inspect > * { flex: none; min-width: 0 }
+.stage-inspect section { border-bottom: 1px dashed #2c2b28; padding-bottom: .9em }
+.stage-inspect section:last-child { border-bottom: 0; padding-bottom: 0 }
+.stage-inspect .tiny { font-size: .85em; color: var(--muted); text-transform: uppercase; letter-spacing: .08em }
+.stage-inspect em { font-style: normal; color: var(--green) }
+
+@media (max-width: 1020px) {
+  .stage-grid { grid-template-columns: 1fr; grid-template-rows: minmax(44vh, 1fr) minmax(320px, 1fr) }
+}
+@media (max-width: 900px) {
+  .terminal-stage { height: auto; min-height: 100dvh; display: flex; flex-direction: column }
+  .stage-canvas-wrap { min-height: 46vh }
+}

@@ -1,0 +1,524 @@
+use std::{
+    env, fs,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Mutex,
+    time::Duration,
+};
+
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager, State};
+use tokio::{
+    process::{Child, Command},
+    time::Instant,
+};
+
+struct RunningSidecar {
+    url: String,
+    token: String,
+    db_path: PathBuf,
+    child: Child,
+    ready: bool,
+}
+
+impl RunningSidecar {
+    fn kill_tree(&mut self) {
+        if let Some(pid) = self.child.id() {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(0x0800_0000)
+                    .status();
+            }
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
+pub struct MemorySidecar {
+    proc: Mutex<Option<RunningSidecar>>,
+    client: reqwest::Client,
+}
+
+impl MemorySidecar {
+    pub fn new() -> Self {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .expect("loopback memory HTTP client");
+        Self {
+            proc: Mutex::new(None),
+            client,
+        }
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(mut sidecar) = self.proc.lock().unwrap().take() {
+            sidecar.kill_tree();
+        }
+    }
+
+    fn locate_engine_root(app: &AppHandle) -> Option<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(env_root) = env::var_os("PRISM_MEMORY_ROOT").map(PathBuf::from) {
+            candidates.push(env_root);
+        }
+        if let Ok(cwd) = env::current_dir() {
+            candidates.push(cwd.clone());
+            for anc in cwd.ancestors().take(4) {
+                candidates.push(anc.to_path_buf());
+            }
+        }
+        if let Ok(exe) = env::current_exe() {
+            for anc in exe.ancestors().take(6) {
+                candidates.push(anc.to_path_buf());
+            }
+        }
+        if let Ok(res_dir) = app.path().resource_dir() {
+            candidates.push(res_dir);
+        }
+        #[cfg(windows)]
+        candidates.push(PathBuf::from(r"D:\Kikkoderiso-Preview"));
+
+        candidates
+            .into_iter()
+            .find(|dir| dir.join("memory_engine").join("server.py").is_file())
+    }
+
+    fn resolve_db_path(app: &AppHandle, root: &Path) -> PathBuf {
+        if let Some(env_db) = env::var_os("PRISM_MEMORY_DB").map(PathBuf::from) {
+            return env_db;
+        }
+        if let Ok(local_dir) = app.path().app_local_data_dir() {
+            let mem_dir = local_dir.join("memory");
+            if fs::create_dir_all(&mem_dir).is_ok() {
+                return mem_dir.join("prism_memory.sqlite3");
+            }
+        }
+        let fallback = root.join(".memory");
+        let _ = fs::create_dir_all(&fallback);
+        fallback.join("prism_memory.sqlite3")
+    }
+
+    fn free_port() -> Result<u16, String> {
+        let socket = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+        let port = socket.local_addr().map_err(|e| e.to_string())?.port();
+        drop(socket);
+        Ok(port)
+    }
+
+    async fn ensure_running(&self, app: &AppHandle) -> Result<(String, String), String> {
+        {
+            let mut slot = self.proc.lock().unwrap();
+            if let Some(running) = slot.as_mut() {
+                if running.ready && matches!(running.child.try_wait(), Ok(None)) {
+                    return Ok((running.url.clone(), running.token.clone()));
+                }
+            }
+            if let Some(mut stale) = slot.take() {
+                stale.kill_tree();
+            }
+        }
+
+        let root = Self::locate_engine_root(app).ok_or_else(|| "memory_engine_not_found".to_owned())?;
+        let db_path = Self::resolve_db_path(app, &root);
+        let port = Self::free_port()?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let python_bin = env::var("PRISM_PYTHON")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
+
+        let mut cmd = Command::new(&python_bin);
+        cmd.current_dir(&root)
+            .args([
+                "-m",
+                "memory_engine.server",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--db",
+            ])
+            .arg(&db_path)
+            .env("PRISM_MEMORY_TOKEN", &token)
+            .env("PYTHONIOENCODING", "utf-8")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Cannot start memory sidecar ({python_bin}): {e}"))?;
+        let url = format!("http://127.0.0.1:{port}");
+        {
+            *self.proc.lock().unwrap() = Some(RunningSidecar {
+                url: url.clone(),
+                token: token.clone(),
+                db_path,
+                child,
+                ready: false,
+            });
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            {
+                let mut slot = self.proc.lock().unwrap();
+                let sidecar = slot.as_mut().ok_or("memory_sidecar_stopped")?;
+                if let Some(exit) = sidecar.child.try_wait().map_err(|e| e.to_string())? {
+                    return Err(format!("Memory engine exited prematurely ({exit})."));
+                }
+            }
+            let health = self
+                .client
+                .get(format!("{url}/health"))
+                .timeout(Duration::from_millis(800))
+                .send()
+                .await;
+            if health.is_ok_and(|r| r.status().is_success()) {
+                let mut slot = self.proc.lock().unwrap();
+                if let Some(sidecar) = slot.as_mut() {
+                    sidecar.ready = true;
+                }
+                return Ok((url, token));
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        Err("memory_sidecar_timeout".into())
+    }
+
+    async fn post_json(&self, app: &AppHandle, path: &str, body: Value) -> Result<Value, String> {
+        let (url, token) = self.ensure_running(app).await?;
+        let resp = self
+            .client
+            .post(format!("{url}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("memory_request_failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("memory_http_{}", resp.status().as_u16()));
+        }
+        resp.json::<Value>().await.map_err(|e| e.to_string())
+    }
+
+    async fn get_json(&self, app: &AppHandle, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+        let (url, token) = self.ensure_running(app).await?;
+        let mut parsed = reqwest::Url::parse(&format!("{url}{path}")).map_err(|e| e.to_string())?;
+        {
+            let mut pairs = parsed.query_pairs_mut();
+            for (k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        let resp = self
+            .client
+            .get(parsed)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| format!("memory_request_failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("memory_http_{}", resp.status().as_u16()));
+        }
+        resp.json::<Value>().await.map_err(|e| e.to_string())
+    }
+    pub fn notify_llm_runtime_bg(
+        &self,
+        app: &AppHandle,
+        endpoint_url: String,
+        model_id: String,
+        bearer_token: String,
+        busy: Option<bool>,
+    ) {
+        let running = {
+            let slot = self.proc.lock().unwrap();
+            slot.as_ref()
+                .filter(|s| s.ready)
+                .map(|s| (s.url.clone(), s.token.clone()))
+        };
+        let Some((sidecar_url, sidecar_token)) = running else {
+            return;
+        };
+        let client = self.client.clone();
+        let _ = app;
+        tauri::async_runtime::spawn(async move {
+            let _ = client
+                .post(format!("{sidecar_url}/v1/memory/llm_runtime"))
+                .bearer_auth(&sidecar_token)
+                .json(&json!({
+                    "endpoint_url": endpoint_url,
+                    "model_id": model_id,
+                    "bearer_token": bearer_token,
+                    "busy": busy,
+                }))
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await;
+        });
+    }
+
+    pub async fn request_json(
+        &self,
+        app: &AppHandle,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let clean = path.trim();
+        if !clean.starts_with("/v1/") || clean.contains("..") {
+            return Err("invalid_core_path".into());
+        }
+        let (url, token) = self.ensure_running(app).await?;
+        let full = format!("{url}{clean}");
+        let req = match method.to_ascii_uppercase().as_str() {
+            "GET" => self.client.get(&full),
+            "POST" => {
+                let mut r = self.client.post(&full);
+                if let Some(payload) = body {
+                    r = r.json(&payload);
+                }
+                r
+            }
+            "DELETE" => self.client.delete(&full),
+            _ => return Err("unsupported_method".into()),
+        };
+        let resp = req
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(180))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("Core HTTP {status}: {txt}"));
+        }
+        resp.json::<Value>().await.map_err(|e| e.to_string())
+    }
+
+    pub async fn gateway_plan_ctx(
+        &self,
+        model_key: &str,
+        requested_ctx: u32,
+        size_bytes: Option<u64>,
+    ) -> Option<u32> {
+        let (url, token) = {
+            let slot = self.proc.lock().unwrap();
+            slot.as_ref().filter(|s| s.ready).map(|s| (s.url.clone(), s.token.clone()))?
+        };
+        let resp = self
+            .client
+            .post(format!("{url}/v1/gateway/plan"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "model_key": model_key,
+                "requested_ctx": requested_ctx,
+                "size_bytes": size_bytes,
+            }))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let data: Value = resp.json().await.ok()?;
+        data.get("recommended_ctx").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
+    }
+
+    pub fn gateway_record_load_bg(
+        &self,
+        model_key: String,
+        ctx_size: u32,
+        vram_delta_mib: f64,
+        target_pid: Option<u32>,
+        size_bytes: Option<u64>,
+    ) {
+        let running = {
+            let slot = self.proc.lock().unwrap();
+            slot.as_ref().filter(|s| s.ready).map(|s| (s.url.clone(), s.token.clone()))
+        };
+        let Some((url, token)) = running else { return };
+        let client = self.client.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = client
+                .post(format!("{url}/v1/gateway/record"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "model_key": model_key,
+                    "ctx_size": ctx_size,
+                    "vram_delta_mib": vram_delta_mib,
+                    "target_pid": target_pid,
+                    "size_bytes": size_bytes,
+                }))
+                .timeout(Duration::from_secs(12))
+                .send()
+                .await;
+        });
+    }
+}
+
+#[tauri::command]
+pub async fn memory_status(app: AppHandle, state: State<'_, MemorySidecar>) -> Result<Value, String> {
+    let (url, _) = state.ensure_running(&app).await?;
+    let resp = state
+        .client
+        .get(format!("{url}/health"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut val = resp.json::<Value>().await.map_err(|e| e.to_string())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("endpoint".into(), json!(url));
+        if let Some(sidecar) = state.proc.lock().unwrap().as_ref() {
+            obj.insert("db_path".into(), json!(sidecar.db_path.to_string_lossy()));
+        }
+    }
+    Ok(val)
+}
+
+#[tauri::command]
+pub async fn memory_ingest(app: AppHandle, state: State<'_, MemorySidecar>, payload: Value) -> Result<Value, String> {
+    state.post_json(&app, "/v1/memory/ingest", payload).await
+}
+
+#[tauri::command]
+pub async fn memory_retrieve(app: AppHandle, state: State<'_, MemorySidecar>, payload: Value) -> Result<Value, String> {
+    state.post_json(&app, "/v1/memory/retrieve", payload).await
+}
+
+#[tauri::command]
+pub async fn memory_hot_swap(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    session_id: String,
+    project_key: Option<String>,
+    target_engine: String,
+    backfill: Option<bool>,
+) -> Result<Value, String> {
+    state
+        .post_json(
+            &app,
+            "/v1/memory/hot_swap",
+            json!({
+                "session_id": session_id,
+                "project_key": project_key.unwrap_or_else(|| "default".into()),
+                "target_engine": target_engine,
+                "backfill": backfill.unwrap_or(true),
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn memory_consolidate(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    session_id: String,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    state
+        .post_json(
+            &app,
+            "/v1/memory/consolidate",
+            json!({
+                "session_id": session_id,
+                "project_key": project_key.unwrap_or_else(|| "default".into()),
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn memory_inspect(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    session_id: String,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    let pk = project_key.unwrap_or_else(|| "default".into());
+    state
+        .get_json(&app, "/v1/memory/inspect", &[("session_id", &session_id), ("project_key", &pk)])
+        .await
+}
+
+#[tauri::command]
+pub async fn memory_graph_state(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    session_id: String,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    let pk = project_key.unwrap_or_else(|| "default".into());
+    state
+        .get_json(&app, "/v1/memory/graph", &[("session_id", &session_id), ("project_key", &pk)])
+        .await
+}
+
+#[tauri::command]
+pub async fn memory_graph_mutate(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    session_id: String,
+    project_key: Option<String>,
+    entity_id: i64,
+    action: String,
+) -> Result<Value, String> {
+    state
+        .post_json(
+            &app,
+            "/v1/memory/graph/mutate",
+            json!({
+                "session_id": session_id,
+                "project_key": project_key.unwrap_or_else(|| "default".into()),
+                "entity_id": entity_id,
+                "action": action,
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn memory_reflect(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    session_id: String,
+    project_key: Option<String>,
+) -> Result<Value, String> {
+    state
+        .post_json(
+            &app,
+            "/v1/memory/reflect",
+            json!({
+                "session_id": session_id,
+                "project_key": project_key.unwrap_or_else(|| "default".into()),
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn core_request(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    state.request_json(&app, &method, &path, body).await
+}

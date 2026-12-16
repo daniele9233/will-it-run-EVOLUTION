@@ -1,0 +1,83 @@
+/* Project Graph — Terminal Unified Styles */
+.graph-search label {
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  gap: .55em;
+  padding: .42em .65em;
+  border: 1px solid var(--line);
+  background: #141311;
+}
+.graph-search label:focus-within { border-color: #617953 }
+.graph-search input { width: 100%; font: inherit; color: var(--ink); outline: 0 }
+.graph-search input::-webkit-search-cancel-button { display: none }
+.graph-search input::placeholder { color: var(--muted) }
+.graph-results { margin-top: .6em; padding: .65em; border: 1px dashed #302e2a; background: #12110f }
+.graph-results .node-list { margin-top: .4em; max-height: 20vh }
+.graph-lab .graph-info em { color: var(--tone) }
+.graph-lab .node-name { display: flex; align-items: center; width: 100%; font: 1.25em/1.4 var(--mono); color: var(--ink); justify-content: flex-start; gap: .5em; margin-top: .3em }
+.node-name span, .node-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.node-name:hover, .node-list button:hover, .route-list button:hover, .communities button:hover { color: var(--tone) }
+.node-name i, .node-list i, .route-list button i { width: .52em; aspect-ratio: 1; border-radius: 50%; background: var(--tone); flex: none }
+.graph-lab .node-name svg { font-size: .8em; color: var(--muted); margin-left: auto }
+.node-sub { font: .9em var(--mono); display: flex; gap: .6em; align-items: center; color: var(--second); margin: .35em 0 .8em }
+.node-sub span + span:before { content: "/ "; color: #68635e }
+.graph-actions { display: flex; gap: .5em }
+.graph-actions button {
+  flex: 1;
+  padding: .45em .4em;
+  border: 1px solid var(--line);
+  color: var(--second);
+  font-size: .92em;
+}
+.graph-actions button:hover, .graph-actions button[aria-pressed=true] {
+  color: var(--green);
+  background: #161b11;
+  border-color: #90c96155;
+}
+.node-list, .route-list { display: grid; grid-template-columns: 100%; max-height: 22vh; overflow: auto; margin-top: .4em }
+.node-list button, .route-list button, .communities button {
+  padding: .32em .05em;
+  justify-content: flex-start;
+  color: var(--second);
+  font: .92em/1.25 var(--mono);
+  gap: .65em;
+  text-align: left;
+  width: 100%;
+}
+.node-list small { margin-left: auto; color: var(--muted); font-size: .9em }
+.graph-lab .expand-nodes, .graph-lab .restore { color: var(--green); font: .88em/1.4 var(--mono) }
+.graph-lab .expand-nodes { margin-top: .35em }
+.graph-lab .restore:disabled { color: var(--dim) }
+.route-list p { line-height: 1.48; color: var(--green); margin-top: .4em }
+.route-list button { color: var(--ink); white-space: normal; overflow-wrap: anywhere }
+.communities { margin-top: .4em; display: grid }
+.communities button { padding-block: .34em; gap: .65em }
+.communities i { flex: none; width: .72em; height: .72em; background: var(--tone); outline: 1px solid var(--tone); outline-offset: -1px }
+.communities b { flex: 1; height: 1px; background: repeating-linear-gradient(90deg, #ffffff22 0 1px, transparent 1px 5px) }
+.communities span { color: var(--muted); font-size: .9em }
+.communities button[aria-pressed=false] { color: var(--dim); text-decoration: line-through }
+.communities button[aria-pressed=false] i { background: none }
+.map-zoom { display: inline-flex; align-items: center; gap: .25em }
+.map-zoom button:nth-child(2) { min-width: 4.2em; font-family: var(--mono) }
+.graph-memory-bar { display: grid; gap: .45em; padding-bottom: .55em; border-bottom: 1px dashed #302e2a }
+.graph-mode-row, .graph-engine-row { display: flex; gap: .35em; align-items: center }
+.graph-mode-row button {
+  flex: 1; padding: .35em .45em; border: 1px solid var(--line); color: var(--second); font-size: .86em;
+}
+.graph-mode-row button[aria-pressed=true] { color: var(--green); background: #161b11; border-color: #90c96155 }
+.graph-mode-row button:disabled { opacity: .45; cursor: not-allowed }
+.graph-engine-row select {
+  flex: 1; min-width: 0; background: #141311; color: var(--ink); border: 1px solid var(--line);
+  padding: .32em .45em; font: .86em var(--mono);
+}
+.graph-engine-row button { padding: .36em .5em; border: 1px solid var(--line); color: var(--second) }
+.graph-activation-legend { display: flex; flex-wrap: wrap; gap: .35em; font: .8em var(--mono) }
+.mem-pill { padding: .16em .42em; border: 1px solid #2b2926; background: #131210 }
+.mem-pill.anchor { color: #ffd166; border-color: #ffd16644 }
+.mem-pill.retrieved { color: #63d297; border-color: #63d29744 }
+.mem-pill.superseded { color: #c47c83; border-color: #c47c8344 }
+.graph-meta-details { display: grid; gap: .35em; margin-bottom: .45em }
+.tiny-line { font: .82em/1.35 var(--mono); overflow-wrap: anywhere }
+.rel-superseded { opacity: .55; text-decoration: line-through }
+.rel-traversed { color: #63d297 !important }

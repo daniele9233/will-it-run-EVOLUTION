@@ -1,0 +1,23 @@
+/* Backbone Terminal Inspector Styles */
+.active-layer { margin: .5em 0 .85em }
+.active-layer strong { font: 1.45em/1.15 var(--mono); color: var(--ink) }
+.active-layer small { color: var(--muted); font: .85em var(--mono) }
+.signal, .ticks { display: flex; align-items: center; width: 100% }
+.signal { margin-top: .45em; height: clamp(24px, 4.2vh, 52px); gap: .44% }
+.signal i { flex: 1; transition: height .14s linear }
+.ticks { height: 2em; margin: .5em 0 }
+.ticks button { flex: 1; height: 100%; padding: 0 }
+.ticks i { height: 55%; width: 53%; background: #c9c5c1; border-radius: 1px }
+.ticks .rose i { background: var(--pink) }
+.ticks button[aria-pressed=true] i, .ticks button:hover i { background: var(--green); height: 100%; width: 75% }
+.matrix-wrap { display: grid; grid-template-columns: 46% 1fr; gap: 5%; margin-top: .65em }
+.matrix-wrap svg { width: 100%; max-height: 20vh; filter: drop-shadow(0 0 2px #b1db8535) }
+.matrix-wrap > div { display: flex; flex-direction: column; justify-content: space-between; min-width: 0 }
+.matrix-wrap > div div { display: flex; align-items: center; justify-content: space-between; gap: .55em; color: var(--second); font: .82em/1.4 var(--mono) }
+.matrix-wrap b { background: #2b2926; height: 2px; flex: 1 }
+.matrix-wrap b i { display: block; height: 100%; background: var(--green); transition: width .14s }
+.bb-trace-list { margin-top: .45em; font: .86em/1.55 var(--mono); white-space: pre; color: #b1adaa; overflow: hidden }
+.bb-trace-list span { color: var(--ink) }
+.bb-paths { margin-top: .7em }
+.bb-paths em b:not(.muted) { font-weight: 400; color: var(--pink) }
+.bb-paths em .muted { text-decoration: line-through }

@@ -1,0 +1,590 @@
+use serde::Serialize;
+use std::{env, fs, io::Read, path::{Path, PathBuf}};
+use tauri::{AppHandle, Manager};
+
+const SERVER: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendInfo {
+    pub id: String,
+    pub label: String,
+    pub available: bool,
+    pub default_url: String,
+    pub formats: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Model {
+    id: String,
+    name: String,
+    size: u64,
+    vision: bool,
+    projector_size: u64,
+    needs_external: bool,
+    format: String,
+    recommended_backend: String,
+    architecture: Option<String>,
+    layers: Option<u32>,
+    max_context: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalog {
+    directory: PathBuf,
+    runtime: Option<PathBuf>,
+    models: Vec<Model>,
+    gpu: Option<String>,
+    backends: Vec<BackendInfo>,
+}
+
+#[derive(Default)]
+struct GgufMeta {
+    architecture: Option<String>,
+    layers: Option<u32>,
+    max_context: Option<u32>,
+    needs_external: bool,
+}
+
+fn read_u32(buf: &[u8], pos: &mut usize) -> Option<u32> {
+    let slice = buf.get(*pos..*pos + 4)?;
+    *pos += 4;
+    Some(u32::from_le_bytes(slice.try_into().ok()?))
+}
+
+fn read_u64(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let slice = buf.get(*pos..*pos + 8)?;
+    *pos += 8;
+    Some(u64::from_le_bytes(slice.try_into().ok()?))
+}
+
+fn read_str<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a str> {
+    let len = read_u64(buf, pos)? as usize;
+    let slice = buf.get(*pos..*pos + len)?;
+    *pos += len;
+    std::str::from_utf8(slice).ok()
+}
+
+fn skip_gguf_value(buf: &[u8], pos: &mut usize, vtype: u32) -> Option<(Option<u64>, Option<String>)> {
+    let scalar_len = |t: u32| match t {
+        0 | 1 | 7 => Some(1),
+        2 | 3 => Some(2),
+        4 | 5 | 6 => Some(4),
+        10 | 11 | 12 => Some(8),
+        _ => None,
+    };
+    if let Some(len) = scalar_len(vtype) {
+        let start = *pos;
+        if start + len > buf.len() { return None; }
+        *pos += len;
+        let num = match vtype {
+            4 => Some(u32::from_le_bytes(buf[start..start + 4].try_into().ok()?) as u64),
+            5 => i32::from_le_bytes(buf[start..start + 4].try_into().ok()?).try_into().ok(),
+            10 => Some(u64::from_le_bytes(buf[start..start + 8].try_into().ok()?)),
+            _ => None,
+        };
+        return Some((num, None));
+    }
+    if vtype == 8 {
+        let s = read_str(buf, pos)?;
+        return Some((None, Some(s.to_owned())));
+    }
+    if vtype == 9 {
+        let etype = read_u32(buf, pos)?;
+        let count = read_u64(buf, pos)? as usize;
+        if let Some(len) = scalar_len(etype) {
+            let skip = count.checked_mul(len)?;
+            if *pos + skip > buf.len() { return None; }
+            *pos += skip;
+        } else {
+            if count > 4096 { return None; }
+            for _ in 0..count {
+                skip_gguf_value(buf, pos, etype)?;
+            }
+        }
+        return Some((None, None));
+    }
+    None
+}
+
+fn read_gguf_meta(model: &Path) -> GgufMeta {
+    let mut meta = GgufMeta::default();
+    let Ok(file) = fs::File::open(model) else { return meta };
+    let mut buf = Vec::with_capacity(65536);
+    if file.take(65536).read_to_end(&mut buf).is_err() || buf.len() < 24 || !buf.starts_with(b"GGUF") {
+        return meta;
+    }
+    let mut pos = 4;
+    let Some(_version) = read_u32(&buf, &mut pos) else { return meta };
+    let Some(_tensors) = read_u64(&buf, &mut pos) else { return meta };
+    let Some(n_kv) = read_u64(&buf, &mut pos) else { return meta };
+    for _ in 0..n_kv.min(96) {
+        let Some(key) = read_str(&buf, &mut pos).map(str::to_owned) else { break };
+        let Some(vtype) = read_u32(&buf, &mut pos) else { break };
+        let Some((num, text)) = skip_gguf_value(&buf, &mut pos, vtype) else { break };
+        if key == "general.architecture" {
+            if let Some(arch) = text {
+                if arch == "strata-ple" { meta.needs_external = true; }
+                meta.architecture = Some(arch);
+            }
+        } else if key == "split.no" && num.is_some_and(|n| n != 0) {
+            meta.needs_external = true;
+        } else if key.ends_with(".block_count") {
+            meta.layers = num.and_then(|n| u32::try_from(n).ok());
+        } else if key.ends_with(".context_length") {
+            meta.max_context = num.and_then(|n| u32::try_from(n).ok());
+        }
+    }
+    // Check fallback marker for strata-ple / auxiliary split even if KV parse stopped early.
+    if !meta.needs_external {
+        const SPLIT: &[u8] = b"\x08\0\0\0\0\0\0\0split.no\x02\0\0\0";
+        let part_offset = 24 + SPLIT.len();
+        if buf.get(24..part_offset) == Some(SPLIT)
+            && buf.get(part_offset..part_offset + 2).is_some_and(|bytes| bytes != [0, 0]) {
+            meta.needs_external = true;
+        }
+    }
+    meta
+}
+
+pub fn model_directory(app: &AppHandle, directory: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(path) = directory {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("invalid_directory".into());
+        }
+        return Ok(path.to_path_buf());
+    }
+    if let Some(path) = env::var_os("PRISM_MODELS_DIR") {
+        return model_directory(app, Some(Path::new(&path)));
+    }
+    let local_library = Path::new(r"D:\Models");
+    if cfg!(windows) && local_library.is_dir() {
+        return Ok(local_library.into());
+    }
+    app.path().app_data_dir().map(|dir| dir.join("models")).map_err(|e| e.to_string())
+}
+
+pub fn runtime(app: &AppHandle) -> Option<PathBuf> {
+    if let Some(path) = env::var_os("PRISM_LLAMA_SERVER").map(PathBuf::from) {
+        return (path.is_absolute() && path.is_file()).then_some(path);
+    }
+    [
+        app.path().app_local_data_dir().ok().map(|path| path.join("runtime")),
+        app.path().resource_dir().ok().map(|path| path.join("runtime")),
+        env::current_exe().ok().and_then(|path| path.parent().map(|dir| dir.join("runtime"))),
+        cfg!(windows).then(|| PathBuf::from(r"D:\Models\llama.cpp\runtime-b13145")),
+    ].into_iter().flatten().map(|path| path.join(SERVER)).find(|path| path.is_file())
+}
+
+fn command_on_path(bin: &str) -> bool {
+    let Some(paths) = env::var_os("PATH") else { return false };
+    let exts: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
+    env::split_paths(&paths).any(|dir| exts.iter().any(|ext| dir.join(format!("{bin}{ext}")).is_file()))
+}
+
+pub fn detect_backends(app: &AppHandle) -> Vec<BackendInfo> {
+    let llama_ok = runtime(app).is_some() || command_on_path("llama-server");
+    let strata_ok = cfg!(windows)
+        && Path::new(r"D:\Models-Runtime\Qwen4-Strata-512K").is_dir()
+        && Path::new(r"D:\Models\Qwen4-Strata-512K\Qwen4-35B-A3B-Compact.strata").is_file();
+    let qwen4_fast_ok = cfg!(windows)
+        && Path::new(r"D:\Models\qwen4_fast\src\qwen4_fast_iq.exe").is_file()
+        && Path::new(r"D:\Models\qwen4_fast\src\tools\serve.py").is_file();
+    let mlx_ok = cfg!(target_os = "macos") && (command_on_path("mlx_lm.server") || command_on_path("mlx_lm"));
+    let vllm_ok = command_on_path("vllm");
+    let exl2_ok = command_on_path("tabby") || command_on_path("exllamav2");
+    let ollama_ok = command_on_path("ollama");
+    vec![
+        BackendInfo {
+            id: "llama.cpp".into(),
+            label: "llama.cpp (GGUF)".into(),
+            available: llama_ok,
+            default_url: "http://127.0.0.1:8080/v1".into(),
+            formats: vec!["gguf".into()],
+        },
+        BackendInfo {
+            id: "strata".into(),
+            label: "Strata Engine (Qwen4)".into(),
+            available: strata_ok,
+            default_url: "http://127.0.0.1:8080/v1".into(),
+            formats: vec!["strata".into(), "gguf".into()],
+        },
+        BackendInfo {
+            id: "qwen4_fast".into(),
+            label: "qwen4_fast (CUDA)".into(),
+            available: qwen4_fast_ok,
+            default_url: "http://127.0.0.1:8080/v1".into(),
+            formats: vec!["q4iq".into(), "gguf".into()],
+        },
+        BackendInfo {
+            id: "mlx".into(),
+            label: "MLX (Apple Silicon)".into(),
+            available: mlx_ok,
+            default_url: "http://127.0.0.1:8080/v1".into(),
+            formats: vec!["mlx".into(), "safetensors".into()],
+        },
+        BackendInfo {
+            id: "vllm".into(),
+            label: "vLLM (OpenAI API)".into(),
+            available: vllm_ok,
+            default_url: "http://127.0.0.1:8000/v1".into(),
+            formats: vec!["safetensors".into(), "gptq".into(), "awq".into(), "gguf".into()],
+        },
+        BackendInfo {
+            id: "exllamav2".into(),
+            label: "ExLlamaV2 / TabbyAPI".into(),
+            available: exl2_ok,
+            default_url: "http://127.0.0.1:5000/v1".into(),
+            formats: vec!["exl2".into(), "safetensors".into()],
+        },
+        BackendInfo {
+            id: "ollama".into(),
+            label: "Ollama (Local API)".into(),
+            available: ollama_ok,
+            default_url: "http://127.0.0.1:11434/v1".into(),
+            formats: vec!["gguf".into(), "ollama".into()],
+        },
+        BackendInfo {
+            id: "external".into(),
+            label: "OpenAI-compatible / Custom".into(),
+            available: true,
+            default_url: "http://127.0.0.1:8080/v1".into(),
+            formats: vec!["gguf".into(), "strata".into(), "safetensors".into(), "mlx".into(), "exl2".into()],
+        },
+    ]
+}
+
+fn is_model(path: &Path) -> bool {
+    let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { return false };
+    let name = name.to_ascii_lowercase();
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    if !extension.eq_ignore_ascii_case("gguf")
+        || name.contains("mmproj") || name.contains("-draft-") || name.ends_with("-draft") {
+        return false;
+    }
+    if let Some((head, total)) = name.rsplit_once("-of-") {
+        if total.len() == 5 && total.bytes().all(|c| c.is_ascii_digit()) {
+            return head.ends_with("-00001");
+        }
+    }
+    true
+}
+
+pub fn resolve_model(directory: &Path, id: &str) -> Result<PathBuf, String> {
+    // Keep absolute paths and traversal outside the model library out of the command.
+    let relative = Path::new(id);
+    if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return Err("invalid_model".into());
+    }
+    let root = directory.canonicalize().map_err(|_| "invalid_directory")?;
+    let model = root.join(relative).canonicalize().map_err(|_| "invalid_model")?;
+    if model.starts_with(&root) && model.is_file() && is_model(&model) {
+        return Ok(model);
+    }
+    Err("invalid_model".into())
+}
+
+pub fn projector(model: &Path) -> Option<PathBuf> {
+    let stem = model.file_stem()?.to_str()?.to_ascii_lowercase();
+    let parent = model.parent()?;
+    let mut matched = Vec::new();
+    let mut generic = Vec::new();
+    for entry in fs::read_dir(parent).ok()?.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) { continue; }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.ends_with(".gguf") || !name.contains("mmproj") { continue; }
+        let prefix: String = name.split("mmproj").next().unwrap_or_default().trim_end_matches(['.', '-', '_']).into();
+        if !prefix.is_empty() && stem.starts_with(&prefix) { matched.push(path); }
+        else { generic.push(path); }
+    }
+    if matched.len() == 1 { return matched.pop(); }
+    // The usual GGUF layout keeps one projector with the quantizations of the same model.
+    if matched.is_empty() && generic.len() == 1 {
+        let model_family = parent.file_name()?.to_str()?.to_ascii_lowercase();
+        let candidate = generic.pop()?;
+        let name = candidate.file_stem()?.to_str()?.to_ascii_lowercase();
+        let family = model_family.split(['-', '_']).take(2).collect::<Vec<_>>().join("-");
+        if name.starts_with("mmproj") && (name == "mmproj" || name.contains(&family)) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+pub enum LocalEngine {
+    LlamaCpp,
+    Qwen4Strata {
+        python: PathBuf,
+        control_dir: PathBuf,
+        engine_exe: PathBuf,
+        strata_model: PathBuf,
+        ple_gguf: PathBuf,
+        tokenizer_dir: PathBuf,
+        dflash2_pack: Option<PathBuf>,
+        dflash2_vocab: Option<PathBuf>,
+    },
+    Qwen4Fast {
+        python: PathBuf,
+        serve_py: PathBuf,
+        models_dir: PathBuf,
+        cwd: PathBuf,
+    },
+}
+
+fn pick_latest_dir(parent: &Path, prefix: &str, check: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(parent).ok()?.flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix)) && check(p)
+        })
+        .collect();
+    dirs.sort();
+    dirs.pop()
+}
+
+fn find_strata_bundle(ple_gguf: &Path) -> Option<LocalEngine> {
+    let fname = ple_gguf.file_name()?.to_str()?.to_ascii_lowercase();
+    if !fname.contains("qwen4") || (!fname.contains("ple") && !fname.contains("strata")) {
+        return None;
+    }
+    let runtime_roots = [
+        env::var_os("PRISM_STRATA_RUNTIME_DIR").map(PathBuf::from),
+        cfg!(windows).then(|| PathBuf::from(r"D:\Models-Runtime\Qwen4-Strata-512K")),
+    ];
+    let runtime_root = runtime_roots.into_iter().flatten().find(|p| p.is_dir())?;
+    let control_dir = pick_latest_dir(&runtime_root, "control-", |d| {
+        d.join("python").join("python.exe").is_file() && d.join("serve").join("server.py").is_file()
+    })?;
+    let engine_dir = pick_latest_dir(&runtime_root, "runtime-", |d| {
+        d.join("strata-q4-lite.exe").is_file()
+    })?;
+    let engine_exe = engine_dir.join("strata-q4-lite.exe");
+    let python = control_dir.join("python").join("python.exe");
+
+    // Locate the Qwen4-Strata-512K weights folder (beside D:\Models or sibling of strata-engine)
+    let mut weight_candidates = Vec::new();
+    if let Some(env_dir) = env::var_os("PRISM_STRATA_MODEL_DIR").map(PathBuf::from) {
+        weight_candidates.push(env_dir);
+    }
+    if let Some(root) = ple_gguf.ancestors().nth(3) {
+        weight_candidates.push(root.join("Qwen4-Strata-512K"));
+    }
+    if cfg!(windows) {
+        weight_candidates.push(PathBuf::from(r"D:\Models\Qwen4-Strata-512K"));
+    }
+    let weights_dir = weight_candidates.into_iter().find(|d| {
+        d.join("Qwen4-35B-A3B-Compact.strata").is_file() && d.join("tokenizer").is_dir()
+    })?;
+    let strata_model = weights_dir.join("Qwen4-35B-A3B-Compact.strata");
+    let tokenizer_dir = weights_dir.join("tokenizer");
+    let dflash_dir = weights_dir.join("dflash2");
+    let dflash2_pack = dflash_dir.join("qwen4-35b-a3b-dflash2.q4_0-selq4.pack");
+    let dflash2_vocab = dflash_dir.join("draft_vocab.bin");
+    let (dflash2_pack, dflash2_vocab) = if dflash2_pack.is_file() && dflash2_vocab.is_file() {
+        (Some(dflash2_pack), Some(dflash2_vocab))
+    } else {
+        (None, None)
+    };
+    Some(LocalEngine::Qwen4Strata {
+        python,
+        control_dir,
+        engine_exe,
+        strata_model,
+        ple_gguf: ple_gguf.to_path_buf(),
+        tokenizer_dir,
+        dflash2_pack,
+        dflash2_vocab,
+    })
+}
+
+fn find_qwen4_fast_bundle(ngram_gguf: &Path) -> Option<LocalEngine> {
+    let fname = ngram_gguf.file_name()?.to_str()?.to_ascii_lowercase();
+    if !fname.contains("qwen4") {
+        return None;
+    }
+    let mut roots = Vec::new();
+    if let Some(env_dir) = env::var_os("PRISM_QWEN4_FAST_DIR").map(PathBuf::from) {
+        roots.push(env_dir);
+    }
+    for anc in ngram_gguf.ancestors().take(4) {
+        roots.push(anc.to_path_buf());
+    }
+    if cfg!(windows) {
+        roots.push(PathBuf::from(r"D:\Models\qwen4_fast"));
+        roots.push(PathBuf::from(r"F:\MODELLILOCALI\qwen4_fast"));
+    }
+    let root = roots.into_iter().find(|r| {
+        r.join(".venv").join("Scripts").join("python.exe").is_file()
+            && r.join("src").join("tools").join("serve.py").is_file()
+            && r.join("src").join("qwen4_fast_iq.exe").is_file()
+            && r.join("models").join("iq3_xxs").join("qwen4_iq.q4iq").is_file()
+    })?;
+    // Ensure this GGUF actually belongs to qwen4_fast (either inside it or named ngram)
+    if !ngram_gguf.starts_with(&root) && !fname.contains("ngram") {
+        return None;
+    }
+    Some(LocalEngine::Qwen4Fast {
+        python: root.join(".venv").join("Scripts").join("python.exe"),
+        serve_py: root.join("src").join("tools").join("serve.py"),
+        models_dir: root.join("models"),
+        cwd: root.join("src"),
+    })
+}
+
+pub fn resolve_engine(model: &Path) -> Option<LocalEngine> {
+    if let Some(fast) = find_qwen4_fast_bundle(model) {
+        return Some(fast);
+    }
+    if let Some(strata) = find_strata_bundle(model) {
+        return Some(strata);
+    }
+    if !read_gguf_meta(model).needs_external {
+        return Some(LocalEngine::LlamaCpp);
+    }
+    None
+}
+
+pub fn needs_external(model: &Path) -> bool {
+    resolve_engine(model).is_none()
+}
+
+pub fn scan(app: &AppHandle, directory: Option<&Path>) -> Result<Catalog, String> {
+    let root = model_directory(app, directory)?;
+    let mut models = Vec::new();
+    if root.is_dir() {
+        let mut pending = vec![root.clone()];
+        while let Some(folder) = pending.pop() {
+            let entries = match fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(error) if folder == root => return Err(error.to_string()),
+                Err(_) => continue,
+            };
+            let mut has_config = false;
+            let mut safetensors_size: u64 = 0;
+            let mut has_safetensors = false;
+            let mut child_dirs = Vec::new();
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                let path = entry.path();
+                let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if kind.is_dir() && !fname.starts_with('.') {
+                    child_dirs.push(path);
+                } else if kind.is_file() {
+                    if fname == "config.json" { has_config = true; }
+                    if fname.ends_with(".safetensors") {
+                        has_safetensors = true;
+                        safetensors_size += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    }
+                    if is_model(&path) {
+                        let Some(id) = path.strip_prefix(&root).ok().and_then(Path::to_str) else { continue };
+                        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+                        let Ok(info) = entry.metadata() else { continue };
+                        let projector = projector(&path);
+                        let projector_size = projector.as_ref().and_then(|file| file.metadata().ok()).map_or(0, |info| info.len());
+                        let meta = read_gguf_meta(&path);
+                        let engine = resolve_engine(&path);
+                        let (needs_ext, format, recommended_backend, architecture, layers, max_context) = match engine {
+                            Some(LocalEngine::Qwen4Strata { .. }) => (
+                                false,
+                                "strata".to_owned(),
+                                "strata".to_owned(),
+                                Some("qwen4_strata".to_owned()),
+                                Some(40),
+                                Some(131_072),
+                            ),
+                            Some(LocalEngine::Qwen4Fast { .. }) => (
+                                false,
+                                "q4iq".to_owned(),
+                                "qwen4_fast".to_owned(),
+                                Some("qwen4_fast".to_owned()),
+                                Some(40),
+                                Some(131_072),
+                            ),
+                            Some(LocalEngine::LlamaCpp) => (
+                                false,
+                                "gguf".to_owned(),
+                                "llama.cpp".to_owned(),
+                                meta.architecture,
+                                meta.layers,
+                                meta.max_context,
+                            ),
+                            None => (
+                                true,
+                                if meta.architecture.as_deref() == Some("strata-ple") { "strata".to_owned() } else { "gguf".to_owned() },
+                                "external".to_owned(),
+                                meta.architecture,
+                                meta.layers,
+                                meta.max_context,
+                            ),
+                        };
+                        models.push(Model {
+                            id: id.into(), name: name.into(), size: info.len(), vision: projector.is_some(),
+                            projector_size, needs_external: needs_ext, format, recommended_backend,
+                            architecture, layers, max_context,
+                        });
+                    }
+                }
+            }
+            if has_config && has_safetensors && folder != root {
+                if let (Some(id), Some(name)) = (
+                    folder.strip_prefix(&root).ok().and_then(Path::to_str),
+                    folder.file_name().and_then(|n| n.to_str()),
+                ) {
+                    let lower = name.to_ascii_lowercase();
+                    let (format, recommended_backend) = if lower.contains("exl2") {
+                        ("exl2".to_owned(), "exllamav2".to_owned())
+                    } else if lower.contains("mlx") {
+                        ("mlx".to_owned(), "mlx".to_owned())
+                    } else {
+                        ("safetensors".to_owned(), "vllm".to_owned())
+                    };
+                    models.push(Model {
+                        id: id.into(), name: name.into(), size: safetensors_size, vision: false,
+                        projector_size: 0, needs_external: true, format, recommended_backend,
+                        architecture: None, layers: None, max_context: None,
+                    });
+                }
+            }
+            pending.extend(child_dirs);
+        }
+    }
+    models.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.id.cmp(&b.id)));
+    Ok(Catalog { directory: root, runtime: runtime(app), models, gpu: nvidia_gpu(), backends: detect_backends(app) })
+}
+
+fn nvidia_gpu() -> Option<String> {
+    if !cfg!(windows) { return None; }
+    let system = env::var_os("SystemRoot").map(PathBuf::from)?;
+    let mut command = std::process::Command::new(system.join("System32").join("nvidia-smi.exe"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let result = command.args(["--query-gpu=name", "--format=csv,noheader"]).output().ok()?;
+    if !result.status.success() { return None; }
+    String::from_utf8_lossy(&result.stdout).lines().next().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+pub fn nvidia_free_vram_mib() -> Option<f64> {
+    if !cfg!(windows) { return None; }
+    let system = env::var_os("SystemRoot").map(PathBuf::from)?;
+    let mut command = std::process::Command::new(system.join("System32").join("nvidia-smi.exe"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let result = command.args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]).output().ok()?;
+    if !result.status.success() { return None; }
+    String::from_utf8_lossy(&result.stdout)
+        .lines()
+        .filter_map(|ln| ln.trim().parse::<f64>().ok())
+        .reduce(f64::max)
+}

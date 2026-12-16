@@ -1,0 +1,623 @@
+"""Agentic Tool Loop with Risk Classification, Human Approval Gates, Headless Blender Visual Review & Sistema D+ Synergy.
+
+Supports BOTH Prism's native local runtimes (`llama-server`, `Strata`, `qwen4_fast`, external OpenAI-compatible)
+AND Cloud DPAPI models (`cloud:claude:...`, `cloud:openai:...`, `cloud:deepseek:...`, `cloud:gemini:...`).
+Zero LM Studio dependency.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, Field
+
+from memory_engine.extractor import repair_and_parse_json
+
+from . import blender_headless
+from .cloud import CloudProviderId, CloudVault
+from .paths import default_models_dir, redact_text
+from .skills_ecc import build_ecc_context, discover_workspace_skills
+from .tools import (
+    ApprovalManager,
+    PendingApproval,
+    classify_tool,
+    execute_workspace_tool,
+    get_openai_tool_schemas,
+)
+
+_THINK_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
+_JSON_TOOL_RE = re.compile(r'\{[^{}]*"tool"\s*:\s*"([a-z_]+)"[\s\S]*?\}', re.IGNORECASE)
+
+
+class AgentStepTrace(BaseModel):
+    step: int
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    risk: Literal["low", "medium", "high"]
+    status: Literal["executed", "denied", "error", "pending_approval"]
+    output: str = ""
+    duration_ms: float = 0.0
+    saved_file: str | None = None
+    preview_data_url: str | None = None
+
+
+class AgentRunResponse(BaseModel):
+    run_id: str
+    status: Literal["completed", "approval_required", "error"]
+    answer: str = ""
+    steps: list[AgentStepTrace] = Field(default_factory=list)
+    pending_approval: PendingApproval | None = None
+    preview_data_url: str | None = None
+    scene_path: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float = 0.0
+    visual_review_passes: int = 0
+    error: str | None = None
+
+
+class _SavedAgentRun:
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        project_key: str,
+        workspace: Path,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model_spec: dict[str, Any],
+        steps: list[AgentStepTrace],
+        pending_call: dict[str, Any] | None,
+        approval_id: str | None,
+        remaining_calls: list[dict[str, Any]],
+        step_index: int,
+        max_steps: int,
+        include_blender: bool,
+        visual_review: bool,
+        vision_capable: bool,
+        failed_test_detail: str | None = None,
+        edited_after_fail: list[str] | None = None,
+    ) -> None:
+        self.run_id = run_id
+        self.session_id = session_id
+        self.project_key = project_key
+        self.workspace = workspace
+        self.messages = messages
+        self.tools = tools
+        self.model_spec = model_spec
+        self.steps = steps
+        self.pending_call = pending_call
+        self.approval_id = approval_id
+        self.remaining_calls = remaining_calls
+        self.step_index = step_index
+        self.max_steps = max_steps
+        self.include_blender = include_blender
+        self.visual_review = visual_review
+        self.vision_capable = vision_capable
+        self.failed_test_detail = failed_test_detail
+        self.edited_after_fail = edited_after_fail or []
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.cost_usd = 0.0
+        self.last_preview_data_url: str | None = None
+        self.last_scene_path: str | None = None
+        self.visual_review_passes = 0
+        self.created_at = time.time()
+
+
+def _parse_cloud_key(model_key: str) -> tuple[CloudProviderId, str] | None:
+    if not model_key.startswith("cloud:"):
+        return None
+    parts = model_key.split(":", 2)
+    if len(parts) != 3 or parts[1] not in ("claude", "openai", "deepseek", "gemini"):
+        return None
+    return parts[1], parts[2]  # type: ignore[return-value]
+
+
+def _extract_balanced_json(text: str, start: int) -> str | None:
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
+def _extract_fallback_tool_calls(text: str, valid_names: set[str]) -> list[dict[str, Any]]:
+    """Resilient JSON tool-call extractor for small local models that emit JSON in content."""
+    clean = _THINK_RE.sub("", text or "").strip()
+    m = _JSON_TOOL_RE.search(clean)
+    if not m:
+        return []
+    raw_json = _extract_balanced_json(clean, m.start()) or m.group(0)
+    obj = repair_and_parse_json(raw_json)
+    if not isinstance(obj, dict):
+        return []
+    name = str(obj.get("tool") or obj.get("name") or "").strip()
+    if name not in valid_names:
+        return []
+    args = obj.get("arguments") or obj.get("args") or {k: v for k, v in obj.items() if k not in ("tool", "name")}
+    return [
+        {
+            "id": f"fallback_{uuid.uuid4().hex[:8]}",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args if isinstance(args, dict) else {}, ensure_ascii=False)},
+        }
+    ]
+
+
+class AgentOrchestrator:
+    """Pausable multi-step agent loop with Approval Gates, Blender Visual Review & Cloud/Local routing."""
+
+    def __init__(
+        self,
+        *,
+        approvals: ApprovalManager,
+        cloud_vault: CloudVault,
+        memory_pool: Any = None,
+    ) -> None:
+        self.approvals = approvals
+        self.cloud = cloud_vault
+        self.memory_pool = memory_pool
+        self._lock = threading.RLock()
+        self._runs: dict[str, _SavedAgentRun] = {}
+
+    def _call_llm(
+        self,
+        model_spec: dict[str, Any],
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        cloud_parsed = _parse_cloud_key(str(model_spec.get("cloud_model") or ""))
+        if cloud_parsed is None and str(model_spec.get("mode") or "").lower() == "cloud":
+            prov = str(model_spec.get("provider") or "")
+            mid = str(model_spec.get("model_id") or "")
+            cloud_parsed = _parse_cloud_key(f"cloud:{prov}:{mid}")
+        if cloud_parsed is not None:
+            provider, model_id = cloud_parsed
+            return self.cloud.chat_completion(
+                provider=provider,
+                model_id=model_id,
+                messages=messages,
+                tools=tools,
+                temperature=float(model_spec.get("temperature", 0.2)),
+                max_tokens=int(model_spec.get("max_tokens", 2048)),
+            )
+
+        endpoint = str(model_spec.get("endpoint") or "").rstrip("/")
+        if not endpoint:
+            raise RuntimeError("Nessun runtime locale attivo o modello cloud selezionato.")
+        headers = {"Content-Type": "application/json"}
+        token = str(model_spec.get("token") or "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        payload: dict[str, Any] = {
+            "model": str(model_spec.get("model") or "prism-local"),
+            "messages": messages,
+            "temperature": float(model_spec.get("temperature", 0.2)),
+            "max_tokens": int(model_spec.get("max_tokens", 2048)),
+            "stream": False,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        resp = httpx.post(f"{endpoint}/v1/chat/completions", headers=headers, json=payload, timeout=120.0)
+        if resp.status_code >= 400 and tools:
+            # Graceful fallback if a local server/template rejects `tools` parameter
+            payload.pop("tools", None)
+            payload.pop("tool_choice", None)
+            resp = httpx.post(f"{endpoint}/v1/chat/completions", headers=headers, json=payload, timeout=120.0)
+        resp.raise_for_status()
+        data = resp.json()
+        msg = (data.get("choices") or [{}])[0].get("message") or {}
+        usage = data.get("usage") or {}
+        return {
+            "content": str(msg.get("content") or ""),
+            "tool_calls": msg.get("tool_calls") or [],
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "cost_usd": 0.0,
+        }
+
+    def _run_one_tool(self, run: _SavedAgentRun, name: str, args: dict[str, Any]) -> AgentStepTrace:
+        t0 = time.perf_counter()
+        if name == "blender_scene_info":
+            res = blender_headless.scene_info(session_id=run.session_id, workspace=run.workspace)
+            run.last_scene_path = res.scene_path
+            out = json.dumps(res.summary, ensure_ascii=False) if res.ok else f"ERROR: {res.error}"
+            return AgentStepTrace(
+                step=run.step_index,
+                tool=name,
+                arguments=args,
+                risk="low",
+                status="executed" if res.ok else "error",
+                output=out,
+                duration_ms=res.duration_ms,
+            )
+
+        if name == "blender_execute":
+            res = blender_headless.execute_scene(
+                str(args.get("code") or ""),
+                session_id=run.session_id,
+                workspace=run.workspace,
+                render_preview=bool(args.get("render_preview", True)),
+            )
+            run.last_scene_path = res.scene_path
+            if res.preview_data_url:
+                run.last_preview_data_url = res.preview_data_url
+            out = (
+                json.dumps({"saved": res.scene_path, "summary": res.summary}, ensure_ascii=False)
+                if res.ok
+                else f"ERROR: {res.error}"
+            )
+            return AgentStepTrace(
+                step=run.step_index,
+                tool=name,
+                arguments={"code": str(args.get("code") or "")[:600], "render_preview": bool(args.get("render_preview", True))},
+                risk="medium",
+                status="executed" if res.ok else "error",
+                output=out,
+                duration_ms=res.duration_ms,
+                saved_file=res.scene_path,
+                preview_data_url=res.preview_data_url,
+            )
+
+        if name == "memory_recall" and self.memory_pool is not None:
+            eng = self.memory_pool.get(run.session_id, project_key=run.project_key)
+            b = eng.retrieve(str(args.get("query") or ""), token_budget=900)
+            return AgentStepTrace(
+                step=run.step_index,
+                tool=name,
+                arguments=args,
+                risk="low",
+                status="executed",
+                output=b.formatted_prompt_block or "(nessun ricordo trovato)",
+                duration_ms=b.latency_ms,
+            )
+
+        if name == "memory_remember" and self.memory_pool is not None:
+            note = str(args.get("note") or "").strip()
+            eng = self.memory_pool.get(run.session_id, project_key=run.project_key)
+            next_t = eng.storage.max_turn_id(eng.scope_id) + 1
+            eng.ingest(next_t, "user", f"Decisione salvata: {redact_text(note)}", origin_session_id=run.session_id)
+            return AgentStepTrace(
+                step=run.step_index,
+                tool=name,
+                arguments=args,
+                risk="low",
+                status="executed",
+                output=f"Salvato nella memoria persistente Sistema D+ (T{next_t}).",
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+
+        res = execute_workspace_tool(
+            name,
+            args,
+            workspace=run.workspace,
+            approvals=self.approvals,
+            session_id=run.session_id,
+        )
+        # Error -> Fix synergy with Sistema D+
+        if name == "run_tests":
+            if res.test_passed is False:
+                run.failed_test_detail = res.output[-600:]
+                run.edited_after_fail = []
+            elif res.test_passed is True and run.failed_test_detail and self.memory_pool is not None:
+                eng = self.memory_pool.get(run.session_id, project_key=run.project_key)
+                next_t = eng.storage.max_turn_id(eng.scope_id) + 1
+                files_str = ", ".join(dict.fromkeys(run.edited_after_fail)) or "workspace"
+                eng.ingest(
+                    next_t,
+                    "assistant",
+                    f"Fix verificato dai test (file: {files_str}): risolto errore `{run.failed_test_detail[:220]}`.",
+                    origin_session_id=run.session_id,
+                )
+                run.failed_test_detail = None
+                run.edited_after_fail = []
+        elif name == "write_file" and res.ok and res.saved_file and run.failed_test_detail:
+            run.edited_after_fail.append(res.saved_file)
+
+        return AgentStepTrace(
+            step=run.step_index,
+            tool=name,
+            arguments=args,
+            risk=res.risk,
+            status="executed" if res.ok else "error",
+            output=res.output,
+            duration_ms=res.duration_ms,
+            saved_file=res.saved_file,
+        )
+
+    def _continue_loop(self, run: _SavedAgentRun) -> AgentRunResponse:
+        valid_names = {t["function"]["name"] for t in run.tools}
+        seen_signatures: set[str] = set()
+
+        # First drain any queued tool calls from the paused assistant turn
+        if run.remaining_calls:
+            calls_to_process = list(run.remaining_calls)
+            run.remaining_calls = []
+            paused = self._process_tool_calls(run, calls_to_process, seen_signatures)
+            if paused is not None:
+                return paused
+
+        while run.step_index < run.max_steps:
+            run.step_index += 1
+            try:
+                reply = self._call_llm(run.model_spec, run.messages, run.tools if run.tools else None)
+            except Exception as exc:
+                return AgentRunResponse(
+                    run_id=run.run_id,
+                    status="error",
+                    steps=run.steps,
+                    preview_data_url=run.last_preview_data_url,
+                    scene_path=run.last_scene_path,
+                    prompt_tokens=run.prompt_tokens,
+                    completion_tokens=run.completion_tokens,
+                    cost_usd=round(run.cost_usd, 6),
+                    error=str(exc),
+                )
+
+            run.prompt_tokens += int(reply.get("prompt_tokens") or 0)
+            run.completion_tokens += int(reply.get("completion_tokens") or 0)
+            run.cost_usd += float(reply.get("cost_usd") or 0.0)
+            content = str(reply.get("content") or "")
+            tool_calls = list(reply.get("tool_calls") or [])
+            if not tool_calls and run.tools:
+                tool_calls = _extract_fallback_tool_calls(content, valid_names)
+
+            if not tool_calls:
+                # Optional Visual Review pass for Headless Blender (up to 2 automatic vision self-checks!)
+                if (
+                    run.include_blender
+                    and run.visual_review
+                    and run.vision_capable
+                    and run.last_preview_data_url
+                    and run.visual_review_passes < 2
+                    and any(s.tool == "blender_execute" and s.status == "executed" for s in run.steps)
+                ):
+                    run.visual_review_passes += 1
+                    run.messages.append({"role": "assistant", "content": content})
+                    run.messages.append(
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": (
+                                        f"[VISUAL REVIEW #{run.visual_review_passes}] {blender_headless.VISUAL_REVIEW_SYSTEM_PROMPT} "
+                                        "Se servono correzioni richiama `blender_execute`; se la scena e gia accurata rispondi `APPROVATA:` e descrivi il risultato finale."
+                                    ),
+                                },
+                                {"type": "image_url", "image_url": {"url": run.last_preview_data_url}},
+                            ],
+                        }
+                    )
+                    continue
+
+                with self._lock:
+                    self._runs.pop(run.run_id, None)
+                return AgentRunResponse(
+                    run_id=run.run_id,
+                    status="completed",
+                    answer=_THINK_RE.sub("", content).strip() or content.strip(),
+                    steps=run.steps,
+                    preview_data_url=run.last_preview_data_url,
+                    scene_path=run.last_scene_path,
+                    prompt_tokens=run.prompt_tokens,
+                    completion_tokens=run.completion_tokens,
+                    cost_usd=round(run.cost_usd, 6),
+                    visual_review_passes=run.visual_review_passes,
+                )
+
+            run.messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+            paused = self._process_tool_calls(run, tool_calls, seen_signatures)
+            if paused is not None:
+                return paused
+
+        with self._lock:
+            self._runs.pop(run.run_id, None)
+        return AgentRunResponse(
+            run_id=run.run_id,
+            status="completed",
+            answer="Limite massimo di step agente raggiunto. Controlla le azioni eseguite qui sopra.",
+            steps=run.steps,
+            preview_data_url=run.last_preview_data_url,
+            scene_path=run.last_scene_path,
+            prompt_tokens=run.prompt_tokens,
+            completion_tokens=run.completion_tokens,
+            cost_usd=round(run.cost_usd, 6),
+            visual_review_passes=run.visual_review_passes,
+        )
+
+    def _process_tool_calls(
+        self,
+        run: _SavedAgentRun,
+        tool_calls: list[dict[str, Any]],
+        seen_signatures: set[str],
+    ) -> AgentRunResponse | None:
+        for idx, tc in enumerate(tool_calls):
+            call_id = str(tc.get("id") or f"call_{run.step_index}_{idx}")
+            fn = tc.get("function") or {}
+            name = str(fn.get("name") or "").strip()
+            raw_args = fn.get("arguments") or "{}"
+            if isinstance(raw_args, str):
+                parsed = repair_and_parse_json(raw_args)
+                args = parsed if isinstance(parsed, dict) else {}
+            elif isinstance(raw_args, dict):
+                args = raw_args
+            else:
+                args = {}
+
+            sig = f"{name}:{json.dumps(args, sort_keys=True)}"
+            if sig in seen_signatures:
+                run.messages.append(
+                    {"role": "tool", "tool_call_id": call_id, "name": name, "content": "ERROR: chiamata identica gia eseguita; cambia approccio o rispondi."}
+                )
+                continue
+            seen_signatures.add(sig)
+
+            cls = classify_tool(
+                name,
+                args,
+                workspace=run.workspace,
+                created_in_session=self.approvals.created_for(run.session_id),
+                trust_session=self.approvals.is_trusted(run.session_id),
+            )
+            if cls.requires_approval:
+                req = self.approvals.create_request(
+                    session_id=run.session_id,
+                    tool=name,
+                    arguments=args,
+                    classification=cls,
+                    workspace=run.workspace,
+                )
+                run.pending_call = {"id": call_id, "name": name, "arguments": args, "risk": cls.risk}
+                run.approval_id = req.id
+                run.remaining_calls = tool_calls[idx + 1 :]
+                with self._lock:
+                    self._runs[run.run_id] = run
+                return AgentRunResponse(
+                    run_id=run.run_id,
+                    status="approval_required",
+                    steps=run.steps,
+                    pending_approval=req,
+                    preview_data_url=run.last_preview_data_url,
+                    scene_path=run.last_scene_path,
+                    prompt_tokens=run.prompt_tokens,
+                    completion_tokens=run.completion_tokens,
+                    cost_usd=round(run.cost_usd, 6),
+                )
+
+            trace = self._run_one_tool(run, name, args)
+            run.steps.append(trace)
+            run.messages.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": trace.output[:10_000]})
+            if name in ("write_file", "delete_file", "run_python", "powershell", "git", "blender_execute") and trace.status == "executed":
+                # Workspace state changed: allow re-running tests or re-reading modified files!
+                seen_signatures.clear()
+        return None
+
+    def start_turn(
+        self,
+        *,
+        session_id: str,
+        project_key: str,
+        messages: list[dict[str, Any]],
+        workspace: str | None,
+        model_spec: dict[str, Any],
+        enable_tools: bool = True,
+        include_blender: bool = False,
+        visual_review: bool = False,
+        vision_capable: bool = False,
+        ecc_ids: list[str] | None = None,
+        trust_session: bool = False,
+        max_steps: int = 8,
+    ) -> AgentRunResponse:
+        if trust_session:
+            self.approvals.set_trusted(session_id, True)
+        ws = Path(workspace).expanduser().resolve() if (workspace and Path(workspace).is_dir()) else (default_models_dir().parent / "workspace")
+        ws.mkdir(parents=True, exist_ok=True)
+
+        # Enrich system prompt with Workspace SKILL.md auto-discovery + selected ECC guides
+        last_user = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"), "")
+        skill_ctx = discover_workspace_skills(ws, last_user).get("prompt_block", "") if workspace else ""
+        ecc_ctx = build_ecc_context(ecc_ids or [])
+        extra_sys = "\n\n".join(p for p in (skill_ctx, ecc_ctx) if p)
+
+        msgs = [dict(m) for m in messages]
+        if extra_sys:
+            if msgs and msgs[0].get("role") == "system":
+                msgs[0]["content"] = f"{msgs[0]['content']}\n\n{extra_sys}"
+            else:
+                msgs.insert(0, {"role": "system", "content": extra_sys})
+
+        if enable_tools:
+            tools = get_openai_tool_schemas(include_blender=include_blender, include_memory=self.memory_pool is not None)
+        elif include_blender:
+            all_tools = get_openai_tool_schemas(include_blender=True, include_memory=False)
+            tools = [t for t in all_tools if t.get("function", {}).get("name", "").startswith("blender_")]
+        else:
+            tools = []
+        run_id = uuid.uuid4().hex[:12]
+        run = _SavedAgentRun(
+            run_id=run_id,
+            session_id=session_id,
+            project_key=project_key,
+            workspace=ws,
+            messages=msgs,
+            tools=tools,
+            model_spec=model_spec,
+            steps=[],
+            pending_call=None,
+            approval_id=None,
+            remaining_calls=[],
+            step_index=0,
+            max_steps=max(1, min(16, max_steps)),
+            include_blender=include_blender,
+            visual_review=visual_review,
+            vision_capable=vision_capable,
+        )
+        return self._continue_loop(run)
+
+    def resume_turn(
+        self,
+        *,
+        run_id: str,
+        decision: Literal["approved", "approved_session", "denied"],
+        comment: str = "",
+    ) -> AgentRunResponse:
+        with self._lock:
+            run = self._runs.get(run_id)
+        if run is None or run.pending_call is None:
+            return AgentRunResponse(run_id=run_id, status="error", error="Run agente non trovato o gia concluso.")
+
+        if run.approval_id:
+            self.approvals.decide(run.approval_id, decision, comment)
+
+        pc = run.pending_call
+        run.pending_call = None
+        run.approval_id = None
+
+        if decision in ("approved", "approved_session"):
+            trace = self._run_one_tool(run, pc["name"], pc["arguments"])
+            run.steps.append(trace)
+            run.messages.append({"role": "tool", "tool_call_id": pc["id"], "name": pc["name"], "content": trace.output[:10_000]})
+        else:
+            reason = f"AZIONE NEGATA DALL'UTENTE.{f' Motivo: {comment}' if comment else ''}"
+            run.steps.append(
+                AgentStepTrace(
+                    step=run.step_index,
+                    tool=pc["name"],
+                    arguments=pc["arguments"],
+                    risk=pc["risk"],
+                    status="denied",
+                    output=reason,
+                )
+            )
+            run.messages.append({"role": "tool", "tool_call_id": pc["id"], "name": pc["name"], "content": reason})
+
+        return self._continue_loop(run)

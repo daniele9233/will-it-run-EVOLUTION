@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "kikkoderiso",
+  "mainBinaryName": "KikkoderisoPrism",
+  "version": "0.3.0",
+  "identifier": "com.kikkoderiso.prism",
+  "build": {
+    "beforeBuildCommand": "npm run build:desktop",
+    "frontendDist": "../dist-native"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "kikkoderiso",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 720,
+        "minHeight": 520,
+        "center": true,
+        "dragDropEnabled": false,
+        "backgroundColor": "#0a0a0a",
+        "theme": "Dark"
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "connect-src": "ipc: http://ipc.localhost",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "media-src": "'self' blob:",
+        "font-src": "'self' data:",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "useLocalToolsDir": true,
+    "targets": ["msi"],
+    "publisher": "kikkoderiso",
+    "category": "DeveloperTool",
+    "shortDescription": "kikkoderiso desktop app",
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  }
+}

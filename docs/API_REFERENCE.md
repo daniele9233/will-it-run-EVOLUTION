@@ -1,0 +1,114 @@
+# Riferimento API — Sidecar HTTP (`/v1/*`) & Comandi IPC Tauri
+
+Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso il comando Rust `core_request` o i wrapper tipizzati `memory_*`.
+
+---
+
+## 1. Endpoint HTTP Sidecar — Memory Engine (12 rotte)
+
+Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
+
+| Metodo | Endpoint | Auth | Descrizione |
+| :--- | :--- | :---: | :--- |
+| `GET` | `/health` | No | Stato readiness sidecar, versioni engine, stato modelli ONNX |
+| `GET` | `/v1/memory/sessions` | Bearer | Elenco sessioni/progetti presenti nello store SQLite |
+| `POST` | `/v1/memory/llm_runtime` | Bearer | Registra endpoint/stato `llm_busy` del runtime locale per Idle Reflection |
+| `POST` | `/v1/memory/reflect` | Bearer | Trigger esplicito (o idle) della riflessione asincrona sul turno corrente |
+| `POST` | `/v1/memory/ingest` | Bearer | Ingestione turno (`turn_id`, `role`, `content`, `scope_id`, `metadata`) |
+| `POST` | `/v1/memory/retrieve` | Bearer | Retrieval memoria entro `token_budget` con metadata spiegabili e `GraphActivationEvent` |
+| `POST` | `/v1/memory/assemble` | Bearer | Assemblaggio prompt KV-Cache-safe (Block 0..3 + Window-Echo Dedup) |
+| `POST` | `/v1/memory/hot_swap` | Bearer | Cambio a caldo tra `system_a`, `system_b`, `system_c`, `hybrid_bc` con backfill |
+| `POST` | `/v1/memory/consolidate` | Bearer | Consolidamento manuale (dedup, superseding, WAL checkpoint) |
+| `GET` | `/v1/memory/inspect` | Bearer | Ispezione completa `ACTIVE_TASK_STATE`, conteggi e metriche per UI `Memoria` |
+| `GET` | `/v1/memory/graph` | Bearer | Snapshot nodi/archi del grafo Graphify (incluso stato `active` / `superseded`) |
+| `POST` | `/v1/memory/graph/mutate` | Bearer | Mutazione bidirezionale del grafo dalla UI (aggiungi/modifica/depreca nodi o archi) |
+
+---
+
+## 2. Endpoint HTTP Sidecar — Prism Core (35 rotte)
+
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
+
+### Hardware & Benchmark Reali
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/hardware/profile` | Profilo hardware completo (GPU, VRAM, CPU, RAM, volumi disco, piattaforma) |
+| `GET` | `/v1/hardware/live` | Telemetria istantanea (carico GPU/CPU, VRAM, temperatura, Watt, NVMe, `spill_mib`) |
+| `POST` | `/v1/hardware/recommend` | **Silicon Scan Advisor**: raccomanda modelli, quantizzazioni ed engine ottimali per l'hardware reale |
+| `GET` | `/v1/benchmarks/measured` | Restituisce tutte le misure reali `tok/s` persistite in SQLite `model_benchmarks` |
+| `POST` | `/v1/benchmarks/record` | Persiste una misura reale `tok/s` (da decode live chat o benchmark) |
+| `POST` | `/v1/benchmarks/run` | Esegue un benchmark reale su runtime locale e registra i risultati |
+
+### Modelli, Fit Engine & Hugging Face Explorer
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `POST` | `/v1/models/fit` | Calcola verdetto compatibilità (`EXCELLENT` / `GOOD` / `TIGHT` / `TOO_LARGE`), VRAM stimata e fit MoE |
+| `GET` | `/v1/models/search` | Ricerca live modelli GGUF su Hugging Face con filtro architettura/quantizzazione |
+| `GET` | `/v1/models/files` | Lista file `.gguf` scaricabili di un repository Hugging Face con dimensioni e stime |
+| `GET` | `/v1/models/qwen4_fast` | Rileva disponibilità e percorso del runtime locale `qwen4_fast` |
+
+### Download Manager & Disk-Safety Gate
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/downloads` | Elenco download attivi, in pausa, completati o falliti con velocità e progresso |
+| `POST` | `/v1/downloads/plan` | Verifica preventiva spazio disco contro il **Disk-Safety Gate (15 GiB minimi liberi)** |
+| `POST` | `/v1/downloads` | Avvia un nuovo download resumable verificato nella libreria locale di Prism |
+| `POST` | `/v1/downloads/{download_id}/action` | Azioni sul job (`pause`, `resume`, `cancel`, `retry`) |
+
+### Smart VRAM Gateway & Anti-Spill
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/gateway/profiles` | Profili OLS appresi `VRAM(ctx)` per tutti i modelli misurati |
+| `POST` | `/v1/gateway/plan` | Calcola il context window massimo sicuro per un modello dato lo stato VRAM corrente |
+| `POST` | `/v1/gateway/record` | Registra un campione reale `(ctx, vram_mb)` aggiornando la regressione lineare |
+| `POST` | `/v1/gateway/spill` | Valuta lo spill VRAM→RAM (policy *two-strike*) e restituisce azione di mitigazione |
+
+### Tools & Agentic Loop (con Approval Gate)
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/tools/schemas` | Schema JSON dei tool confinati al workspace e relativo livello di rischio |
+| `POST` | `/v1/tools/execute` | Esecuzione diretta di un singolo tool confinato al workspace |
+| `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi su `awaiting_approval` per tool rischiosi) |
+| `POST` | `/v1/agent/resume` | Riprende un turno sospeso dopo decisione utente (`approved: true/false`) |
+
+### Headless Blender + Visual Review
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/blender/status` | Rileva installazione Blender locale, versione e percorso `Scene.blend` |
+| `GET` | `/v1/blender/scene_info` | Estrae inventario oggetti, materiali, luci e camere della scena |
+| `POST` | `/v1/blender/execute` | Esegue script Python `bpy` headless con helper `wir_*` e genera preview PNG |
+| `POST` | `/v1/blender/open` | Apre `Scene.blend` nella GUI nativa di Blender |
+
+### Workspace Skills & Catalogo ECC
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `POST` | `/v1/skills/workspace` | Scopre file `SKILL.md` e istruzioni locali dentro la cartella progetto |
+| `GET` | `/v1/skills/ecc` | Elenco delle 12 guide ingegneristiche **Everything Claude Code (ECC)** |
+| `POST` | `/v1/skills/ecc/install` | Installa/copia una guida ECC nel workspace corrente |
+| `POST` | `/v1/skills/ecc/context` | Compone il blocco di contesto compatto dalle guide ECC selezionate |
+
+### Cloud DPAPI Vault
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/cloud/status` | Stato configurazione provider cloud (senza mai esporre le chiavi in chiaro) |
+| `POST` | `/v1/cloud/key` | Cifra e salva la chiave API del provider tramite **Windows DPAPI** |
+| `DELETE` | `/v1/cloud/key/{provider}` | Rimuove la chiave cifrata del provider dal vault locale |
+| `POST` | `/v1/cloud/test/{provider}` | Verifica la validità della chiave e connettività del provider |
+| `POST` | `/v1/cloud/chat` | Inoltra una richiesta chat al provider cloud configurato (`0 VRAM`) |
+
+---
+
+## 3. Comandi IPC Rust / Tauri (34 comandi)
+
+Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs):
+
+| Gruppo | Comandi |
+| :--- | :--- |
+| **App UI** | `app_set_zoom` |
+| **Chat & Runtime Locale** | `chat_catalog`, `chat_send`, `chat_stop`, `chat_unload`, `chat_runtime_status`, `chat_ensure_runtime`, `chat_set_idle_unload`, `chat_summarize`, `chat_external_models` |
+| **Allegati Universali** | `chat_extract_attachment` (PDF, DOCX, XLSX, PPTX, ODT, EPUB, ZIP, RTF, testo, binari) |
+| **Computer Use Locale** | `computer_execute` (`open_app`, `open_url`, `search_web`, `open_path`, `run_command`) |
+| **Toolkit Progetto** | `project_snapshot`, `project_read`, `project_write`, `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
+| **GitHub CLI** | `github_login`, `github_cancel_login`, `github_repositories` |
+| **Blender MCP Live** | `blender_scene`, `blender_execute` |
+| **Memory Engine & Core Proxy** | `memory_status`, `memory_ingest`, `memory_retrieve`, `memory_hot_swap`, `memory_consolidate`, `memory_inspect`, `memory_graph_state`, `memory_graph_mutate`, `memory_reflect`, `core_request` |

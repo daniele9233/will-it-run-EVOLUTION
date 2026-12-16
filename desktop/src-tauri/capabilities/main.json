@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Allow the chat window to open a project folder picker.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

@@ -1,0 +1,71 @@
+/* Inside an LLM — Terminal Unified Styles */
+.flow-stage-body {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 2.6em;
+}
+.flow-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+}
+.flow-area canvas { width: 100%; height: 100%; display: block }
+.flow-phases, .flow-phases button, .token-track { display: flex; align-items: center }
+.flow-phases { gap: .9em; flex-wrap: wrap }
+.flow-phases button { flex: none; position: relative; color: var(--muted); gap: .4em; padding: .2em .42em }
+.flow-phases button:hover { color: var(--ink) }
+.flow-phases i { font: .85em var(--mono); padding: .15em .35em; background: #1a1918; color: var(--second) }
+.flow-phases button[aria-pressed=true] { color: var(--green) }
+.flow-phases button[aria-pressed=true] i { background: #25301c; color: var(--green) }
+.token-track {
+  position: relative;
+  max-width: 100%;
+  gap: .35em;
+  overflow: auto;
+  min-width: 0;
+  padding: .45em .65em;
+  border-top: 1px dashed #2b2a27;
+  background: #0f0e0d;
+  scrollbar-width: thin;
+}
+.token-track button {
+  min-width: max-content;
+  border: 1px solid #2b2a27;
+  background: #151412;
+  color: var(--second);
+  padding: .28em .55em;
+  font: .88em var(--mono);
+}
+.token-track button.predicted, .token-track span { color: var(--green) }
+.token-track button[aria-pressed=true], .token-track button:hover { background: #242d1d; border-color: #90c96155; color: var(--green) }
+.lesson h3 { font-size: 1.2em; font-weight: 500; color: var(--ink); margin: .4em 0 }
+.lesson p, .candidates p, .lesson-dialog p { color: var(--second); line-height: 1.48; font-size: .92em }
+.lesson-more { margin-top: .6em; color: var(--green); font: .9em var(--mono) }
+.lesson-dialog { padding: 0; border: 1px solid var(--line); color: var(--ink); background: #131210; width: min(36rem, 92vw) }
+.lesson-dialog::backdrop { background: #030303bb; backdrop-filter: blur(4px) }
+.lesson-dialog > div { padding: 1.5em }
+.lesson-dialog h2 { font-size: 1.25em; margin-bottom: .7em; text-transform: uppercase; letter-spacing: .12em; color: var(--pink) }
+.lesson-dialog p { margin-block: .85em }
+.lesson-dialog button { border: 1px solid #90c96155; color: var(--green); background: #1e2618; padding: .45em .95em }
+.token-meta, .vector-bars, .candidates button { display: flex; align-items: center; justify-content: space-between; font-family: var(--mono) }
+.token-meta { margin-top: .45em }
+.token-meta b { font-weight: 400; font-size: 1.35em; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 65% }
+.token-meta > span { color: var(--muted) }
+.vector-bars { gap: .25em; margin-top: .85em }
+.vector-bars > div { flex: 1; min-width: 0 }
+.vector-bars > div > div { height: clamp(2.4rem, 6.5vh, 5.5rem); position: relative; background: linear-gradient(to bottom, transparent 49%, #ffffff36 49% 51%, transparent 51%) }
+.vector-bars i { position: absolute; left: 22%; right: 22%; background: var(--ink-v); transition: height .24s; mask: repeating-linear-gradient(0deg, #000 0 3px, transparent 3.5px 4.5px) }
+.vector-bars span { color: var(--second); font-size: .78em; display: block; text-align: center; margin-top: .35em }
+.candidates button { width: 100%; display: grid; grid-template-columns: 34% 1fr 2.8em 1em; text-align: left; padding: .42em .4em; color: var(--second); font-size: .92em }
+.candidates button:hover { background: #1d1c1a; color: var(--ink) }
+.candidates button span:first-child { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.candidates button span:nth-child(3) { text-align: right }
+.candidates button b { height: .4em; background: #262523 }
+.candidates button i { height: 100%; background: var(--pink); display: block; transition: width .3s ease-out }
+.candidates button[aria-pressed=true] { background: #1a2116; color: var(--green) }
+.candidates button[aria-pressed=true] i { background: var(--green) }
+.candidates button:not(:hover):not([aria-pressed=true]) svg { opacity: .35 }
+.candidates p { margin-top: .5em; color: var(--muted); font-size: .86em }

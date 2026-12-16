@@ -1,0 +1,77 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod chat;
+mod memory;
+
+use std::time::Duration;
+use tauri::Manager;
+
+#[tauri::command]
+fn app_set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<f64, String> {
+    let clamped = if factor.is_finite() { factor.clamp(0.6, 1.8) } else { 1.0 };
+    window.set_zoom(clamped).map_err(|e| e.to_string())?;
+    Ok(clamped)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(chat::ChatEngine::new())
+        .manage(chat::github::GithubLogin::default())
+        .manage(memory::MemorySidecar::new())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(15));
+                loop {
+                    tick.tick().await;
+                    handle.state::<chat::ChatEngine>().maybe_auto_unload();
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_set_zoom,
+            chat::chat_catalog,
+            chat::chat_send,
+            chat::chat_stop,
+            chat::chat_unload,
+            chat::chat_runtime_status,
+            chat::chat_ensure_runtime,
+            chat::chat_set_idle_unload,
+            chat::chat_summarize,
+            chat::chat_external_models,
+            chat::attachments::chat_extract_attachment,
+            chat::computer::computer_execute,
+            chat::project::project_snapshot,
+            chat::project::project_read,
+            chat::project::project_write,
+            chat::project::project_export_pdf,
+            chat::project::project_open_file,
+            chat::project::project_reveal_in_explorer,
+            chat::project::project_run_python,
+            chat::github::github_login,
+            chat::github::github_cancel_login,
+            chat::github::github_repositories,
+            chat::blender::blender_scene,
+            chat::blender::blender_execute,
+            memory::memory_status,
+            memory::memory_ingest,
+            memory::memory_retrieve,
+            memory::memory_hot_swap,
+            memory::memory_consolidate,
+            memory::memory_inspect,
+            memory::memory_graph_state,
+            memory::memory_graph_mutate,
+            memory::memory_reflect,
+            memory::core_request
+        ])
+        .build(tauri::generate_context!())
+        .expect("Could not start kikkoderiso Prism")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<chat::ChatEngine>().shutdown();
+                app.state::<memory::MemorySidecar>().shutdown();
+            }
+        });
+}

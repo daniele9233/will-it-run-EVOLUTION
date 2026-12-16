@@ -1,0 +1,37 @@
+# Local reference & review workspaces
+reference/
+review/
+
+# Node, Vite, Rust & Tauri build outputs
+desktop/node_modules/
+desktop/dist/
+desktop/dist-native/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+.build/
+release/
+kikkoderiso.html
+
+# Internal scripts & scratch docs (keep public scripts/docs tracked)
+scripts/*
+!scripts/build_locale.py
+docs/*
+!docs/ARCHITECTURE.md
+!docs/MEMORY_ENGINE.md
+!docs/API_REFERENCE.md
+
+# Large local preview recordings, caches, databases & secrets
+*.mp4
+*.html.bak
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.codegraph/
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+.env
+.env.*

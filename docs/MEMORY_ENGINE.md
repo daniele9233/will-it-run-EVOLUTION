@@ -1,0 +1,115 @@
+# Motore di Memoria Persistente Multi-Architettura (`memory_engine/`)
+
+Il sottosistema `memory_engine/` implementa un'architettura neuro-simbolica locale progettata specificamente per **LLM locali quantizzati (7B–35B)** con vincoli di VRAM, context window finita e sensibilità alla KV-Cache.
+
+---
+
+## 1. I 4 Vincoli Architetturali Non Negoziabili
+
+1. **KV-Cache Prefix Stability (2 Tier Termici):**
+   `PromptAssembler` ([`memory_engine/token_budget.py`](../memory_engine/token_budget.py)) assembla il prompt in ordine fisso per massimizzare il riutilizzo della KV-Cache su `llama.cpp` / `Strata`:
+   ```text
+   [Block 0: Static System Prompt]
+     -> [Block 1: Core Memory / ACTIVE_TASK_STATE (ancorato per state_epoch)]
+       -> [Block 2: Rolling Conversation Window (Chunked Watermark Eviction)]
+         -> [Block 3: Retrieved Memory (volatile, in coda prima della query)]
+           -> [USER_QUERY]
+   ```
+   Nessun timestamp dinamico o blocco volatile viene inserito prima di Block 0–2. Inoltre la **Window-Echo Deduplication** rimuove da Block 3 i turni già presenti in Block 2, portando il KV-Cache Prefix Hit Rate all'**82.3%** con **0.0%** invalidazione di Block 0+1.
+
+2. **Task State Anchor (`ACTIVE_TASK_STATE`) — Anti-Deriva:**
+   Gestito in [`memory_engine/task_state.py`](../memory_engine/task_state.py), mantiene un blocco compatto e canonico che sopravvive a decine di turni di digressione:
+   - `current_goal` (Obiettivo Corrente)
+   - `active_constraints` (Vincoli Attivi)
+   - `decisions` (Decisioni Prese — con controllo conflitti)
+   - `modified_entities` (File / Entità Modificate)
+   - `remaining_steps` (Passi Rimanenti)
+   - `state_epoch` (incrementa solo su variazioni reali per preservare la KV-Cache)
+
+3. **Gestione Bi-Temporale e State Superseding (`superseded_by`):**
+   Ogni fatto e arco del grafo conserva `created_at`, `valid_from`, `invalidated_at` e `superseded_by`. Se al turno 5 si decide *"usiamo SQLite"* e al turno 40 *"passiamo a PostgreSQL"*:
+   - Le query sullo stato corrente ricevono **solo** PostgreSQL (`0%` leak di verità obsolete, anche su frasi miste grazie allo **Surgical Stale Sentence Stripping**).
+   - Le query con intento storico/audit (*"cosa usavamo prima?"*, rilevate da `detect_temporal_intent` IT/EN) possono ispezionare la catena storica completa.
+
+4. **Separazione Write-Path / Read-Path:**
+   Estrazione, indicizzazione, deduplicazione e consolidamento girano su coda asincrona in background dopo la risposta del modello, senza impattare la latenza percepita in chat.
+
+---
+
+## 2. Interfaccia Unificata & Strategy Pattern
+
+Tutte le architetture implementano `BaseMemorySystem` ([`memory_engine/base.py`](../memory_engine/base.py)) e sono orchestrate a caldo da `MemoryEngine` ([`memory_engine/factory.py`](../memory_engine/factory.py)):
+
+- `ingest(turn_id, role, content, metadata) -> IngestReport`
+- `retrieve(query, active_task_state, token_budget) -> MemoryContextBundle` (testo pronto per il prompt + ID recuperati, score, token usati, latenza in ms, payload Graphify)
+- `consolidate() -> ConsolidationReport` (deduplicazione, compressione, risoluzione conflitti, WAL checkpoint)
+- `inspect_state() -> dict` (telemetria completa per UI `Memoria` e debug)
+- `hot_swap(target_system)` (cambio motore live con backfill deterministico dalla storia SQLite)
+
+---
+
+## 3. Le 4 Architetture Implementate
+
+### Sistema A — Virtual Context Manager (`system_a_vcm.py`)
+Architettura a 3 tier ispirata a OS/MemGPT:
+- **Tier 1 (Core Memory):** blocchi strutturati editabili a budget fisso (`user_profile`, `project_context`, `active_task_state`).
+- **Tier 2 (Recall Buffer):** finestra scorrevole + riassunto ricorsivo con ancore `turn_id` che puntano ai messaggi grezzi su SQLite.
+- **Tier 3 (Archival Storage):** archivio persistente ricercabile.
+- **Resilient Command Parser:** interpreta tool-call di memoria (`memory_replace`, `memory_append`, `archival_search`, `fetch_raw_turn`) con riparazione JSON/XML e fallback deterministico per modelli 7B–32B.
+
+### Sistema B — Memoria Episodica-Semantica Ibrida (`system_b_hybrid.py`)
+- **Hybrid Retrieval (RRF):** fonde ricerca lessicale SQLite **FTS5 `BM25F`** (boost `2.5×` sulla colonna `identifiers` per non perdere mai codici errore, nomi di funzioni e percorsi) + similarità vettoriale densa tramite **Reciprocal Rank Fusion** (`rrf_k = 20`).
+- **Scoring Cognitivo (Ebbinghaus / ACT-R):**
+  $$\text{Score} = \alpha \cdot \text{Relevance} + \beta \cdot \text{RecencyDecay} + \gamma \cdot \text{Importance} + \delta \cdot \text{AccessReinforcement}$$
+- **Protezione Anti-Snowball:** il rinforzo d'accesso (`reinforce_items`) è differito solo ai ricordi ad alta confidenza effettivamente sopravvissuti al reranking.
+- **Consolidamento Episodico → Semantico:** estrae fatti atomici dai log episodici e applica `superseded_by` sulle contraddizioni.
+
+### Sistema C — Active Graph Memory (`system_c_graph.py`)
+Trasforma **Graphify** da visualizzatore passivo a motore di ragionamento relazionale attivo:
+- **Estrazione Strutturata:** triple tipizzate `(Source_Entity, Relation_Type, Target_Entity)` con `timestamp`, `confidence`, `status (active/deprecated)` e `source_turn_id`.
+- **Entity Resolution & Deduplicazione:** unifica alias come `"il DB"`, `"database locale"`, `"SQLite DB"` in un unico nodo canonico con alias tracciati.
+- **Retrieval Multi-Hop:** seleziona nodi ancora da query + `ACTIVE_TASK_STATE`, esegue **Weighted Degree-Normalized Personalized PageRank (PPR) + Anchor-Bridge Shortest Paths** (`k = 2..3` hop) e serializza il sottografo in formato compatto entro il `token_budget`.
+- **Sincronizzazione Bidirezionale UI:** emette `GraphActivationEvent` a ogni turno evidenziando nodi e archi `anchor`, `retrieved`, `active` e `superseded` nel tab `Grafo` e nel pannello `Sinapsi D+`.
+
+### Sistema D+ — Ibrido Adattivo B+C + 3 Pilastri Avanzati (`system_d_hybrid_bc.py`) — *Default*
+
+```mermaid
+flowchart LR
+    Chat1["Chat #1 · Progetto X"] --> Scope["Cross-Session Scope\nproj::slug_hash"]
+    Chat2["Chat #2 dopo Riavvio"] --> Scope
+    Scope --> Store["SQLite WAL + FTS5\n+ Bi-Temporal Graph"]
+    Store --> SysB["Sistema B\nBM25F + E5-small INT8 ONNX\nContiguous Matrix Cache"]
+    Store --> SysC["Sistema C\nActive Graphify PPR\n+ Multi-Hop Bridges"]
+    SysB --> Rerank["Jina Reranker v2 INT8 ONNX\nCPU 12-thread · 0 MB GPU VRAM"]
+    SysC --> Fusion["Adaptive Query Router\nConfidence Gate + Stale Stripper\n+ Window-Echo Dedup"]
+    Rerank --> Fusion
+    Fusion --> Prompt["KV-Cache Prompt Assembler\nB0 Static -> B1 Task -> B2 Window -> B3 Retrieved"]
+    Prompt --> GPU["LLM Locale (VRAM)\nIdle Reflection in pausa"]
+    GPU -.->|"Idle Async Write-Path"| Store
+```
+
+I 3 pilastri esclusivi di **Sistema D+**:
+1. **Cross-Session Project Scope (`storage.py`, `base.py`, `memory.rs`):** tutte le chat aperte nella stessa cartella o repository condividono decisioni, vincoli, fatti e grafo Graphify tramite `scope_id = proj::<slug>_<sha1>`, mantenendo isolata la cronologia conversazionale per chat (`origin_session_id`) e garantendo **0% contaminazione** tra progetti diversi.
+2. **Neural Embeddings & Cross-Encoder Reranker a 0 MB GPU VRAM (`neural.py`):**
+   - `multilingual-e5-small` INT8 ONNX (384-dim, 100 lingue IT/EN, prefissi asimmetrici `query:`/`passage:`, calibrazione anisotropia + Contiguous Matrix Cache `O(1)`).
+   - `jina-reranker-v2-multilingual` INT8 ONNX (eseguito su CPU multi-thread con LRU cache 2048 e fast-path per identificatori esatti).
+   - Fallback automatico e trasparente a `HybridLocalEmbedder` se i pesi ONNX non sono presenti.
+3. **Async Idle LLM Reflection (`reflection.py`):** nei momenti di inattività del modello già caricato in VRAM (`llm_busy == False`), estrae decisioni implicite, switch tecnologici colloquiali e relazioni tra componenti (con stripping `<think>...</think>`, riparazione JSON e guardie anti-allucinazione).
+
+---
+
+## 4. Riprodurre Benchmark e Torture Suite
+
+```bash
+# Test unitari & integrazione memoria (20 test)
+python -m pytest memory_engine/tests/ -v
+
+# Benchmark comparativo 65 turni (A vs B vs C vs D+)
+python benchmark_memory.py
+
+# Benchmark contesti ultra-lunghi (Blender 3D 22.5K tok + Codebase 52.6K tok)
+python benchmark_ultra_long.py
+
+# 6 Torture Suite estreme Sistema D+ (157K overflow, 5-domain paraphrases, cold kill/restart, concurrency, 3-project KV-Cache)
+python stress_suite_d_plus.py
+```
