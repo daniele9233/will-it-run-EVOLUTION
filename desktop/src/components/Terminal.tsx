@@ -177,7 +177,9 @@ export function Terminal(w: PanelProps) {
      ? w.activity.hardware.scanning
      : w.page === "downloads"
        ? w.activity.downloads.activeCount > 0
-       : w.playing;
+       : w.page === "benchmarks"
+         ? w.activity.bench.running
+         : w.playing;
  const [sidebarOpen, setSidebarOpen] = useState(true);
  const nav=useRef<HTMLElement>(null);
  useEffect(()=>{
@@ -200,6 +202,8 @@ export function Terminal(w: PanelProps) {
         {!sidebarOpen && <button type="button" title={t("Show projects")} onClick={()=>setSidebarOpen(true)}><PanelLeft/>{t("Projects")}</button>}
         {t("Chat")}
       </span>
+    ) : w.page==="benchmarks" ? (
+      w.activity.bench.running ? `LIVE · ${Math.round(w.activity.bench.pct)}%` : "Suite 8 Pilastri"
     ) : t("Local preview")}>
       <WorkspaceBody {...w}/>
     </Panel>

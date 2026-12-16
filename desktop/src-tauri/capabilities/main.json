@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Allow the chat window to open a project folder picker.",
+  "description": "Allow the chat and benchmark windows to open folders and save exported reports.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
 }

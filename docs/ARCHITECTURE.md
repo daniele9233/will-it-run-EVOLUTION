@@ -9,16 +9,16 @@ Questo documento descrive l'architettura interna, i confini di sicurezza, la ges
 L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/strati che comunicano esclusivamente su IPC nativo o loopback autenticato:
 
 1. **Livello Presentazione (`desktop/src/`) — React 19 + TypeScript 6 + Vite 8 + Three.js + XYFlow**
-   - Interfaccia terminale unificata (15 sezioni + schermata iniziale `Boot.tsx`).
+   - Interfaccia terminale unificata (14 sezioni con **Benchmark** unificato + schermata iniziale `Boot.tsx`).
    - Nessun accesso diretto al filesystem, ai token del sidecar o ai processi locali: ogni operazione privilegiata passa tramite `invoke()` verso Rust/Tauri.
    - Supporta sia la modalità desktop nativa (`nativeChat === true`) sia la preview statica sandboxed.
 2. **Livello Host Nativo (`desktop/src-tauri/src/`) — Rust + Tauri 2**
    - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server`, `Strata`, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
-   - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
-   - Espone **34 comandi IPC** (chat streaming SSE + `top_logprobs`, estrazione allegati universali, Computer Use, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request` e bridge `memory_*`).
+   - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
+   - Espone **35 comandi IPC** (chat streaming SSE + `top_logprobs`, estrazione allegati universali, Computer Use, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) protetto da `Authorization: Bearer <token>` su tutte le 46 rotte operative (solo `/health` è non autenticata per il readiness probe di Rust).
-   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, Benchmark, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools, Blender Headless, Workspace Skills + ECC, Cloud DPAPI Vault).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) protetto da `Authorization: Bearer <token>` su tutte le 64 rotte operative (solo `/health` è non autenticata per il readiness probe di Rust).
+   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools, Blender Headless, Workspace Skills + ECC, Cloud DPAPI Vault).
 
 ---
 
@@ -50,7 +50,7 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 - **`spill_probe`:** monitora la memoria GPU dedicata vs condivisa in RAM di sistema; se lo spill supera la soglia (due rilevazioni consecutive, policy *two-strike*), segnala il degrado nella barra di sistema (`▲ Spill +X MiB RAM`) e consiglia il contesto sicuro.
 - **Watchdog Auto-Unload & Benchmark Cleanup:**
   - Un watchdog Rust scarica automaticamente il modello dopo `N` minuti di inattività (default `10 min`, configurabile o disattivabile).
-  - Ogni benchmark singolo o batch (`Misura installati` in `CorePanels.tsx`) richiama **sempre** `unloadModel()` (`chat_unload`) in un blocco `finally` per liberare immediatamente il 100% della VRAM.
+  - Ogni benchmark singolo, batch (`Misura installati` in `CorePanels.tsx`) o suite multi-pilastro (`BenchmarkSuitePanel.tsx`) esegue un keepalive `ensureLocalRuntime(...)` per-task e richiama **sempre** `unloadModel()` (`chat_unload`) in un blocco `finally` per liberare immediatamente il 100% della VRAM.
 
 ---
 
@@ -61,6 +61,7 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 - **Pannelli Destri Contestuali (`RightPanel.tsx`):** nessun pannello generico ripetitivo; ogni tab monta la propria telemetria dedicata:
   - `Hardware` → **Silicon Scan** (statico in standby, si anima solo durante `scanning === true`).
   - `Modelli` → **Tensor Bench** (metriche reali `tok/s` + barra progresso benchmark live).
+  - `Benchmark` → **Benchmark Radar** (radar 8 pilastri in tempo reale, progresso task, stato motori Blender/Three.js e top score).
   - `Download` → **Flusso Dati** (statico in standby, si anima solo quando `activeCount > 0`).
   - `Memoria` → **Sinapsi D+** (vuoto/statico se `nodes === 0`, anima il grafo multi-ramo reale quando esistono nodi/archi).
   - `Chat` → **Telemetria** (segnale token live, contesto e controllo VRAM).
@@ -98,7 +99,7 @@ will-it-run-EVOLUTION/
 ├── docs/
 │   ├── ARCHITECTURE.md                    # Questo documento
 │   ├── MEMORY_ENGINE.md                   # Deep-dive Sistema A / B / C / D+ e KV-Cache
-│   └── API_REFERENCE.md                   # Riferimento completo 47 rotte HTTP + 34 comandi IPC
+│   └── API_REFERENCE.md                   # Riferimento completo 65 rotte HTTP + 35 comandi IPC
 ├── memory_engine/                         # Motore di memoria persistente multi-architettura
 │   ├── types.py                           # Modelli Pydantic v2 (ActiveTaskState, Bundle, GraphEvent)
 │   ├── storage.py                         # SQLite WAL + FTS5 + Vector BLOBs + Grafo bi-temporale
@@ -129,8 +130,13 @@ will-it-run-EVOLUTION/
 │   ├── blender_headless.py                # Blender headless Scene.blend + helper wir_* + render PNG
 │   ├── skills_ecc.py                      # Discovery SKILL.md + catalogo 12 guide ECC
 │   ├── cloud.py                           # Cloud Key Vault cifrato DPAPI + proxy chat cloud
-│   ├── routes.py                          # Router FastAPI (35 endpoint /v1/*)
-│   └── tests/                             # 13 test unitari ed E2E (incluso Blender reale)
+│   ├── bench_suite/                       # Monster Benchmark Suite unificata (8 pilastri, 26 task, 3D)
+│   │   ├── models.py & tasks.py           # Schemi Pydantic e banca deterministica 26 task con seed
+│   │   ├── runners.py & harnesses_3d.py   # Sandbox Python/Node/SQLite, Blender 3-viste, Three.js, UI Grounding
+│   │   ├── scoring.py & exporters.py      # Scoring equo, Bootstrap IC95, McNemar+Holm, export HTML/MD/CSV/JSON
+│   │   └── store.py & service.py          # Persistenza SQLite, Classifica Automatica Globale e file save/open
+│   ├── routes.py                          # Router FastAPI (53 endpoint /v1/*)
+│   └── tests/                             # 22 test unitari ed E2E (incluso Benchmark Suite e Blender reale)
 └── desktop/                               # App Desktop Tauri 2 + React 19
     ├── package.json & pack.mjs            # Dipendenze e bundler offline
     ├── src/
@@ -144,16 +150,19 @@ will-it-run-EVOLUTION/
     │   │   ├── ChatSidebar.tsx            # Sidebar Progetti stile Claude Code (colori, tag, ricerca)
     │   │   ├── ChatProject.tsx            # Toolkit cartella, PDF, Python 1-clic, Blender, PC Use
     │   │   ├── CorePanels.tsx             # Pannelli Hardware, Modelli, Download, Cloud, ECC
-    │   │   ├── RightPanel.tsx             # Pannelli destri contestuali activity-gated
-    │   │   ├── WorkspaceBody.tsx          # Dispatcher sezioni (Memoria, Benchmark, Arena, Log, ecc.)
+    │   │   ├── BenchmarkSuitePanel.tsx    # Suite Benchmark unificata (Classifica automatica, Live, Galleria, Duello)
+    │   │   ├── BenchmarkCharts.tsx        # Radar 8 pilastri, Frontiera Pareto, Delta 1v1
+    │   │   ├── ThreeBenchPreview.tsx      # Viewport Three.js WebGL 60 FPS interattivo
+    │   │   ├── RightPanel.tsx             # Pannelli destri contestuali activity-gated (incl. Benchmark Radar)
+    │   │   ├── WorkspaceBody.tsx          # Dispatcher 14 sezioni (Memoria, Benchmark unificato, Log, ecc.)
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
-    │   ├── lib/                           # Client IPC, decoder, backbone, atlas, i18n + 35 test Vitest
+    │   ├── lib/                           # Client IPC, bench, decoder, backbone, atlas, i18n + 37 test Vitest
     │   └── locales/                       # it.txt (sorgente) e it.ts (generato)
     └── src-tauri/
-        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso)
+        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.4.0)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
         └── src/
-            ├── main.rs                    # Entrypoint Tauri + registrazione 34 comandi + shutdown
-            ├── memory.rs                  # Supervisor sidecar Python + proxy autenticato core_request
+            ├── main.rs                    # Entrypoint Tauri + registrazione 35 comandi + shutdown
+            ├── memory.rs                  # Supervisor sidecar Python (start_lock) + proxy core_request
             └── chat/                      # Runtime, catalogo, allegati, PDF, Python, GitHub, Blender, PC Use
 ```

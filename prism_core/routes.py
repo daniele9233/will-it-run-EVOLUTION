@@ -10,6 +10,14 @@ from pydantic import BaseModel, Field
 
 from . import blender_headless
 from .agent import AgentOrchestrator
+from .bench_suite import (
+    BenchCompareReq,
+    BenchExecuteReq,
+    BenchSessionCreateReq,
+    BenchSuiteService,
+    BenchVoteReq,
+)
+from .bench_suite.models import BenchStatusPatchReq, ExportFormat
 from .benchmark import BenchmarkStore, MeasuredBenchmark, build_hardware_recommendations
 from .catalog import CatalogService, detect_qwen4_fast
 from .cloud import CloudProviderId, CloudVault, SecretError
@@ -172,6 +180,22 @@ class BenchmarkRunReq(BaseModel):
     max_tokens: int = 64
 
 
+class BenchExportSaveReq(BaseModel):
+    fmt: ExportFormat = "html"
+    path: str | None = None
+
+
+class BenchSaveTextReq(BaseModel):
+    filename: str
+    content: str
+    path: str | None = None
+
+
+class BenchOpenFileReq(BaseModel):
+    path: str
+    reveal: bool = False
+
+
 class PrismCoreServices:
     def __init__(self, *, db_path: Path | None = None, memory_pool: Any = None) -> None:
         self.db_path = db_path or core_db_path()
@@ -183,11 +207,18 @@ class PrismCoreServices:
         self.approvals = ApprovalManager()
         self.cloud = CloudVault()
         self.agent = AgentOrchestrator(approvals=self.approvals, cloud_vault=self.cloud, memory_pool=memory_pool)
+        self.bench_suite = BenchSuiteService(
+            db_path=self.db_path,
+            hardware=self.hardware,
+            cloud_vault=self.cloud,
+            speed_benchmarks=self.benchmarks,
+        )
 
     def shutdown(self) -> None:
         self.downloads.close()
         self.gateway.close()
         self.benchmarks.close()
+        self.bench_suite.close()
 
 
 def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_path: Path | None = None) -> PrismCoreServices:
@@ -519,6 +550,126 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
                 temperature=req.temperature,
                 max_tokens=req.max_tokens,
             )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- 10. Unified Monster Benchmark Suite (Arena + Speed + Agents + OS + Long-Ctx + 3D + Three.js) ---
+    @router.get("/v1/bench/overview")
+    def bench_overview(seed: int = 42, ctx_size: int = 16384) -> dict[str, Any]:
+        return services.bench_suite.overview(seed=seed, ctx_size=ctx_size)
+
+    @router.get("/v1/bench/sessions")
+    def bench_list_sessions(include_comparisons: bool = False) -> dict[str, Any]:
+        return {"sessions": services.bench_suite.list_sessions(include_comparisons=include_comparisons)}
+
+    @router.get("/v1/bench/global")
+    def bench_global_report(profile: str = "auto") -> dict[str, Any]:
+        rep = services.bench_suite.get_global_report(profile=profile)
+        return {"report": rep}
+
+    @router.post("/v1/bench/sessions")
+    def bench_create_session(req: BenchSessionCreateReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.create_session(req)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/bench/sessions/{session_id}")
+    def bench_get_session(session_id: str) -> dict[str, Any]:
+        try:
+            return services.bench_suite.get_report(session_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/sessions/{session_id}/execute")
+    def bench_execute_task(session_id: str, req: BenchExecuteReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.execute_single(session_id, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/sessions/{session_id}/vote")
+    def bench_vote(session_id: str, req: BenchVoteReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.vote(session_id, req)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/sessions/{session_id}/status")
+    def bench_patch_status(session_id: str, req: BenchStatusPatchReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.patch_session(session_id, status=req.status, title=req.title)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.delete("/v1/bench/sessions/{session_id}")
+    def bench_delete_session(session_id: str) -> dict[str, Any]:
+        return services.bench_suite.delete_session(session_id)
+
+    @router.post("/v1/bench/compare")
+    def bench_compare(req: BenchCompareReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.compare_sessions(req)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/bench/sessions/{session_id}/duel")
+    def bench_duel(session_id: str, model_a: str, model_b: str) -> dict[str, Any]:
+        try:
+            return services.bench_suite.duel(session_id, model_a, model_b)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/bench/sessions/{session_id}/quants")
+    def bench_quants(session_id: str, reference: str = "") -> dict[str, Any]:
+        try:
+            return services.bench_suite.quant_analysis(session_id, reference_key=reference or None)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/bench/sessions/{session_id}/artifact")
+    def bench_artifact(session_id: str, model_key: str, task_id: str) -> dict[str, Any]:
+        try:
+            return services.bench_suite.get_artifact_payload(session_id, model_key, task_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/sessions/{session_id}/open_blender")
+    def bench_open_blender(session_id: str, model_key: str, task_id: str) -> dict[str, Any]:
+        try:
+            return services.bench_suite.open_blender_artifact(session_id, model_key, task_id)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/bench/sessions/{session_id}/export")
+    def bench_export(session_id: str, fmt: ExportFormat = "html") -> dict[str, Any]:
+        try:
+            return services.bench_suite.export(session_id, fmt)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/sessions/{session_id}/export_save")
+    def bench_export_save(session_id: str, req: BenchExportSaveReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.export_save(session_id, req.fmt, target_path=req.path)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/save_text")
+    def bench_save_text(req: BenchSaveTextReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.save_text_file(filename=req.filename, content=req.content, target_path=req.path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/open_file")
+    def bench_open_file(req: BenchOpenFileReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.open_or_reveal_file(req.path, reveal=req.reveal)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

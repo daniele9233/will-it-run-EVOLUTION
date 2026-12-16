@@ -5,7 +5,7 @@ export function sections(){
   return {
     home:t("Home"), chat:t("Chat"), images:t("Images"), videos:t("Videos"),
     llm:t("LLM"),graph:t("Graph"),clone:t("Clone a site"),hardware:t("Hardware"),models:t("Models"),
-    benchmarks:t("Benchmarks"),arena:t("Arena"),downloads:t("Downloads"),
+    benchmarks:t("Benchmarks"),downloads:t("Downloads"),
     brain:t("Memory"),logs:t("Logs"),settings:t("Settings"),
   };
 }

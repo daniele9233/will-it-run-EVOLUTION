@@ -25,7 +25,7 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core (35 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core & Benchmark Suite (53 rotte)
 
 Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 
@@ -96,15 +96,37 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 | `POST` | `/v1/cloud/test/{provider}` | Verifica la validità della chiave e connettività del provider |
 | `POST` | `/v1/cloud/chat` | Inoltra una richiesta chat al provider cloud configurato (`0 VRAM`) |
 
+### Unified Monster Benchmark Suite (18 rotte)
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/bench/overview` | Elenco pilastri, pacchetti, 26 task con seed, stato motori (Blender, Three.js, Node, GPU) e modelli cloud |
+| `GET` | `/v1/bench/sessions` | Storico pulito delle scansioni per modello (`include_comparisons=false` di default) |
+| `GET` | `/v1/bench/global` | **Classifica Automatica Unificata** (`global:<profile>`) di tutti i modelli testati per profilo (`auto`, `quick`, `standard`, `full`, `3d_only`) |
+| `POST` | `/v1/bench/sessions` | Crea una nuova sessione di benchmark persistita in SQLite |
+| `GET` | `/v1/bench/sessions/{session_id}` | Report completo (supporta sia `bench_*` sia virtuali `global:<profile>`) |
+| `POST` | `/v1/bench/sessions/{session_id}/execute` | Esegue un singolo task deterministico sul modello locale/cloud e aggiorna matrice + artefatti |
+| `POST` | `/v1/bench/sessions/{session_id}/vote` | Salva/aggiorna il voto visivo umano (1–5 stelle) combinato allo score automatico |
+| `POST` | `/v1/bench/sessions/{session_id}/status` | Aggiorna stato sessione (`paused`, `stopped`, `completed`) o titolo |
+| `DELETE` | `/v1/bench/sessions/{session_id}` | Elimina una sessione di benchmark e i relativi artefatti |
+| `POST` | `/v1/bench/compare` | Crea una sessione di confronto multi-sessione personalizzata |
+| `GET` | `/v1/bench/sessions/{session_id}/duel` | Duello statistico 1v1 (delta pilastri, vittorie/pareggi, Sign-test p-value, task divergenti) |
+| `GET` | `/v1/bench/sessions/{session_id}/quants` | Laboratorio Quantizzazioni (Bootstrap 95% IC, McNemar + correzione Holm-Bonferroni, verdetto perdita/rumore) |
+| `GET` | `/v1/bench/sessions/{session_id}/artifact` | Restituisce artefatti ricchi (render 3-viste Blender, bundle JSON Three.js, overlay UI Grounding, timeline agente) |
+| `POST` | `/v1/bench/sessions/{session_id}/open_blender` | Apre il file `.blend` generato dal modello nella GUI nativa di Blender |
+| `GET` | `/v1/bench/sessions/{session_id}/export` | Genera il report esportabile in `html`, `md`, `csv` o `json` |
+| `POST` | `/v1/bench/sessions/{session_id}/export_save` | Salva nativamente il report su disco (percorso scelto dal dialogo Windows o `Downloads/Kikkoderiso-Benchmarks`) |
+| `POST` | `/v1/bench/save_text` | Salva nativamente file testuali/HTML (es. scena Three.js standalone interattiva) |
+| `POST` | `/v1/bench/open_file` | Apre un file salvato con l'app predefinita di sistema o lo seleziona in Explorer (`reveal=true`) |
+
 ---
 
-## 3. Comandi IPC Rust / Tauri (34 comandi)
+## 3. Comandi IPC Rust / Tauri (35 comandi)
 
 Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs):
 
 | Gruppo | Comandi |
 | :--- | :--- |
-| **App UI** | `app_set_zoom` |
+| **App UI** | `app_set_zoom`, `app_take_bench_autorun` |
 | **Chat & Runtime Locale** | `chat_catalog`, `chat_send`, `chat_stop`, `chat_unload`, `chat_runtime_status`, `chat_ensure_runtime`, `chat_set_idle_unload`, `chat_summarize`, `chat_external_models` |
 | **Allegati Universali** | `chat_extract_attachment` (PDF, DOCX, XLSX, PPTX, ODT, EPUB, ZIP, RTF, testo, binari) |
 | **Computer Use Locale** | `computer_execute` (`open_app`, `open_url`, `search_web`, `open_path`, `run_command`) |

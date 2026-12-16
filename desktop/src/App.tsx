@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Boot } from "./components/Boot";
 import { useMedia } from "./components/Media";
 import { Palette } from "./components/Navigation";
@@ -135,6 +136,20 @@ export function App() {
   }, [boot, page]);
 
   const activity = usePanelActivity();
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke<string | null>("app_take_bench_autorun")
+      .then(spec => {
+        if (!spec) return;
+        activity.setBench(prev => ({ ...prev, autorunSpec: spec }));
+        setBoot(false);
+        location.hash = "benchmarks";
+        setPage("benchmarks");
+      })
+      .catch(() => {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const w: Workspace = { page, go, media, playing, toggle, menu: () => setOpen(true), replay: () => { setOpen(false); setBoot(true); } };
   const draftKey: Page = page === "home" || page === "llm" ? "chat" : page;
   const panel = {

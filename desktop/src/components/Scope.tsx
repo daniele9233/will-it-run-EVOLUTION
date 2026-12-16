@@ -132,19 +132,6 @@ const scenes: Record<string, Scene> = {
     }
   },
 
-  arena(dot, w, t) {
-    for (const side of [-1, 1]) {
-      for (let line = -8; line <= 8; line++) {
-        for (let x = 0; x <= w / 2; x++) {
-          const u = 2 * x / w;
-          const y = (line * 1.4 + 5 * sin(u * 9 + line * 0.3 + t * 1.4)) * Math.sqrt(u);
-          const power = pulse((u - 1 + frac(t / 3 + 0.5)) / 0.12);
-          dot(w / 2 + side * x, 18 + y, 0.46 + power * 0.54, x < 3 ? white : side < 0 ? green : pink);
-        }
-      }
-    }
-  },
-
   downloads(dot, w, t) {
     for (let x = 0; x <= w; x += 2) {
       const size = 8 + hash(x * 31) * 16;

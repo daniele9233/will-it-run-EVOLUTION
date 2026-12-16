@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { Activity, Cpu, Download, Network, Power, ScanLine } from "lucide-react";
+import { Activity, Award, Cpu, Download, Network, Power, ScanLine } from "lucide-react";
 
+import { modelColor, type LeaderboardRow, type PillarMeta, type ToolReadiness } from "../lib/bench";
 import { chatWorking, nativeChat, type LocalChatState } from "../lib/chat";
 import type { HardwareRecommendResponse, MeasuredBenchmark } from "../lib/core";
 import { MEMORY_ENGINES, type GraphActivationEvent } from "../lib/memory";
@@ -34,6 +35,23 @@ export interface DownloadsActivity {
   freeNvmeGb: number | null;
 }
 
+export interface BenchActivity {
+  running: boolean;
+  autorunSpec: string | null;
+  sessionTitle: string | null;
+  activeModel: string | null;
+  activeTask: string | null;
+  completed: number;
+  total: number;
+  pct: number;
+  topModel: string | null;
+  topScore: number | null;
+  topTps: number | null;
+  pillars: PillarMeta[];
+  leaderboard: LeaderboardRow[];
+  tools: ToolReadiness | null;
+}
+
 export interface PanelActivityState {
   hardware: HardwareScanActivity;
   setHardware: Dispatch<SetStateAction<HardwareScanActivity>>;
@@ -41,6 +59,8 @@ export interface PanelActivityState {
   setModels: Dispatch<SetStateAction<ModelsActivity>>;
   downloads: DownloadsActivity;
   setDownloads: Dispatch<SetStateAction<DownloadsActivity>>;
+  bench: BenchActivity;
+  setBench: Dispatch<SetStateAction<BenchActivity>>;
 }
 
 export function usePanelActivity(): PanelActivityState {
@@ -63,7 +83,23 @@ export function usePanelActivity(): PanelActivityState {
     activeName: null,
     freeNvmeGb: null,
   });
-  return { hardware, setHardware, models, setModels, downloads, setDownloads };
+  const [bench, setBench] = useState<BenchActivity>({
+    running: false,
+    autorunSpec: null,
+    sessionTitle: null,
+    activeModel: null,
+    activeTask: null,
+    completed: 0,
+    total: 0,
+    pct: 0,
+    topModel: null,
+    topScore: null,
+    topTps: null,
+    pillars: [],
+    leaderboard: [],
+    tools: null,
+  });
+  return { hardware, setHardware, models, setModels, downloads, setDownloads, bench, setBench };
 }
 
 function SidePanel({ title, status, children, name = "" }: { title: string; status?: ReactNode; children: ReactNode; name?: string }) {
@@ -725,6 +761,151 @@ function MemoryGraphCanvas({ graph, onnxActive }: {
 }
 
 // ---------------------------------------------------------------------------
+// 5. BENCHMARK 8-AXIS RADAR CANVAS (STRICTLY STATIC IN STANDBY, ANIMATES ONLY WHEN running=true!)
+// ---------------------------------------------------------------------------
+function BenchRadarLiveCanvas({ running, pillars, leaderboard }: {
+  running: boolean;
+  pillars: PillarMeta[];
+  leaderboard: LeaderboardRow[];
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const pillarsRef = useRef(pillars);
+  pillarsRef.current = pillars;
+  const lbRef = useRef(leaderboard);
+  lbRef.current = leaderboard;
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    let raf = 0;
+    let sweep = 0;
+    let last = 0;
+
+    const fallbackAxes = ["VEL", "COD", "TOOL", "OS", "CTX", "ENT", "3D", "WEBGL"];
+
+    const draw = (dt: number) => {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      if (running) sweep += dt * 2.1;
+      ctx.clearRect(0, 0, w, h);
+
+      const cx = w * 0.5;
+      const cy = h * 0.47;
+      const rMax = Math.min(w, h) * 0.34;
+      const pList = pillarsRef.current;
+      const axes = pList.length >= 3 ? pList.map(p => p.short_it) : fallbackAxes;
+      const n = axes.length;
+
+      // Concentric octagonal grid rings
+      for (const frac of [0.25, 0.5, 0.75, 1.0]) {
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI * 2) / n;
+          const x = cx + Math.cos(a) * rMax * frac;
+          const y = cy + Math.sin(a) * rMax * frac;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = frac === 1 ? "rgba(144,201,97,0.34)" : "rgba(130,130,124,0.16)";
+        ctx.lineWidth = frac === 1 ? 1.2 : 0.9;
+        ctx.stroke();
+      }
+
+      // Axis spokes + crisp labels
+      ctx.font = `${Math.max(9, Math.round(rMax * 0.14))}px monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < n; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI * 2) / n;
+        const x2 = cx + Math.cos(a) * rMax;
+        const y2 = cy + Math.sin(a) * rMax;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = "rgba(130,130,124,0.18)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        const lx = cx + Math.cos(a) * (rMax * 1.22);
+        const ly = cy + Math.sin(a) * (rMax * 1.22);
+        ctx.fillStyle = running ? "rgba(216,238,195,0.85)" : "rgba(176,172,165,0.72)";
+        ctx.fillText(axes[i]!, lx, ly);
+      }
+
+      // Live rotating radar sweep ONLY while running
+      if (running) {
+        const sa = -Math.PI / 2 + sweep;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, rMax, sa - 0.45, sa);
+        ctx.closePath();
+        ctx.fillStyle = "rgba(144,201,97,0.16)";
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(sa) * rMax, cy + Math.sin(sa) * rMax);
+        ctx.strokeStyle = "#90c961";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      // Real leaderboard polygons (top 3 models)
+      const rows = lbRef.current.filter(r => r.completed_tasks > 0).slice(0, 3);
+      for (let mIdx = 0; mIdx < rows.length; mIdx++) {
+        const row = rows[mIdx]!;
+        const col = modelColor(mIdx);
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI * 2) / n;
+          const pid = pList[i]?.id;
+          const val = pid != null ? (row.pillar_scores[pid] ?? 0) : 0;
+          const r = (Math.max(4, Math.min(100, val)) / 100) * rMax;
+          const x = cx + Math.cos(a) * r;
+          const y = cy + Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = `${col}28`;
+        ctx.fill();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = mIdx === 0 ? 2 : 1.4;
+        ctx.stroke();
+      }
+    };
+
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.round(rect.width * dpr));
+      canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      draw(0);
+    };
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+    resize();
+
+    if (running) {
+      const tick = (now: number) => {
+        if (!document.hidden) {
+          const dt = last ? Math.min(0.06, (now - last) / 1000) : 0.016;
+          last = now;
+          draw(dt);
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    }
+
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, [running, pillars, leaderboard]);
+
+  return <canvas ref={ref} className="viz-canvas" aria-hidden="true"/>;
+}
+
+// ---------------------------------------------------------------------------
 // DEDICATED RIGHT-HAND PANELS PER SECTION (NO REPETITIVE "Monitor"!)
 // ---------------------------------------------------------------------------
 function ChatTelemetryPanel({ chat }: { chat: LocalChatState }) {
@@ -866,10 +1047,39 @@ export function RightPanel({ workspace, chat, activity }: {
     </SidePanel>;
   }
 
+  if (workspace.page === "benchmarks") {
+    const b = activity.bench;
+    const statusText = b.running
+      ? `LIVE · ${Math.round(b.pct)}%`
+      : b.topScore != null
+        ? `Top ${b.topScore.toFixed(1)}%`
+        : "Standby";
+    const blOk = b.tools?.blender.available;
+    const thOk = b.tools?.threejs.available;
+    return <SidePanel title="Benchmark Radar" status={statusText} name="viz-panel">
+      <div className="viz-stage">
+        <BenchRadarLiveCanvas running={b.running} pillars={b.pillars} leaderboard={b.leaderboard}/>
+        <div className={`viz-badge${b.running ? " active" : ""}`}>
+          <Award aria-hidden="true"/> {b.running
+            ? `IN CORSO · ${b.completed}/${b.total}`
+            : b.topModel
+              ? `#1 ${b.topModel.slice(0, 22)} · ${b.topScore?.toFixed(1)}%`
+              : "SUITE 8 PILASTRI IN ATTESA"}
+        </div>
+      </div>
+      <dl>{[
+        ["Modello attivo", b.running ? (b.activeModel ?? "—") : (b.topModel ?? "Nessuna sessione")],
+        ["Task / Stato", b.running ? (b.activeTask ?? "In esecuzione…") : b.total > 0 ? `${b.completed}/${b.total} completati` : "Pronto"],
+        ["Record score", b.topScore != null ? `${b.topScore.toFixed(1)}%` : "—"],
+        ["Velocità #1", b.topTps != null ? `${b.topTps.toFixed(1)} tok/s` : "—"],
+        ["Motori 3D", `${blOk ? "Blender ✓" : "Blender ✗"} · ${thOk ? "Three.js ✓" : "Three.js ✗"}`],
+      ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>)}</dl>
+      {b.running && <progress className="chat-progress" max={100} value={b.pct}/>}
+    </SidePanel>;
+  }
+
   const pageTitleMap: Record<string, string> = {
     settings: "Sistema",
-    benchmarks: "Profilo Test",
-    arena: "Arena Live",
     logs: "Registro",
     images: "Studio Immagini",
     videos: "Studio Video",

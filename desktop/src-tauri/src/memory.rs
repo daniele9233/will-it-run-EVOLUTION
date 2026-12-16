@@ -43,6 +43,7 @@ impl RunningSidecar {
 
 pub struct MemorySidecar {
     proc: Mutex<Option<RunningSidecar>>,
+    start_lock: tokio::sync::Mutex<()>,
     client: reqwest::Client,
 }
 
@@ -57,6 +58,7 @@ impl MemorySidecar {
             .expect("loopback memory HTTP client");
         Self {
             proc: Mutex::new(None),
+            start_lock: tokio::sync::Mutex::new(()),
             client,
         }
     }
@@ -124,6 +126,16 @@ impl MemorySidecar {
                     return Ok((running.url.clone(), running.token.clone()));
                 }
             }
+        }
+
+        let _guard = self.start_lock.lock().await;
+        {
+            let mut slot = self.proc.lock().unwrap();
+            if let Some(running) = slot.as_mut() {
+                if running.ready && matches!(running.child.try_wait(), Ok(None)) {
+                    return Ok((running.url.clone(), running.token.clone()));
+                }
+            }
             if let Some(mut stale) = slot.take() {
                 stale.kill_tree();
             }
@@ -173,7 +185,7 @@ impl MemorySidecar {
             });
         }
 
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
             {
                 let mut slot = self.proc.lock().unwrap();
@@ -299,7 +311,7 @@ impl MemorySidecar {
         };
         let resp = req
             .bearer_auth(&token)
-            .timeout(Duration::from_secs(180))
+            .timeout(Duration::from_secs(300))
             .send()
             .await
             .map_err(|e| e.to_string())?;

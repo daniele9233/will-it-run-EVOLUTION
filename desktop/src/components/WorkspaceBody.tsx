@@ -5,6 +5,7 @@ import { sections } from "../lib/nav";
 import { CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, formatContextLabel, nativeChat, type BackendId, type ChatSession, type ContextStrategy } from "../lib/chat";
 import { MEMORY_ENGINES, type MemoryEngineChoice } from "../lib/memory";
 import { ZoomControl, type PanelProps } from "./Terminal";
+import { BenchmarkSuitePanel } from "./BenchmarkSuitePanel";
 import { CloudEccSettings, DownloadsPanel, HardwarePanel, ModelsPanel } from "./CorePanels";
 import { MediaStrip } from "./Media";
 import { LocalChat } from "./LocalChat";
@@ -128,8 +129,6 @@ function Settings(w:PanelProps){
 function Library(w:PanelProps){
   const [index,select]=useState(0);
   const [filter,search]=useState("");
-  const [mode,choose]=useState(0);
-  const [length,steps]=useState(1);
   const names=sections();
   const all=t("All");
   const list={
@@ -141,20 +140,7 @@ function Library(w:PanelProps){
   if(w.page==="hardware")return <HardwarePanel {...w}/>;
   if(w.page==="models")return <ModelsPanel {...w}/>;
   if(w.page==="downloads")return <DownloadsPanel {...w}/>;
-  if(w.page==="benchmarks"||w.page==="arena"){
-    const arena=w.page==="arena", tabs=arena?[t("New challenge"),t("Ranking"),t("Comparison")]:[t("New test"),t("History")];
-    return <div className="terminal-list">
-      <Switch label={names[w.page]} options={tabs} active={index} select={select}/>
-      {index===0?<>
-        <h3>{arena?t("Participants"):t("Model")}</h3>
-        {(arena?["A","B"]:[""]).map(k=><Row key={k} name={t("Model")+" "+k} detail={<button onClick={()=>w.go("models")}>{t("Catalog")} <ArrowUpRight/></button>}/>)}
-        <h3>{t("Test setup")}</h3>
-        <Row name={arena?t("Test"):t("Mode")} detail={<Switch label={t("Mode")} active={mode} select={choose}
-          options={arena?[t("Quick"),t("Standard"),t("Full")]:[t("Text"),t("Code")]}/>}/>
-        <Row name={t("Context")} detail={<Switch label={t("Context")} options={["4K","8K","16K","32K"]} active={length} select={steps}/>}/>
-      </>:<><h3>{tabs[index]}</h3><p>○ {t("No results to display.")}</p></>}
-    </div>
-  }
+  if(w.page==="benchmarks")return <BenchmarkSuitePanel {...w}/>;
   if(w.page==="brain"){
     const query=filter.trim().toLowerCase();
     type MemoryItem = { id: string; sessionId: string; name: string; project: string; kind: string; updated: number };

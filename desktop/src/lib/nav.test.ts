@@ -4,9 +4,9 @@ import { cameraFor, cap, isRose, N } from "./backbone";
 
 describe("offline interface", () => {
   it("only exposes the requested sections", () => {
-    expect(pages).toHaveLength(15);
+    expect(pages).toHaveLength(14);
     expect(primary).toEqual(["home", "llm", "graph", "chat", "images", "videos"]);
-    for (const id of ["teams", "workflows", "3d", "guide", "sessions", "unknown", "__proto__"]) {
+    for (const id of ["teams", "workflows", "3d", "guide", "sessions", "arena", "unknown", "__proto__"]) {
       expect(isPage(id)).toBe(false);
     }
     for (const id of pages) expect(isPage(id)).toBe(true);

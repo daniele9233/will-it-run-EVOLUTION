@@ -429,7 +429,7 @@ export interface EnsuredRuntime {
   vision: boolean;
 }
 
-async function coreRequest<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+export async function coreRequest<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
   if (!isTauri()) {
     throw new Error("Prism Desktop required");
   }
