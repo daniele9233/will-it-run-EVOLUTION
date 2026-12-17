@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from memory_engine.extractor import repair_and_parse_json
 
-from . import blender_headless
+from . import blender_headless, sculta_engine
 from .cloud import CloudProviderId, CloudVault
 from .paths import default_models_dir, redact_text
 from .skills_ecc import build_ecc_context, discover_workspace_skills
@@ -284,6 +284,52 @@ class AgentOrchestrator:
                 output=out,
                 duration_ms=res.duration_ms,
                 saved_file=res.scene_path,
+                preview_data_url=res.preview_data_url,
+            )
+
+        if name == "sculta_spec":
+            sp = sculta_engine.get_spec(str(args.get("topic") or ""))
+            return AgentStepTrace(
+                step=run.step_index,
+                tool=name,
+                arguments=args,
+                risk="low",
+                status="executed" if sp.get("ok") else "error",
+                output=str(sp.get("spec") or sp.get("error") or "")[:6000],
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+
+        if name == "sculta_eval":
+            view_arg = str(args.get("view") or "quad")
+            if view_arg not in ("quad", "iso", "front", "back", "left", "right", "top"):
+                view_arg = "quad"
+            prof_arg = str(args.get("profile") or "general")
+            if prof_arg not in ("general", "mechanical", "print"):
+                prof_arg = "general"
+            res = sculta_engine.eval_scene(
+                str(args.get("code") or ""),
+                session_id=run.session_id,
+                workspace=run.workspace,
+                view=view_arg,  # type: ignore[arg-type]
+                profile=prof_arg,  # type: ignore[arg-type]
+            )
+            run.last_scene_path = res.glb_path
+            if res.preview_data_url:
+                run.last_preview_data_url = res.preview_data_url
+            out = (
+                json.dumps({"glb": res.glb_path, "strict_fallback": res.strict_fallback, "observation": res.observation}, ensure_ascii=False)[:4000]
+                if res.ok
+                else f"ERROR: {res.error}"
+            )
+            return AgentStepTrace(
+                step=run.step_index,
+                tool=name,
+                arguments={"code": str(args.get("code") or "")[:600], "view": view_arg},
+                risk="low",
+                status="executed" if res.ok else "error",
+                output=out,
+                duration_ms=res.duration_ms,
+                saved_file=res.glb_path,
                 preview_data_url=res.preview_data_url,
             )
 

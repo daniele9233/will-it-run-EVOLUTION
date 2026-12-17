@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import blender_headless
+from . import blender_headless, sculta_engine
 from .agent import AgentOrchestrator
 from .bench_suite import (
     BenchCompareReq,
@@ -96,6 +96,23 @@ class BlenderExecReq(BaseModel):
     code: str
     render_preview: bool = True
     reset_scene: bool = False
+
+
+class ScultaEvalReq(BaseModel):
+    code: str
+    session_id: str = "default"
+    workspace: str = ""
+    view: Literal["quad", "iso", "front", "back", "left", "right", "top"] = "quad"
+    size: int = 768
+    profile: Literal["general", "mechanical", "print"] = "general"
+    strict: bool = True
+    unit: str = "m"
+
+
+class ScultaOpenReq(BaseModel):
+    session_id: str = "default"
+    workspace: str = ""
+    reveal: bool = False
 
 
 class SkillsWorkspaceReq(BaseModel):
@@ -497,6 +514,35 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
     def blender_open(session_id: str = "default", workspace: str = "") -> dict[str, Any]:
         ws = Path(workspace) if workspace else None
         return blender_headless.open_scene_in_blender(session_id=session_id, workspace=ws)
+
+    # --- 7b. Pure-Rust Sculta 3D Engine (Sculta-Pipe -> GLB + 4-view Studio PNG + Lint) ---
+    @router.get("/v1/sculta/status")
+    def sculta_status(session_id: str = "default", workspace: str = "") -> dict[str, Any]:
+        ws = Path(workspace) if workspace else None
+        return sculta_engine.get_status(session_id=session_id, workspace=ws).model_dump()
+
+    @router.get("/v1/sculta/spec")
+    def sculta_spec(topic: str = "") -> dict[str, Any]:
+        return sculta_engine.get_spec(topic=topic)
+
+    @router.post("/v1/sculta/eval")
+    def sculta_eval(req: ScultaEvalReq) -> dict[str, Any]:
+        ws = Path(req.workspace) if req.workspace else None
+        return sculta_engine.eval_scene(
+            req.code,
+            session_id=req.session_id,
+            workspace=ws,
+            view=req.view,
+            size=req.size,
+            profile=req.profile,
+            strict=req.strict,
+            unit=req.unit,
+        ).model_dump()
+
+    @router.post("/v1/sculta/open")
+    def sculta_open(req: ScultaOpenReq) -> dict[str, Any]:
+        ws = Path(req.workspace) if req.workspace else None
+        return sculta_engine.open_output(session_id=req.session_id, workspace=ws, reveal=req.reveal)
 
     # --- 8. Workspace SKILL.md + Curated ECC Guides ---
     @router.post("/v1/skills/workspace")

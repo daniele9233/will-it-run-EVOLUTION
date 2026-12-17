@@ -5,7 +5,16 @@ import { useEffect, useRef, useState } from "react";
 
 import { chatError, nativeChat, type LocalChatState, type ProjectSnapshot, type ProjectSource } from "../lib/chat";
 import { validAttachment, visualKind } from "../lib/chat-attachments";
+import { evalScultaScene, getScultaStatus, openScultaOutput, type ScultaExecResult, type ScultaStatus } from "../lib/core";
 import { t } from "../lib/i18n";
+
+function extractScultaScript(response: string): string {
+  const blocks = [...response.matchAll(/^[ \t]*```(sculta|pipe)[ \t]*\r?\n([\s\S]+?)^[ \t]*```[ \t]*$/gim)]
+    .map(match => (match[2] ?? "").trim())
+    .filter(code => code.length > 0);
+  if (!blocks.length) return "";
+  return blocks.sort((a, b) => b.length - a.length)[0]!;
+}
 
 interface Repository {
   full_name: string;
@@ -59,7 +68,11 @@ function BlenderIcon() {
 export function ChatProject({ chat }: { chat: LocalChatState }) {
   const [selected, setSelected] = useState("");
   const [endpoint, setEndpoint] = useState("");
-  const [panel, setPanel] = useState<"github" | "blender" | null>(null);
+  const [panel, setPanel] = useState<"github" | "blender" | "sculta" | null>(null);
+  const [scultaStatus, setScultaStatus] = useState<ScultaStatus | null>(null);
+  const [scultaDraft, setScultaDraft] = useState<{ response: string; code: string } | null>(null);
+  const [scultaView, setScultaView] = useState<"quad" | "iso" | "front" | "top">("quad");
+  const [scultaResult, setScultaResult] = useState<ScultaExecResult | null>(null);
   const [repositories, setRepositories] = useState<Repository[] | null>(null);
   const [repository, setRepository] = useState("");
   const [githubFilter, setGithubFilter] = useState("");
@@ -83,10 +96,47 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
   const last = chat.messages.at(-1);
   const response = last?.role === "assistant" ? last.content : "";
   const suggested = extractBlenderScript(response);
+  const suggestedSculta = extractScultaScript(response);
+  const scultaScript = scultaDraft?.response === response ? scultaDraft.code : suggestedSculta;
   const folderPython = project?.source.kind === "folder" && chat.blender === null ? extractFolderPython(response) : "";
   const script = scriptDraft?.response === response ? scriptDraft.code : suggested;
   const hasBpyScript = /\bbpy\b/.test(script);
   const blenderTitle = chat.blender === null ? "Blender" : t("Blender connected");
+
+  useEffect(() => {
+    if (!nativeChat) return;
+    const ws = project?.source.kind === "folder" ? project.source.location : "";
+    void getScultaStatus(chat.sessionId || "default", ws).then(setScultaStatus).catch(() => {});
+  }, [chat.sessionId, project?.source.kind, project?.source.location]);
+
+  async function runScultaCode(overrideCode?: string, overrideView?: "quad" | "iso" | "front" | "top") {
+    const codeToRun = (overrideCode ?? scultaScript).trim();
+    if (!codeToRun) return;
+    const viewToUse = overrideView ?? scultaView;
+    const ws = project?.source.kind === "folder" ? project.source.location : "";
+    setPending(true);
+    setStatus("");
+    setError("");
+    try {
+      const res = await evalScultaScene({
+        code: codeToRun,
+        session_id: chat.sessionId || "default",
+        workspace: ws,
+        view: viewToUse,
+        size: 768,
+      });
+      setScultaResult(res);
+      if (res.ok) {
+        setStatus(`Sculta 3D OK (${res.duration_ms.toFixed(0)} ms) → ${res.glb_path}`);
+      } else {
+        setError(res.error || "Errore esecuzione Sculta.");
+      }
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setPending(false);
+    }
+  }
 
   useEffect(() => () => {
     if (authenticating.current) void invoke("github_cancel_login").catch(() => undefined);
@@ -202,6 +252,12 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
         <button className={`chat-blender-icon${chat.blender === null ? "" : " connected"}`}
           type="button" aria-label={blenderTitle} title={blenderTitle} aria-expanded={panel === "blender"} disabled={busy}
           onClick={() => { setError(""); setStatus(""); setPanel(panel === "blender" ? null : "blender"); }}><BlenderIcon/></button>
+        <button className={scultaStatus?.available ? "chat-explorer-btn" : undefined}
+          type="button" title={scultaStatus?.available ? `Sculta 3D (${scultaStatus.version || "pronto"})` : "Sculta 3D"}
+          aria-expanded={panel === "sculta"} disabled={busy}
+          onClick={() => { setError(""); setStatus(""); setPanel(panel === "sculta" ? null : "sculta"); }}>
+          <Box/>Sculta 3D
+        </button>
       </>}
     </div>
     {panel === "github" && <div className="chat-source-controls">
@@ -326,6 +382,65 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
         onClick={() => void perform(() => chat.revealInExplorer(project.source, activeFile))}>
         <FolderSearch/>
       </button>}
+    </div>}
+    {panel === "sculta" && nativeChat && <div className="chat-source-controls chat-blender-panel">
+      <div className="chat-blender-actions" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: ".45em" }}>
+        <span style={{ fontSize: ".85em", color: scultaStatus?.available ? "var(--green)" : "var(--pink)" }}>
+          {scultaStatus?.available ? `● ${scultaStatus.version || "Sculta 3D"} pronto (~15ms · GLB + Studio PNG)` : "Sculta 3D non rilevato"}
+        </span>
+        <div style={{ display: "inline-flex", gap: ".35em", alignItems: "center" }}>
+          {(["quad", "iso", "front", "top"] as const).map(v => (
+            <button key={v} type="button" disabled={busy} aria-pressed={scultaView === v}
+              onClick={() => { setScultaView(v); if (scultaScript.trim()) void runScultaCode(scultaScript, v); }}>
+              {v.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      </div>
+      <textarea
+        aria-label="Script Sculta-Pipe 3D"
+        value={scultaScript}
+        placeholder="Scrivi codice Sculta-Pipe (es. `base = box(4, 3, 0.4) | bevel(0.05)`) oppure chiedi al modello di generare un blocco ```sculta"
+        rows={5}
+        disabled={busy}
+        onChange={event => setScultaDraft({ response, code: event.target.value })}
+      />
+      <div className="chat-blender-actions">
+        <button className="chat-blender-run" type="button" disabled={busy || !scultaStatus?.available || !scultaScript.trim()}
+          onClick={() => void runScultaCode()}>
+          <Play/> Esegui in Sculta 3D
+        </button>
+        {scultaResult?.ok && <>
+          <button type="button" disabled={busy} onClick={() => void openScultaOutput(chat.sessionId || "default", project?.source.kind === "folder" ? project.source.location : "", false)}>
+            <ExternalLink/> Apri .glb
+          </button>
+          <button type="button" disabled={busy} onClick={() => void openScultaOutput(chat.sessionId || "default", project?.source.kind === "folder" ? project.source.location : "", true)}>
+            <FolderSearch/> Explorer
+          </button>
+        </>}
+        {scultaResult && !scultaResult.ok && <button type="button" disabled={busy} onClick={() => {
+          const detail = scultaResult.error;
+          setError("");
+          void chat.send(`Lo script Sculta-Pipe ha dato questo errore:\n${detail}\nCorreggilo e restituisci un unico blocco \`\`\`sculta funzionante.`);
+        }}>
+          <RotateCcw/> Chiedi fix al modello
+        </button>}
+      </div>
+      {scultaResult?.preview_data_url && (
+        <div style={{ border: "1px solid var(--line)", background: "#0b0c0a", padding: ".35em", borderRadius: "2px" }}>
+          <img src={scultaResult.preview_data_url} alt="Sculta 3D Studio Preview" style={{ width: "100%", maxHeight: "340px", objectFit: "contain", display: "block" }} />
+        </div>
+      )}
+    </div>}
+    {nativeChat && !!suggestedSculta && panel !== "sculta" && <div className="chat-blender-ready">
+      <div className="chat-blender-actions">
+        <button className="chat-blender-run" type="button" disabled={busy || !scultaStatus?.available} onClick={() => {
+          setPanel("sculta");
+          void runScultaCode(suggestedSculta);
+        }}>
+          <Box/> Renderizza blocco Sculta 3D (~15ms)
+        </button>
+      </div>
     </div>}
     {panel === "blender" && nativeChat && <div className="chat-source-controls chat-blender-panel">
       <form onSubmit={event => {

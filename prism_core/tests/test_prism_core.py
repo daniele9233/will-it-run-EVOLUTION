@@ -220,7 +220,28 @@ def test_sidecar_mounts_prism_core_routes_with_auth(tmp_path: Path) -> None:
         assert r_ecc.status_code == 200 and len(r_ecc.json()["items"]) >= 15
         r_cloud = client.get("/v1/cloud/status", headers=hdr)
         assert r_cloud.status_code == 200 and len(r_cloud.json()["providers"]) == 4
+        r_sculta = client.get("/v1/sculta/status", headers=hdr)
+        assert r_sculta.status_code == 200 and "available" in r_sculta.json()
     finally:
         if getattr(app.state, "prism_core", None):
             app.state.prism_core.shutdown()
         app.state.pool.shutdown()
+
+
+def test_sculta_3d_engine_eval_glb_and_studio_preview(tmp_path: Path) -> None:
+    from prism_core import sculta_engine
+
+    st = sculta_engine.get_status(session_id="pytest", workspace=tmp_path)
+    if not st.available:
+        pytest.skip("sculta binary not installed")
+    res = sculta_engine.eval_scene(
+        'base = box(2, 2, 0.4) | bevel("top_rim", 0.05)\ncol = cylinder(0.25, 1.8) | on(base)\n',
+        session_id="pytest",
+        workspace=tmp_path,
+        view="quad",
+        size=512,
+    )
+    assert res.ok, res.error
+    assert Path(res.glb_path).is_file() and Path(res.glb_path).stat().st_size > 200
+    assert res.preview_data_url and res.preview_data_url.startswith("data:image/png;base64,")
+    assert res.duration_ms < 5000.0

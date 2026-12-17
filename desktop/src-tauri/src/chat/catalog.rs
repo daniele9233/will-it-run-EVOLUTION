@@ -170,10 +170,32 @@ pub fn runtime(app: &AppHandle) -> Option<PathBuf> {
     if let Some(path) = env::var_os("PRISM_LLAMA_SERVER").map(PathBuf::from) {
         return (path.is_absolute() && path.is_file()).then_some(path);
     }
+    let latest_local_llama = if cfg!(windows) {
+        let base = Path::new(r"D:\Models\llama.cpp");
+        fs::read_dir(base).ok().and_then(|rd| {
+            let mut dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && p.join(SERVER).is_file())
+                .collect();
+            dirs.sort_by_key(|p| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let num: u64 = name
+                    .rsplit_once('b')
+                    .and_then(|(_, d)| d.parse::<u64>().ok())
+                    .unwrap_or(0);
+                (num, name.to_owned())
+            });
+            dirs.pop()
+        })
+    } else {
+        None
+    };
     [
         app.path().app_local_data_dir().ok().map(|path| path.join("runtime")),
         app.path().resource_dir().ok().map(|path| path.join("runtime")),
         env::current_exe().ok().and_then(|path| path.parent().map(|dir| dir.join("runtime"))),
+        latest_local_llama,
         cfg!(windows).then(|| PathBuf::from(r"D:\Models\llama.cpp\runtime-b13145")),
     ].into_iter().flatten().map(|path| path.join(SERVER)).find(|path| path.is_file())
 }

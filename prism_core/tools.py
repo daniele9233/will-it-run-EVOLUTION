@@ -103,8 +103,11 @@ def classify_tool(
     t = tool.strip().lower()
     args = arguments or {}
 
-    if t in ("list_dir", "read_file", "blender_scene_info", "memory_recall"):
+    if t in ("list_dir", "read_file", "blender_scene_info", "memory_recall", "sculta_spec"):
         return ToolClassification(tool=t, risk="low", reason="Lettura in sola consultazione.", requires_approval=False)
+
+    if t == "sculta_eval":
+        return ToolClassification(tool=t, risk="low", reason="Modellazione 3D sandboxed Sculta (--no-fs) + preview PNG e export GLB.", requires_approval=False)
 
     if t == "memory_remember":
         return ToolClassification(tool=t, risk="low", reason="Salvataggio nota in Sistema D+.", requires_approval=False)
@@ -336,6 +339,36 @@ def get_openai_tool_schemas(*, include_blender: bool = False, include_memory: bo
                             "properties": {
                                 "code": {"type": "string", "description": "Complete Blender bpy script (wir_material, wir_box, wir_cylinder, wir_tube, wir_light, wir_world, wir_camera, wir_orbit available)."},
                                 "render_preview": {"type": "boolean", "description": "Render preview PNG after execution (default true)."},
+                            },
+                            "required": ["code"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "sculta_spec",
+                        "description": "Read the compact Sculta-Pipe declarative 3D modeling language specification before writing Sculta 3D code.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "topic": {"type": "string", "description": "Optional topic: deform, curves, uv, remesh, scene (empty for core syntax)."},
+                            },
+                            "required": [],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "sculta_eval",
+                        "description": "Evaluate declarative Sculta-Pipe 3D modeling code in pure-Rust (~15ms), export watertight scene.glb, run craftsmanship lint (--critique), and render a 4-view studio PNG preview.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "code": {"type": "string", "description": "Sculta-Pipe 3D script defining named parts (e.g. `base = box(4, 2, 0.5) | bevel(\"top_rim\", 0.05)`). Call `sculta_spec` first if unsure of syntax."},
+                                "view": {"type": "string", "enum": ["quad", "iso", "front", "top"], "description": "Studio render camera view (default: quad)."},
+                                "profile": {"type": "string", "enum": ["general", "mechanical", "print"], "description": "Craftsmanship lint profile (default: general)."},
                             },
                             "required": ["code"],
                         },

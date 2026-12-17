@@ -35,3 +35,5 @@ __pycache__/
 *.db-shm
 .env
 .env.*
+acqua-paola.jpg
+acqua_paola_results/

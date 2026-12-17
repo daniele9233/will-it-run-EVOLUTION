@@ -79,6 +79,14 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 | `POST` | `/v1/blender/execute` | Esegue script Python `bpy` headless con helper `wir_*` e genera preview PNG |
 | `POST` | `/v1/blender/open` | Apre `Scene.blend` nella GUI nativa di Blender |
 
+### Sculta 3D Engine (Pure-Rust · 4 rotte)
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/sculta/status` | Rileva binario `sculta`, versione e percorso `.glb` / preview corrente |
+| `GET` | `/v1/sculta/spec` | Restituisce la specifica compatta `Sculta-Pipe` per gli agenti AI |
+| `POST` | `/v1/sculta/eval` | Valuta codice `Sculta-Pipe` (`--no-fs`, `--critique`), esporta `.glb` e renderizza preview PNG (`quad/iso/front/top`) |
+| `POST` | `/v1/sculta/open` | Apre il file `.glb` generato o lo seleziona in Explorer / Finder |
+
 ### Workspace Skills & Catalogo ECC
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |

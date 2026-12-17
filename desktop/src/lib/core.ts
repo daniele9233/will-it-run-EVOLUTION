@@ -719,6 +719,66 @@ export async function testCloudKey(provider: CloudProviderId): Promise<{ ok: boo
   return coreRequest("POST", `/v1/cloud/test/${encodeURIComponent(provider)}`, {});
 }
 
+// --- 7b. Pure-Rust Sculta 3D Modeling Engine ---
+export interface ScultaStatus {
+  available: boolean;
+  binary_path: string | null;
+  version: string | null;
+  glb_path: string;
+  preview_path: string | null;
+}
+
+export interface ScultaExecResult {
+  ok: boolean;
+  version: string | null;
+  glb_path: string;
+  script_path: string;
+  preview_path: string | null;
+  preview_data_url: string | null;
+  observation: Record<string, unknown>;
+  strict_fallback: boolean;
+  stdout: string;
+  error: string;
+  duration_ms: number;
+}
+
+export async function getScultaStatus(sessionId = "default", workspace = ""): Promise<ScultaStatus> {
+  const qs = new URLSearchParams({ session_id: sessionId });
+  if (workspace) qs.set("workspace", workspace);
+  return coreRequest<ScultaStatus>("GET", `/v1/sculta/status?${qs.toString()}`);
+}
+
+export async function getScultaSpec(topic = ""): Promise<{ ok: boolean; version?: string; spec: string; error?: string }> {
+  const qs = topic ? `?topic=${encodeURIComponent(topic)}` : "";
+  return coreRequest("GET", `/v1/sculta/spec${qs}`);
+}
+
+export async function evalScultaScene(req: {
+  code: string;
+  session_id?: string;
+  workspace?: string;
+  view?: "quad" | "iso" | "front" | "back" | "left" | "right" | "top";
+  size?: number;
+  profile?: "general" | "mechanical" | "print";
+  strict?: boolean;
+  unit?: string;
+}): Promise<ScultaExecResult> {
+  return coreRequest<ScultaExecResult>("POST", "/v1/sculta/eval", {
+    code: req.code,
+    session_id: req.session_id ?? "default",
+    workspace: req.workspace ?? "",
+    view: req.view ?? "quad",
+    size: req.size ?? 768,
+    profile: req.profile ?? "general",
+    strict: req.strict ?? true,
+    unit: req.unit ?? "m",
+  });
+}
+
+export async function openScultaOutput(sessionId = "default", workspace = "", reveal = false): Promise<{ ok: boolean; path: string; error?: string }> {
+  return coreRequest("POST", "/v1/sculta/open", { session_id: sessionId, workspace, reveal });
+}
+
 // --- 8. Agentic Tool Loop + Local Runtime Ensure ---
 export async function ensureLocalRuntime(directory: string | undefined, model: string, ctxSize: number): Promise<EnsuredRuntime> {
   if (!isTauri()) throw new Error("Prism Desktop required");
