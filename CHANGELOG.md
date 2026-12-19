@@ -1,0 +1,12 @@
+# Changelog
+
+## v0.5.1 · 19 dicembre 2026
+
+- **Muse Glimmer 1.5 30B**. Aggiunti i profili Uncensored IQ3_S e standard Unsloth IQ3_M nel catalogo. Il runtime riconosce il draft DFlash abbinato e avvia il proiettore visivo quando servono immagini o fotogrammi.
+- **Chat**. La finestra si può ridimensionare in verticale da 420 px. Cronologia e area di scrittura gestiscono lo spazio in modo indipendente. I tok/s durante la generazione arrivano dal runtime. Gli errori HTTP mostrano anche il dettaglio restituito dal server.
+- **Progetti e skill**. La chat usa il workspace selezionato e può importare un repository pubblico di skill da GitHub. Le operazioni dell'agente pubblicano aggiornamenti e richieste di approvazione da Chat.
+- **Interfaccia**. Rimossi Freefall, ECC e i comandi separati per Agent ON, Blender, Sculta e Blender headless dalla chat. Studio 3D mantiene il proprio accesso.
+- **Studio 3D**. Supporto a piani parametrici, geometria B-Rep con FreeCAD e render Blender Cycles AgX. La skill di facciata convalida i piani da immagini. Il flusso può stimare la camera e mantenere una traccia degli artefatti.
+- **Benchmark**. I benchmark nativi conservano le misure effettive e scaricano il modello al termine, anche in caso di errore o cancellazione.
+
+[Note di rilascio, configurazione Muse e limiti delle misure](docs/RELEASE_v0.5.1.md).

@@ -6,6 +6,8 @@ pub mod computer;
 pub mod github;
 pub mod project;
 
+pub(crate) use self::catalog::portable_models_dir;
+
 use std::{
     path::{Path, PathBuf},
     sync::{atomic::{AtomicU64, Ordering}, Mutex},
@@ -65,23 +67,13 @@ impl ChatEngine {
         let engine_kind = catalog::resolve_engine(&model).ok_or("model_needs_external")?;
         let model_key = model.file_stem().and_then(|s| s.to_str()).unwrap_or("local-model").to_owned();
         let file_bytes = std::fs::metadata(&model).ok().map(|m| m.len());
-        let planned_ctx = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) {
-            app.state::<crate::memory::MemorySidecar>()
-                .gateway_plan_ctx(&model_key, ctx_size, file_bytes)
-                .await
-                .unwrap_or(ctx_size)
-        } else {
-            ctx_size
-        };
-        let target_ctx = match engine_kind {
-            catalog::LocalEngine::Qwen4Fast { .. } => planned_ctx.clamp(4096, 131_072),
-            catalog::LocalEngine::Qwen4Strata { .. } => planned_ctx.clamp(8192, 131_072),
-            catalog::LocalEngine::LlamaCpp => planned_ctx.clamp(4096, 262_144),
-        };
         let mut previous = {
             let mut slot = self.server.lock().unwrap();
             if let Some(running) = slot.as_mut() {
-                if running.ready && running.model == model && running.ctx_size == target_ctx && matches!(running.child.try_wait(), Ok(None)) {
+                let same_projector = !matches!(engine_kind, catalog::LocalEngine::LlamaCpp)
+                    || running.projector.as_deref() == projector;
+                if running.ready && running.model == model && running.requested_ctx == ctx_size
+                    && same_projector && matches!(running.child.try_wait(), Ok(None)) {
                     self.touch();
                     return Ok((
                         running.endpoint.clone(),
@@ -97,14 +89,32 @@ impl ChatEngine {
             runtime.kill_tree();
             let _ = runtime.child.wait().await;
         }
+        let planned_ctx = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) {
+            app.state::<crate::memory::MemorySidecar>()
+                .gateway_plan_ctx(&model_key, ctx_size, file_bytes)
+                .await
+                .unwrap_or(ctx_size)
+        } else {
+            ctx_size
+        };
+        let target_ctx = match engine_kind {
+            catalog::LocalEngine::Qwen4Fast { .. } => planned_ctx.clamp(4096, 131_072),
+            catalog::LocalEngine::Qwen4Strata { .. } => planned_ctx.clamp(8192, 131_072),
+            catalog::LocalEngine::LlamaCpp => planned_ctx.clamp(4096, 262_144),
+        };
         let vram_before = catalog::nvidia_free_vram_mib();
         if let Some(ch) = events {
             send(ch, Update::Loading)?;
         }
-        let running = match engine_kind {
+        let mut fallback = None;
+        let mut running = match engine_kind {
             catalog::LocalEngine::LlamaCpp => {
                 let executable = catalog::runtime(app).ok_or("runtime_missing")?;
-                Runtime::spawn(&executable, model, projector, target_ctx)?
+                let draft = if projector.is_none() { catalog::dflash_draft(&model) } else { None };
+                if draft.is_some() {
+                    fallback = Some((executable.clone(), model.clone()));
+                }
+                Runtime::spawn(&executable, model, projector, draft.as_deref(), target_ctx)?
             }
             catalog::LocalEngine::Qwen4Strata {
                 python, control_dir, engine_exe, strata_model, ple_gguf, tokenizer_dir, dflash2_pack, dflash2_vocab,
@@ -124,7 +134,8 @@ impl ChatEngine {
                 Runtime::spawn_qwen4_fast(model, &python, &serve_py, &models_dir, &cwd, target_ctx)?
             }
         };
-        let endpoint = running.endpoint.clone();
+        running.requested_ctx = ctx_size;
+        let mut endpoint = running.endpoint.clone();
         let served_model = running.served_model.clone();
         let supports_logprobs = running.supports_logprobs;
         *self.server.lock().unwrap() = Some(running);
@@ -134,7 +145,14 @@ impl ChatEngine {
                 let mut slot = self.server.lock().unwrap();
                 let server = slot.as_mut().ok_or("runtime_missing")?;
                 if let Some(exit) = server.child.try_wait().map_err(|e| e.to_string())? {
-                    return Err(format!("Local model server stopped while loading ({exit})."));
+                    if let Some((executable, model)) = fallback.take() {
+                        let mut retry = Runtime::spawn(&executable, model, projector, None, target_ctx)?;
+                        retry.requested_ctx = ctx_size;
+                        endpoint = retry.endpoint.clone();
+                        *slot = Some(retry);
+                    } else {
+                        return Err(format!("Local model server stopped while loading ({exit})."));
+                    }
                 }
             }
             let mut req = self.client.get(format!("{}/health", endpoint.url)).timeout(Duration::from_secs(2));
@@ -227,6 +245,7 @@ pub struct ServerModel {
 pub struct RuntimeStatus {
     loaded: bool,
     model: Option<String>,
+    draft_model: Option<String>,
     ctx_size: Option<u32>,
     pid: Option<u32>,
     idle_seconds: u64,
@@ -359,7 +378,9 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
         }
         (Endpoint { url, token: String::new() }, external.model, requested_ctx, false)
     } else {
-        let loading = engine.start(app, model_path.unwrap(), projector.as_deref(), requested_ctx, Some(events));
+        let model = model_path.unwrap();
+        let projector = catalog::projector_for_turn(&model, projector, uses_vision);
+        let loading = engine.start(app, model, projector.as_deref(), requested_ctx, Some(events));
         tokio::pin!(loading);
         let (endpoint, served_model, fitted_ctx, has_logprobs) = loop {
             tokio::select! {
@@ -468,7 +489,8 @@ Then confirm concisely in the user's language.\n\n";
             .map(str::to_owned).unwrap_or_else(|| format!("llama-server: HTTP {status}")));
     }
     let mut pending = Vec::new();
-    let mut streamed_chunks: u64 = 0;
+    let mut observed_tokens = 0;
+    let mut last_token_ms = None;
     while let Some(bytes) = response.chunk().await.map_err(|e| e.to_string())? {
         pending.extend_from_slice(&bytes);
         let mut consumed = 0;
@@ -480,11 +502,8 @@ Then confirm concisely in the user's language.\n\n";
             if data == "[DONE]" {
                 engine.touch();
                 metrics.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-                if metrics.tokens.is_none() && streamed_chunks > 0 {
-                    metrics.tokens = Some(streamed_chunks);
-                }
                 if let (None, Some(tokens), Some(ttft)) = (metrics.decode, metrics.tokens, metrics.ttft_ms) {
-                    let decode_ms = request_started.elapsed().as_secs_f64() * 1000.0 - ttft;
+                    let decode_ms = last_token_ms.unwrap_or(ttft) - ttft;
                     if tokens > 1 && decode_ms > 25.0 {
                         metrics.decode = Some((tokens - 1) as f64 * 1000.0 / decode_ms);
                     }
@@ -508,10 +527,11 @@ Then confirm concisely in the user's language.\n\n";
             let delta = event.pointer("/choices/0/delta/content").and_then(|value| value.as_str()).filter(|text| !text.is_empty());
             let reasoning = event.pointer("/choices/0/delta/reasoning_content").and_then(|value| value.as_str()).is_some_and(|text| !text.is_empty());
             if delta.is_some() || reasoning {
-                streamed_chunks += 1;
-                if metrics.tokens.is_none() {
-                    metrics.tokens = Some(streamed_chunks);
-                }
+                last_token_ms = Some(request_started.elapsed().as_secs_f64() * 1000.0);
+            }
+            if let Some(tokens) = event.pointer("/choices/0/logprobs/content").and_then(|value| value.as_array()) {
+                observed_tokens += tokens.len() as u64;
+                metrics.tokens = Some(metrics.tokens.unwrap_or(0).max(observed_tokens));
             }
             if metrics.ttft_ms.is_none() && (metrics.tokens.is_some_and(|count| count > 0) || delta.is_some() || reasoning) {
                 metrics.ttft_ms = Some(request_started.elapsed().as_secs_f64() * 1000.0);
@@ -648,18 +668,47 @@ pub fn chat_stop(engine: State<'_, ChatEngine>, id: String) {
     if active.as_ref() == Some(&id) { engine.stop.notify_waiters(); }
 }
 
+pub(crate) struct StudioExecution<'a>(&'a ChatEngine);
+
+impl<'a> StudioExecution<'a> {
+    pub(crate) fn acquire(engine: &'a ChatEngine) -> Result<Self, String> {
+        let mut active = engine.active.lock().unwrap();
+        if active.is_some() {
+            return Err("chat_busy".into());
+        }
+        *active = Some("prism-studio-3d".into());
+        Ok(Self(engine))
+    }
+
+    pub(crate) async fn unload(&self) {
+        self.0.unload_runtime().await;
+    }
+}
+
+impl Drop for StudioExecution<'_> {
+    fn drop(&mut self) {
+        *self.0.active.lock().unwrap() = None;
+    }
+}
+
+impl ChatEngine {
+    async fn unload_runtime(&self) -> bool {
+        let previous = self.server.lock().unwrap().take();
+        if let Some(mut runtime) = previous {
+            runtime.kill_tree();
+            let _ = runtime.child.wait().await;
+            return true;
+        }
+        false
+    }
+}
+
 #[tauri::command]
 pub async fn chat_unload(engine: State<'_, ChatEngine>) -> Result<bool, String> {
     if engine.active.lock().unwrap().is_some() {
         return Err("chat_busy".into());
     }
-    let previous = engine.server.lock().unwrap().take();
-    if let Some(mut runtime) = previous {
-        runtime.kill_tree();
-        let _ = runtime.child.wait().await;
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(engine.unload_runtime().await)
 }
 
 #[tauri::command]
@@ -667,11 +716,13 @@ pub fn chat_runtime_status(engine: State<'_, ChatEngine>) -> RuntimeStatus {
     let slot = engine.server.lock().unwrap();
     let loaded = slot.as_ref().is_some_and(|s| s.ready);
     let model = slot.as_ref().and_then(|s| s.model.file_stem()).and_then(|s| s.to_str()).map(str::to_owned);
+    let draft_model = slot.as_ref().filter(|s| s.ready).and_then(|s| s.draft_model.as_ref())
+        .and_then(|path| path.file_stem()).and_then(|name| name.to_str()).map(str::to_owned);
     let ctx_size = slot.as_ref().map(|s| s.actual_ctx.unwrap_or(s.ctx_size));
     let pid = slot.as_ref().and_then(|s| s.child.id());
     let idle_seconds = engine.last_activity.lock().unwrap().elapsed().as_secs();
     let idle_unload_minutes = engine.idle_unload_secs.load(Ordering::Relaxed) / 60;
-    RuntimeStatus { loaded, model, ctx_size, pid, idle_seconds, idle_unload_minutes }
+    RuntimeStatus { loaded, model, draft_model, ctx_size, pid, idle_seconds, idle_unload_minutes }
 }
 
 #[tauri::command]
@@ -681,10 +732,25 @@ pub async fn chat_ensure_runtime(
     directory: Option<String>,
     model: String,
     ctx_size: Option<u32>,
+    vision: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    if engine.active.lock().unwrap().as_deref() == Some("prism-studio-3d") {
+        return Err("chat_busy".into());
+    }
+    ensure_runtime(app, engine, directory, model, ctx_size, vision.unwrap_or(true)).await
+}
+
+pub(crate) async fn ensure_runtime(
+    app: AppHandle,
+    engine: State<'_, ChatEngine>,
+    directory: Option<String>,
+    model: String,
+    ctx_size: Option<u32>,
+    uses_vision: bool,
 ) -> Result<serde_json::Value, String> {
     let root = catalog::model_directory(&app, directory.as_deref().filter(|s| !s.is_empty()).map(std::path::Path::new))?;
     let model_path = catalog::resolve_model(&root, &model)?;
-    let projector = catalog::projector(&model_path);
+    let projector = catalog::projector_for_turn(&model_path, catalog::projector(&model_path), uses_vision);
     let requested = ctx_size.unwrap_or(DEFAULT_CTX_SIZE).clamp(4096, 262_144);
     let (endpoint, served_model, actual_ctx, _) = engine
         .start(&app, model_path, projector.as_deref(), requested, None)

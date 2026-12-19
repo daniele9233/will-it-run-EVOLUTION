@@ -7,6 +7,7 @@ user files, destructive PowerShell/git) pause for explicit human approval in Pri
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -19,6 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from . import cad3d, freecad_engine
 from .paths import redact_text
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -108,6 +110,9 @@ def classify_tool(
 
     if t == "sculta_eval":
         return ToolClassification(tool=t, risk="low", reason="Modellazione 3D sandboxed Sculta (--no-fs) + preview PNG e export GLB.", requires_approval=False)
+
+    if t == "photoreal_3d_build":
+        return ToolClassification(tool=t, risk="low", reason="Generazione B-Rep con l'interfaccia geometrica di Prism Studio.", requires_approval=False)
 
     if t == "memory_remember":
         return ToolClassification(tool=t, risk="low", reason="Salvataggio nota in Sistema D+.", requires_approval=False)
@@ -374,6 +379,19 @@ def get_openai_tool_schemas(*, include_blender: bool = False, include_memory: bo
                         },
                     },
                 },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "photoreal_3d_build",
+                        "description": "Build semantic FreeCAD B-Rep parts for Prism Studio 3D. "
+                                       "The desktop renders them in Cycles after the local model is unloaded.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"code": {"type": "string", "description": freecad_engine.PROMPT}},
+                            "required": ["code"],
+                        },
+                    },
+                },
             ]
         )
     if include_memory:
@@ -519,6 +537,15 @@ def execute_workspace_tool(
     )
 
     try:
+        if t == "photoreal_3d_build":
+            with cad3d.operation(uuid.uuid4()) as cancel:
+                scene, manifest = cad3d.prepare_geometry(str(args.get("code") or ""), cancel)
+            return ToolExecutionResult(
+                ok=True, tool=t, risk=cls.risk,
+                output=json.dumps({"cad3d_scene": str(scene), "parts": len(manifest["parts"])}),
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+
         if t == "list_dir":
             target = resolve_confined(workspace, str(args.get("path") or ""))
             if not target.is_dir():

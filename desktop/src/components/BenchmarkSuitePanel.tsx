@@ -35,7 +35,7 @@ import {
 
 import { CONTEXT_SIZES, formatContextLabel, nativeChat, type Model } from "../lib/chat";
 import { ensureLocalRuntime } from "../lib/core";
-import { getLang } from "../lib/i18n";
+import { getLang, t } from "../lib/i18n";
 import {
   createBenchSession,
   deleteBenchSession,
@@ -69,10 +69,11 @@ import {
 } from "../lib/bench";
 import { BenchParetoChart, BenchRadarChart, PillarDeltaBars } from "./BenchmarkCharts";
 import { ThreeBenchPreview } from "./ThreeBenchPreview";
+import { PrismStudio3D } from "./PrismStudio3D";
 import type { PanelProps } from "./Terminal";
 import "./BenchmarkPanel.css";
 
-type SubTab = "setup" | "live" | "ranking" | "gallery" | "duel" | "history";
+type SubTab = "setup" | "live" | "ranking" | "gallery" | "duel" | "history" | "studio3d";
 
 function detectQuantFromName(name: string): string {
   const m = name.match(/(IQ[1-4]_[A-Z0-9]+|Q[2-8]_(?:K_[A-Z]|0|1|K)|BF16|F16|FP16|FP8|PLE)/i);
@@ -958,6 +959,7 @@ export function BenchmarkSuitePanel(w: PanelProps) {
           {([
             ["ranking", "Classifica & Radar", Award, false],
             ["gallery", "Galleria 3D & Test", Eye, false],
+            ["studio3d", t("Photoreal 3D benchmark"), Box, false],
             ["duel", "Duello 1v1 & Quant", Swords, false],
             ["setup", "Nuova prova", Plus, true],
             ["live", running ? `● Live (${report?.progress.pct.toFixed(0) ?? 0}%)` : "Live", Activity, false],
@@ -1020,6 +1022,8 @@ export function BenchmarkSuitePanel(w: PanelProps) {
       {/* ===================================================================== */}
       {/* TAB 1: SETUP & LAUNCH (AUTOMATIC BY DEFAULT — ZERO GUESSWORK!)        */}
       {/* ===================================================================== */}
+      {tab === "studio3d" && nativeChat &&
+        <PrismStudio3D chat={w.chat} mode="benchmark" disabled={running || w.chat.phase !== null}/>}
       {tab === "setup" && (
         <>
           {/* Crystal-clear 3-step guide */}

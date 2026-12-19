@@ -1,0 +1,86 @@
+.prism-studio {
+  display: grid;
+  gap: .75rem;
+  padding: 1rem;
+  border: 1px solid var(--border, #33423f);
+  border-radius: .75rem;
+  background: var(--panel, #131c1c);
+  color: var(--text, #e0eae5);
+}
+
+.prism-studio-heading,
+.prism-studio-actions,
+.prism-studio-results,
+.prism-studio-reference {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem;
+}
+
+.prism-studio-heading { justify-content: space-between; }
+.prism-studio-heading strong, .prism-studio-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+}
+
+.prism-studio-heading span, .prism-studio-results, .prism-studio small {
+  color: var(--muted, #a4b7ab);
+  font-size: .85em;
+}
+
+.prism-studio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .6rem;
+}
+
+.prism-studio label { display: grid; gap: .25rem; }
+.prism-studio textarea, .prism-studio select {
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  padding: .5rem;
+  border-radius: .35rem;
+  border: 1px solid var(--border, #33423f);
+  background: var(--bg, #0d1516);
+}
+.prism-studio textarea { resize: vertical; }
+.prism-studio select { color-scheme: dark; }
+.prism-studio fieldset { border: 1px solid var(--border, #33423f); }
+.prism-studio .prism-studio-model, .prism-studio .prism-studio-toggle {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+}
+.prism-studio .prism-studio-toggle {
+  width: fit-content;
+  padding: .4rem .65rem;
+  border-radius: .4rem;
+  background: #10191a;
+  border: 1px solid #263a36;
+  color: #a4b7ab;
+}
+.prism-studio .prism-studio-toggle[data-on="true"] {
+  border-color: #9ddb9c;
+  background: #264139;
+  color: #d3ffd2;
+}
+.prism-studio-actions button {
+  background: #1d2b2c;
+  border: 1px solid #344d49;
+  border-radius: .35rem;
+  padding: .35rem .65rem;
+  color: inherit;
+}
+.prism-studio-actions button[aria-pressed="true"], .prism-studio-actions .chat-blender-run {
+  border-color: #9ddb9c;
+  background: #264139;
+  color: #d3ffd2;
+}
+.prism-studio-actions button:disabled { opacity: .43; }
+.prism-studio-reference img { width: 3rem; height: 2rem; object-fit: cover; }
+.prism-studio-preview { display: block; width: 100%; max-height: 36rem; object-fit: contain; }
+.prism-studio-viewport { height: min(45vh, 30rem); min-height: 13rem; }
+.prism-studio [role="alert"] { color: var(--pink, #ffa1b0); white-space: pre-wrap; overflow-wrap: anywhere; }

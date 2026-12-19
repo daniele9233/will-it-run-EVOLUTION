@@ -481,3 +481,82 @@ Windows reserve ||| Riserva Windows
 Open Prism Desktop for live hardware detection. ||| Apri Prism Desktop per la rilevazione hardware in tempo reale.
 Cancel ||| Annulla
 Enter ||| Entra
+Honey · Warm sun ||| Honey · Sole caldo
+Sea · Clear daylight ||| Sea · Giorno nitido
+Blue · Blue hour ||| Blue · Ora blu
+Studio · Product ||| Studio · Prodotto
+3D cobblestones ||| Sanpietrini 3D
+Studio cyclorama ||| Studio pulito
+Marble plinth ||| Basamento in marmo
+Natural ground ||| Terreno naturale
+Photoreal 3D benchmark ||| Benchmark 3D fotorealistico
+FreeCAD, Blender 5.3 and Cinematic Kit required ||| Servono FreeCAD, Blender 5.3 e Cinematic Kit
+Local benchmark models ||| Modelli locali da confrontare
+3D scene prompt ||| Descrizione della scena 3D
+Lighting preset ||| Preset luce
+Scene ground ||| Terreno
+Reference photo ||| Foto di riferimento
+Remove photo ||| Rimuovi foto
+Vision refinement · 1 pass ||| Auto-rifinitura visiva · 1 passaggio
+Existing FreeCAD script ||| Script FreeCAD esistente
+Run 3D benchmark ||| Avvia benchmark 3D
+Build and render ||| Genera e renderizza
+Re-render with another light ||| Ri-renderizza con altra luce
+CAD parts ||| parti CAD
+All outputs ||| Tutti gli output
+Model generation ||| Generazione del modello
+Hero render ||| Render principale
+Four views ||| Quattro viste
+Interactive 3D ||| 3D interattivo
+Loading 3D preview ||| Caricamento anteprima 3D
+3D preview unavailable ||| Anteprima 3D non disponibile
+Open .blend ||| Apri .blend
+Export .glb ||| Esporta .glb
+Open output folder ||| Apri cartella
+Operation cancelled ||| Operazione annullata
+Select a local GGUF model ||| Seleziona un modello GGUF locale
+Select a local model with vision for the reference photo ||| Seleziona un modello locale con visione per usare la foto
+Refine the geometry against the reference. ||| Rifinisci la geometria usando il riferimento.
+Generating FreeCAD geometry ||| Generazione della geometria FreeCAD
+FreeCAD and Cycles rendering ||| Geometria FreeCAD e rendering Cycles
+Correcting the FreeCAD script ||| Correzione dello script FreeCAD
+Reviewing render with local vision ||| Revisione del render con visione locale
+Rendering revised geometry ||| Rendering della geometria rifinita
+Updating lighting in Cycles ||| Aggiornamento luce in Cycles
+Cancelling 3D operation ||| Annullamento dell'operazione 3D
+Cancellation request failed ||| Richiesta di annullamento non riuscita
+Triangles ||| triangoli
+None ||| Nessuno
+Render agent geometry ||| Renderizza geometria dell'agente
+Scene details ||| dettagli di scena
+View executed FreeCAD script ||| Mostra script FreeCAD eseguito
+Geometry workflow ||| Flusso di geometria
+FreeCAD script ||| Script FreeCAD
+Architectural facade from reference ||| Facciata architettonica da riferimento
+Cycles photorealism ||| Fotorealismo Cycles
+3D feature animation ||| Animazione 3D da lungometraggio
+Anime cel shading ||| Anime in cel shading
+Low poly ||| Low poly
+Landscape frame ||| Orizzontale
+Portrait frame ||| Verticale
+Square frame ||| Quadrato
+Designing the Blender look ||| Definizione dello stile Blender
+Match the Blender look to the reference. ||| Adatta lo stile Blender al riferimento.
+FreeCAD and Blender rendering ||| Modellazione in FreeCAD e render in Blender
+Updating the Blender render ||| Aggiornamento del render Blender
+Blender style ||| Stile Blender
+Image framing ||| Formato dell’inquadratura
+Mesh faces ||| Facce della mesh
+Re-render scene ||| Renderizza di nuovo
+Reference photo framing ||| Come la foto di riferimento
+Analyzing framing and materials from the photo ||| Analisi di inquadratura e materiali dalla foto
+Automatic framing from photo ||| Inquadratura automatica da foto
+Build an editable 3D scene from the reference photo. ||| Crea una scena 3D modificabile dalla foto di riferimento.
+Comparing both renders with the photo ||| Confronto delle due versioni con la foto
+Importing project skills… ||| Importazione delle skill del progetto…
+Imported {count} guides from {repo}. ||| Importate {count} guide da {repo}.
+Last generation ||| Ultima generazione
+Preparing {tool}. ||| Preparazione di {tool}.
+Measuring decode speed… ||| Misurazione della velocità…
+Resize the message field ||| Ridimensiona il campo del messaggio
+Tell me what to build with these skills. ||| Scrivi cosa vuoi creare con queste skill.

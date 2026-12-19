@@ -71,6 +71,7 @@ fn main() {
             chat::attachments::chat_extract_attachment,
             chat::computer::computer_execute,
             chat::project::project_snapshot,
+            chat::project::project_workspace,
             chat::project::project_read,
             chat::project::project_write,
             chat::project::project_export_pdf,

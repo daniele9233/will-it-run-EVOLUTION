@@ -8,6 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tauri::Manager;
 
 use super::github;
 
@@ -115,6 +116,15 @@ fn local_snapshot(location: &str) -> Result<Snapshot, String> {
         inventory.add(path, directory, entry.file_type().is_file() && text_path(relative));
     }
     Ok(inventory)
+}
+
+#[tauri::command]
+pub fn project_workspace(app: tauri::AppHandle, session: String) -> Result<String, String> {
+    let id = uuid::Uuid::parse_str(&session).map_err(|_| "invalid_session")?;
+    let home = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
+    let path = home.join("workspaces").join(id.to_string());
+    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

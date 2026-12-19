@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import blender_headless, sculta_engine
+from . import blender_headless, cad3d, sculta_engine
 from .agent import AgentOrchestrator
 from .bench_suite import (
     BenchCompareReq,
@@ -26,7 +28,7 @@ from .fit import analyze_fit, parse_params_b, parse_quant
 from .gateway import SmartVramGateway
 from .hardware import HardwareService
 from .paths import core_db_path, default_models_dir
-from .skills_ecc import build_ecc_context, discover_workspace_skills, install_ecc_guides, list_ecc_catalog
+from .workspace_skills import discover_workspace_skills, import_github_skills
 from .tools import ApprovalManager, classify_tool, execute_workspace_tool, get_openai_tool_schemas
 
 
@@ -119,14 +121,9 @@ class SkillsWorkspaceReq(BaseModel):
     workspace: str
     query: str = ""
 
-
-class EccInstallReq(BaseModel):
-    ids: list[str]
-    lang: str = "it"
-
-
-class EccContextReq(BaseModel):
-    ids: list[str]
+class SkillsImportReq(BaseModel):
+    workspace: str
+    url: str
 
 
 class CloudKeyReq(BaseModel):
@@ -153,9 +150,9 @@ class AgentTurnReq(BaseModel):
     include_blender: bool = False
     visual_review: bool = False
     vision_capable: bool = False
-    ecc_ids: list[str] = Field(default_factory=list)
     trust_session: bool = False
     max_steps: int = 8
+    progress_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
 
 
 class AgentResumeReq(BaseModel):
@@ -475,10 +472,18 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             include_blender=req.include_blender,
             visual_review=req.visual_review,
             vision_capable=req.vision_capable,
-            ecc_ids=req.ecc_ids,
             trust_session=req.trust_session,
             max_steps=req.max_steps,
+            progress_id=req.progress_id,
         ).model_dump()
+
+    @router.get("/v1/agent/progress/{progress_id}")
+    def agent_progress(progress_id: str) -> dict[str, Any] | None:
+        return services.agent.progress(progress_id)
+
+    @router.post("/v1/agent/cancel/{progress_id}")
+    def agent_cancel(progress_id: str) -> dict[str, bool]:
+        return {"cancelled": services.agent.cancel(progress_id)}
 
     @router.post("/v1/agent/resume")
     def agent_resume(req: AgentResumeReq) -> dict[str, Any]:
@@ -544,25 +549,17 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         ws = Path(req.workspace) if req.workspace else None
         return sculta_engine.open_output(session_id=req.session_id, workspace=ws, reveal=req.reveal)
 
-    # --- 8. Workspace SKILL.md + Curated ECC Guides ---
+    # --- 8. Workspace skills ---
     @router.post("/v1/skills/workspace")
     def skills_workspace(req: SkillsWorkspaceReq) -> dict[str, Any]:
         return discover_workspace_skills(Path(req.workspace), req.query)
 
-    @router.get("/v1/skills/ecc")
-    def skills_ecc_list(lang: str = "it") -> dict[str, Any]:
-        return list_ecc_catalog(lang=lang)
-
-    @router.post("/v1/skills/ecc/install")
-    def skills_ecc_install(req: EccInstallReq) -> dict[str, Any]:
+    @router.post("/v1/skills/import")
+    def skills_import(req: SkillsImportReq) -> dict[str, Any]:
         try:
-            return install_ecc_guides(req.ids, lang=req.lang)
-        except Exception as exc:
+            return import_github_skills(Path(req.workspace), req.url)
+        except (ValueError, OSError, httpx.HTTPError, zipfile.BadZipFile) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.post("/v1/skills/ecc/context")
-    def skills_ecc_context(req: EccContextReq) -> dict[str, Any]:
-        return {"prompt_block": build_ecc_context(req.ids)}
 
     # --- 9. Cloud Models with Windows DPAPI Key Vault ---
     @router.get("/v1/cloud/status")
@@ -719,5 +716,6 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    cad3d.mount(router)
     app.include_router(router)
     return services

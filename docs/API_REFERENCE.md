@@ -70,6 +70,8 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 | `POST` | `/v1/tools/execute` | Esecuzione diretta di un singolo tool confinato al workspace |
 | `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi su `awaiting_approval` per tool rischiosi) |
 | `POST` | `/v1/agent/resume` | Riprende un turno sospeso dopo decisione utente (`approved: true/false`) |
+| `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata |
+| `POST` | `/v1/agent/cancel/{progress_id}` | Interrompe il turno attivo prima del successivo passo agente |
 
 ### Headless Blender + Visual Review
 | Metodo | Endpoint | Descrizione |
@@ -87,13 +89,48 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 | `POST` | `/v1/sculta/eval` | Valuta codice `Sculta-Pipe` (`--no-fs`, `--critique`), esporta `.glb` e renderizza preview PNG (`quad/iso/front/top`) |
 | `POST` | `/v1/sculta/open` | Apre il file `.glb` generato o lo seleziona in Explorer / Finder |
 
-### Workspace Skills & Catalogo ECC
+### Prism Studio 3D
+
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/cad3d/status` | Disponibilità di FreeCAD, Blender, kit PBR e dispositivi Cycles rilevati |
+| `POST` | `/v1/cad3d/generate` | Genera o corregge uno script FreeCAD con il runtime locale gestito da Tauri. Con scena e revisione esegue la revisione visiva. Con `phase: "look"` genera i parametri dello stile |
+| `POST` | `/v1/cad3d/build` | Esegue lo script geometrico, valida il manifest metrico e crea una revisione Blender |
+| `POST` | `/v1/cad3d/rerender` | Crea una revisione con le mesh esistenti e aggiorna stile, inquadratura, luce e terreno |
+| `GET` | `/v1/cad3d/geometry` | Recupera lo script di una scena preparata dall'agente |
+| `GET` | `/v1/cad3d/preview` | Recupera il render principale, le quattro viste o il GLB per WebGL |
+| `POST` | `/v1/cad3d/open` / `/v1/cad3d/export` | Apre la scena o la cartella e salva il GLB nel percorso scelto dall'utente |
+| `POST` | `/v1/cad3d/cancel/{operation}` | Annulla l'operazione e termina l'eventuale processo di rendering o CAD |
+
+Il frontend usa `core_request`. Gli script possono aggiungere solidi a ruoli PBR mediante
+`add(role, shape)` con coordinate in metri, asse Z verticale e vista frontale verso −Y.
+Con `detail(kind, ...)` il modello può anche indicare iscrizioni, cascate, pini,
+lampioni, edifici di contesto e la camera. Il sidecar convalida i parametri e Blender
+realizza i dettagli dichiarati. Le scene già salvate possono continuare a usare
+il manifest con le sole parti CAD.
+Con il profilo `architectural-facade` il modello locale restituisce un piano metrico JSON
+e Prism lo valida prima di assemblare il B-Rep. In Chat e Benchmark 3D il flusso è
+selezionabile come **Facciata architettonica da riferimento**. Il critic rivede lo stesso
+piano. Il piano scelto si può ispezionare nello script FreeCAD della scena.
+La geometria e le revisioni sono salvate in `cad3d` nella directory dati applicativa.
+Ogni revisione completata include `hero.png`, `quad_views.png`, `scene_photoreal.blend`
+con texture incorporate e `preview_pbr.glb`. Il tool agente `photoreal_3d_build`
+prepara la geometria. Il pannello Chat avvia Blender dopo lo scaricamento del modello.
+
+`build` e `rerender` accettano `style` (`cycles`, `animation`, `anime`, `low-poly`),
+`frame` (`landscape`, `portrait`, `square`) e un oggetto facoltativo `direction` con
+`warmth`, `saturation`, `contrast`, `wetness` ed `exposure` restituiti dalla fase `look`.
+Le richieste precedenti usano per default Cycles e formato orizzontale.
+
+Il sidecar cerca FreeCAD e il kit nelle risorse e nei tool locali di Prism, oppure
+nelle installazioni rilevate. Impostare `PRISM_FREECAD_BIN`, `PRISM_BLENDER`
+o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
+
+- **Skill del progetto:** Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `POST` | `/v1/skills/workspace` | Scopre file `SKILL.md` e istruzioni locali dentro la cartella progetto |
-| `GET` | `/v1/skills/ecc` | Elenco delle 12 guide ingegneristiche **Everything Claude Code (ECC)** |
-| `POST` | `/v1/skills/ecc/install` | Installa/copia una guida ECC nel workspace corrente |
-| `POST` | `/v1/skills/ecc/context` | Compone il blocco di contesto compatto dalle guide ECC selezionate |
+| `POST` | `/v1/skills/import` | Importa guide da un repo GitHub pubblico nel workspace indicato |
 
 ### Cloud DPAPI Vault
 | Metodo | Endpoint | Descrizione |

@@ -62,6 +62,27 @@ class ModelCard(BaseModel):
 # Curated high-signal offline catalog (covers Coding, General, Reasoning, Vision, Fast, Uncensored)
 _SEED_MODELS: tuple[dict[str, Any], ...] = (
     {
+        "repo": "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
+        "name": "Muse Glimmer 1.5 30B Uncensored",
+        "params_b": 29.6,
+        "alignment": "uncensored",
+        "vision": True,
+        "reasoning": True,
+        "tasks": ["coding", "reasoning", "general", "vision", "uncensored"],
+        "max_context": 1048576,
+        "quant": "IQ3_S",
+    },
+    {
+        "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        "name": "Muse Glimmer 1.5 30B",
+        "params_b": 29.6,
+        "vision": True,
+        "reasoning": True,
+        "tasks": ["coding", "reasoning", "general", "vision"],
+        "max_context": 1048576,
+        "quant": "IQ3_M",
+    },
+    {
         "repo": "Qwen/Qwen3-14B-GGUF",
         "name": "Qwen3 14B",
         "params_b": 14.8,
@@ -239,7 +260,7 @@ _UNCENSORED_RE = re.compile(r"\b(?:uncensored|abliterated|dolphin|heretic|josief
 _VISION_RE = re.compile(r"(?:^|[-_ /])(?:vl|vision|pixtral|llava|gemma-?3|minicpm-?v|internvl|qwen2\.5-?vl|qwen3\.5)(?:$|[-_ /])", re.I)
 _CODING_RE = re.compile(r"\b(?:coder|code|devstral|codestral|starcoder|qwen3|qwen4|granite|deepseek)\b", re.I)
 _REASONING_RE = re.compile(r"\b(?:r1|qwq|qwen3|qwen4|thinking|reason|phi-?4|deepseek)\b", re.I)
-_AUX_GGUF_RE = re.compile(r"(?:mmproj|imatrix|qwen4-35b-a3b-ngram|draft|vocab|adapter|lora)", re.I)
+_AUX_GGUF_RE = re.compile(r"(?:^dflash-|mmproj|imatrix|qwen4-35b-a3b-ngram|draft|vocab|adapter|lora)", re.I)
 
 
 def classify_model_meta(name: str, tags: list[str] | None = None) -> dict[str, Any]:

@@ -30,9 +30,7 @@ import {
   formatEta,
   getCloudStatus,
   inspectModelFiles,
-  installEccGuides,
   listDownloads,
-  listEccCatalog,
   listMeasuredBenchmarks,
   planDownload,
   runLiveBenchmark,
@@ -46,13 +44,12 @@ import {
   type CloudProviderStatus,
   type DiskPlan,
   type DownloadRecord,
-  type EccGuideInfo,
   type HardwareRecommendation,
   type MeasuredBenchmark,
   type ModelCard,
   type ModelFileEntry,
 } from "../lib/core";
-import { getLang, t } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import type { PanelProps } from "./Terminal";
 
 function Switch({ label, options, active, select }: { label: string; options: string[]; active: number; select: (n: number) => void }) {
@@ -138,7 +135,7 @@ export function HardwarePanel(w: PanelProps) {
     setError("");
     setMeasuringName(rec.name);
     try {
-      const rt = await ensureLocalRuntime(w.chat.catalog?.directory, local.id, Math.min(ctxSize, 16384));
+      const rt = await ensureLocalRuntime(w.chat.catalog?.directory, local.id, Math.min(ctxSize, 16384), false);
       await runLiveBenchmark({
         endpoint: rt.endpoint,
         token: rt.token,
@@ -410,7 +407,7 @@ export function ModelsPanel(w: PanelProps) {
     setModelsAct(prev => ({ ...prev, benchmarkingId: card.id, benchmarkingName: card.name }));
     try {
       const benchCtx = Math.min(ctxSize, 16384);
-      const rt = await ensureLocalRuntime(w.chat.catalog?.directory, local.id, benchCtx);
+      const rt = await ensureLocalRuntime(w.chat.catalog?.directory, local.id, benchCtx, false);
       const saved = await runLiveBenchmark({
         endpoint: rt.endpoint,
         token: rt.token,
@@ -828,33 +825,25 @@ export function DownloadsPanel(w: PanelProps) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. CLOUD DPAPI VAULT + CURATED ECC GUIDES (INSIDE SETTINGS)
+// 4. CLOUD DPAPI VAULT (INSIDE SETTINGS)
 // ---------------------------------------------------------------------------
-export function CloudEccSettings({ onCloudChanged, activeEccIds, setActiveEccIds }: {
+export function CloudSettings({ onCloudChanged }: {
   onCloudChanged: () => Promise<void>;
-  activeEccIds: string[];
-  setActiveEccIds: (ids: string[]) => void;
 }) {
   const [providers, setProviders] = useState<CloudProviderStatus[]>([]);
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
   const [statusMsg, setStatusMsg] = useState<Record<string, string>>({});
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
 
-  const [eccItems, setEccItems] = useState<EccGuideInfo[]>([]);
-  const [eccChecked, setEccChecked] = useState<Set<string>>(new Set());
-  const [eccBusy, setEccBusy] = useState(false);
-  const [eccMsg, setEccMsg] = useState("");
-
-  const loadVaultAndEcc = useCallback(async () => {
+  const loadVault = useCallback(async () => {
     if (!nativeChat) return;
-    const [cloud, ecc] = await Promise.all([getCloudStatus(), listEccCatalog(getLang())]);
+    const cloud = await getCloudStatus();
     if (cloud) setProviders(cloud.providers);
-    if (ecc) setEccItems(ecc.items);
   }, []);
 
   useEffect(() => {
-    void loadVaultAndEcc();
-  }, [loadVaultAndEcc]);
+    void loadVault();
+  }, [loadVault]);
 
   async function handleSaveKey(pid: CloudProviderId) {
     const val = (draftKeys[pid] || "").trim();
@@ -865,7 +854,7 @@ export function CloudEccSettings({ onCloudChanged, activeEccIds, setActiveEccIds
       const res = await saveCloudKey(pid, val);
       setDraftKeys(prev => ({ ...prev, [pid]: "" }));
       setStatusMsg(prev => ({ ...prev, [pid]: `Salvata con Windows DPAPI (${res.hint})` }));
-      await loadVaultAndEcc();
+      await loadVault();
       await onCloudChanged();
     } catch (e) {
       setStatusMsg(prev => ({ ...prev, [pid]: `Errore: ${String(e)}` }));
@@ -895,28 +884,10 @@ export function CloudEccSettings({ onCloudChanged, activeEccIds, setActiveEccIds
     try {
       await deleteCloudKey(pid);
       setStatusMsg(prev => ({ ...prev, [pid]: "Chiave rimossa." }));
-      await loadVaultAndEcc();
+      await loadVault();
       await onCloudChanged();
     } finally {
       setBusyProvider(null);
-    }
-  }
-
-  async function handleInstallEcc() {
-    const ids = [...eccChecked];
-    if (!ids.length) return;
-    setEccBusy(true);
-    setEccMsg("");
-    try {
-      const res = await installEccGuides(ids, getLang());
-      setEccItems(res.items);
-      setActiveEccIds([...new Set([...activeEccIds, ...ids])]);
-      setEccChecked(new Set());
-      setEccMsg(`Installate e attivate ${ids.length} guide ECC.`);
-    } catch (e) {
-      setEccMsg(`Errore installazione ECC: ${String(e)}`);
-    } finally {
-      setEccBusy(false);
     }
   }
 
@@ -949,43 +920,5 @@ export function CloudEccSettings({ onCloudChanged, activeEccIds, setActiveEccIds
       ))}
     </div>
 
-    <h3>Guide ECC (Engineering Context Curated)</h3>
-    <p className="muted">Installa guide ingegneristiche curate (pinned commit) da iniettare selettivamente nei turni dell&apos;Agente.</p>
-    <div className="core-ecc-grid">
-      {eccItems.map(item => {
-        const isActive = activeEccIds.includes(item.id);
-        const isChecked = eccChecked.has(item.id);
-        const isLit = item.installed ? isActive : isChecked;
-        const stateLabel = item.installed
-          ? (isActive ? "ATTIVA" : "Installata · OFF")
-          : (isChecked ? "SELEZIONATA" : "OFF");
-        return <label key={item.id} className={`core-ecc-item ${isLit ? "ecc-lit" : "ecc-dim"}${item.installed ? " installed" : ""}`}>
-          <input type="checkbox" checked={isLit}
-            onChange={() => {
-              if (item.installed) {
-                setActiveEccIds(isActive ? activeEccIds.filter(x => x !== item.id) : [...activeEccIds, item.id]);
-              } else {
-                setEccChecked(prev => {
-                  const next = new Set(prev);
-                  if (next.has(item.id)) next.delete(item.id);
-                  else next.add(item.id);
-                  return next;
-                });
-              }
-            }}/>
-          <span>
-            <b>{item.name}</b>
-            <small className={isLit ? "green" : "muted"}>[{item.category}] · {stateLabel}</small>
-            <em>{item.description}</em>
-          </span>
-        </label>;
-      })}
-    </div>
-    <div className="core-card-actions">
-      <button type="button" className="core-btn green" disabled={eccBusy || eccChecked.size === 0} onClick={() => void handleInstallEcc()}>
-        <Download/> {eccBusy ? "Installazione via git archive…" : `Installa selezionate (${eccChecked.size})`}
-      </button>
-      {eccMsg && <span className="muted">{eccMsg}</span>}
-    </div>
   </>;
 }

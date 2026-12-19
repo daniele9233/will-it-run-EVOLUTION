@@ -216,9 +216,6 @@ def test_core_routes_authenticated_endpoints(tmp_path: Path) -> None:
         assert fit["quant"] == "Q4_K_M"
         assert fit["estimated_tps"] > 0
 
-        r_ecc = client.get("/v1/skills/ecc?lang=it", headers=headers)
-        assert r_ecc.status_code == 200
-        assert len(r_ecc.json()["items"]) == 20
 
         r_cloud = client.get("/v1/cloud/status", headers=headers)
         assert r_cloud.status_code == 200

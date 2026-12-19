@@ -18,9 +18,20 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
    - Espone **35 comandi IPC** (chat streaming SSE + `top_logprobs`, estrazione allegati universali, Computer Use, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
    - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) protetto da `Authorization: Bearer <token>` su tutte le 64 rotte operative (solo `/health` è non autenticata per il readiness probe di Rust).
-   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools, Blender Headless, Workspace Skills + ECC, Cloud DPAPI Vault).
+   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools, Blender Headless, Workspace Skills, Cloud DPAPI Vault).
 
 ---
+
+## Percorsi aggiunti nella v0.5.1
+
+| Flusso | Componenti |
+| --- | --- |
+| Chat Muse | `chat/catalog.rs` abbina il GGUF principale al draft per nome. `chat/runtime.rs` configura DFlash sul testo e il caricamento del proiettore per la visione. La chiave del runtime distingue modello, contesto e configurazione visiva. |
+| Chat con workspace | `LocalChat.tsx` inoltra il turno e gli allegati tramite `core_request`. `agent.py` usa il runtime locale per gli strumenti. `agent_stream.py` conserva delta e aggiornamenti durante l'elaborazione. |
+| Skill GitHub | `workspace_skills.py` importa le skill nel workspace. Il prompt carica le istruzioni compatibili con il progetto selezionato. |
+| Studio 3D | `cad3d.py` orchestra i job. `facade_plan.py` convalida i piani parametrici. `freecad_engine.py` controlla la geometria B-Rep e `photoreal_stage.py` coordina il render. |
+
+I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 
 ## 2. Modello di Sicurezza & Confini di Isolamento
 
@@ -65,7 +76,6 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
   - `Download` → **Flusso Dati** (statico in standby, si anima solo quando `activeCount > 0`).
   - `Memoria` → **Sinapsi D+** (vuoto/statico se `nodes === 0`, anima il grafo multi-ramo reale quando esistono nodi/archi).
   - `Chat` → **Telemetria** (segnale token live, contesto e controllo VRAM).
-- **Card Selezionabili ECC:** transizione inequivocabile da stato spento/scuro (OFF) a stato acceso/illuminato (ON).
 - **Internazionalizzazione (`desktop/src/locales/`):** sorgente unica in `it.txt` compilata in `it.ts` tramite `python -X utf8 scripts/build_locale.py` con test automatico anti-regressione (`i18n.test.ts`).
 
 ---
@@ -128,7 +138,7 @@ will-it-run-EVOLUTION/
 │   ├── tools.py                           # Tool confinati al workspace con classificazione rischio
 │   ├── agent.py                           # Agentic Loop multi-step + Approval Gate + Error->Fix D+
 │   ├── blender_headless.py                # Blender headless Scene.blend + helper wir_* + render PNG
-│   ├── skills_ecc.py                      # Discovery SKILL.md + catalogo 12 guide ECC
+│   ├── workspace_skills.py              # Discovery e importazione di SKILL.md
 │   ├── cloud.py                           # Cloud Key Vault cifrato DPAPI + proxy chat cloud
 │   ├── bench_suite/                       # Monster Benchmark Suite unificata (8 pilastri, 26 task, 3D)
 │   │   ├── models.py & tasks.py           # Schemi Pydantic e banca deterministica 26 task con seed
@@ -146,10 +156,10 @@ will-it-run-EVOLUTION/
     │   │   ├── Lab.tsx & Terminal.tsx     # Layout unificati + barra inferiore con icona Home
     │   │   ├── Prism.tsx & TokenLab.tsx   # Backbone 3D Three.js + Dentro un LLM
     │   │   ├── GraphLab.tsx               # Graphify attivo bidirezionale (XYFlow)
-    │   │   ├── LocalChat.tsx              # Chat locale/cloud, Agent ON/OFF, ECC, allegati, 128K
+    │   │   ├── LocalChat.tsx              # Chat locale/cloud, workspace, allegati, 128K
     │   │   ├── ChatSidebar.tsx            # Sidebar Progetti stile Claude Code (colori, tag, ricerca)
     │   │   ├── ChatProject.tsx            # Toolkit cartella, PDF, Python 1-clic, Blender, PC Use
-    │   │   ├── CorePanels.tsx             # Pannelli Hardware, Modelli, Download, Cloud, ECC
+    │   │   ├── CorePanels.tsx             # Pannelli Hardware, Modelli, Download, Cloud
     │   │   ├── BenchmarkSuitePanel.tsx    # Suite Benchmark unificata (Classifica automatica, Live, Galleria, Duello)
     │   │   ├── BenchmarkCharts.tsx        # Radar 8 pilastri, Frontiera Pareto, Delta 1v1
     │   │   ├── ThreeBenchPreview.tsx      # Viewport Three.js WebGL 60 FPS interattivo

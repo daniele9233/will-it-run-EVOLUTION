@@ -6,7 +6,7 @@ import { CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, formatContextLabel, nativeChat, typ
 import { MEMORY_ENGINES, type MemoryEngineChoice } from "../lib/memory";
 import { ZoomControl, type PanelProps } from "./Terminal";
 import { BenchmarkSuitePanel } from "./BenchmarkSuitePanel";
-import { CloudEccSettings, DownloadsPanel, HardwarePanel, ModelsPanel } from "./CorePanels";
+import { CloudSettings, DownloadsPanel, HardwarePanel, ModelsPanel } from "./CorePanels";
 import { MediaStrip } from "./Media";
 import { LocalChat } from "./LocalChat";
 
@@ -115,10 +115,8 @@ function Settings(w:PanelProps){
     {nativeChat && <Row name="VRAM" detail={w.chat.runtimeStatus.loaded
       ? <button className="green" onClick={()=>void w.chat.unloadModel()}><Power/>{t("Unload VRAM")} ({w.chat.runtimeStatus.model})</button>
       : <span>{t("VRAM idle")}</span>}/>}
-    <CloudEccSettings
+    <CloudSettings
       onCloudChanged={w.chat.refreshCloudModels}
-      activeEccIds={w.chat.activeEccIds}
-      setActiveEccIds={w.chat.setActiveEccIds}
     />
     <h3>{t("Local files")}</h3>
     <p>{t("Files and drafts stay in memory until you reload or close this window.")}</p>

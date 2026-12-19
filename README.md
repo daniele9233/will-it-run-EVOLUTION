@@ -5,10 +5,14 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon%20ready-111111?style=flat-square)](#architettura-cross-platform)
 [![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#stack-tecnologico)
 [![Memory](https://img.shields.io/badge/Memory-Sistema%20D%2B%20(100%25%20Torture%20Suite)-111111?style=flat-square)](#motore-di-memoria-persistente-sistema-d)
-[![Tests](https://img.shields.io/badge/Tests-80%2F80%20Passing%20(43%20pytest%20%2B%2037%20vitest)-111111?style=flat-square)](#test-e-benchmark)
-[![Version](https://img.shields.io/badge/Release-v0.4.1-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.4.1)
+[![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
+[![Version](https://img.shields.io/badge/Release-v0.5.1-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.5.1)
 
 ---
+
+## Versione 0.5.1
+
+La release introduce Muse Glimmer 1.5 30B con DFlash, Chat ridimensionabile, importazione di skill per progetto e Studio 3D con FreeCAD e Blender. Per requisiti Windows, pesi consigliati e misure sulla RTX 4080 SUPER, consulta le [note della v0.5.1](docs/RELEASE_v0.5.1.md) e il [changelog](CHANGELOG.md).
 
 ## Cos'è il progetto
 
@@ -29,7 +33,7 @@ flowchart TB
     subgraph UI["Frontend Desktop · React 19 + TypeScript + Three.js + XYFlow"]
         Boot["Boot Intro · Full Autoregressive Pipeline\n+ W3 Logit Probability Slot-Lock (Argmax)"]
         Labs["3D & Visual Labs\nHome (Backbone 3D) · LLM (Token Lab) · Grafo (Graphify Attivo)"]
-        Chat["LocalChat + Sidebar Progetti (stile Claude Code)\nContext Window 8K–128K · Agent ON/OFF · ECC Skills · Computer Use"]
+        Chat["LocalChat + Sidebar Progetti (stile Claude Code)\nContext Window 8K–128K · Workspace · SKILL.md · tok/s"]
         CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi D+)"]
     end
 
@@ -108,9 +112,9 @@ Implementato in [`prism_core/`](prism_core/) e montato sul sidecar unico:
 - **Fit Engine & Hugging Face Model Explorer (`fit.py`, `catalog.py`):** calcolo compatibilità VRAM/MoE (`EXCELLENT` / `GOOD` / `TIGHT` / `TOO_LARGE`), ricerca live su Hugging Face con lista file `.gguf`, benchmark reali su modelli installati (`Misura installati`) con cleanup VRAM obbligatorio in `finally`.
 - **Download Manager Resumable + Disk-Safety Gate (`downloads.py`):** download HTTP chunked con `Range` resume, pausa/riprendi/annulla e **blocco obbligatorio di sicurezza disco** (riserva minima **15 GiB** liberi sul volume target).
 - **Smart VRAM Gateway & Anti-Spill (`gateway.py`):** apprende la retta empirica `VRAM(ctx) = intercept + slope · ctx` via regressione OLS per ogni modello, monitora lo spill GPU→RAM Windows tramite `spill_probe` e applica protezione automatica two-strike per impedire crolli di velocità.
-- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** quando `Agent ON` è attivo in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`read_file`, `write_file`, `list_files`, `search_code`, `run_tests`, `git_status`, `git_diff`, `run_shell`). Le azioni in scrittura o shell mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta) e registrano automaticamente pattern **Error → Fix** in Sistema D+.
-- **Headless Blender + Visual Review & Sculta 3D pure-Rust (`blender_headless.py`, `sculta_engine.py`, `blender.rs`):** supporto Blender live/headless (`Scene.blend`, `wir_*`, preview PNG) affiancato dal motore nativo **`Sculta 3D` (`Sculta-Pipe` → `.glb` watertight + studio PNG 4-viste + lint `--critique` in ~15 ms a 0 VRAM)**, integrato sia come pannello in Chat sia come tool agentici (`sculta_spec`, `sculta_eval`). Auto-rilevamento della build `llama.cpp` più recente (`v1.2.0+`).
-- **Workspace `SKILL.md` + Catalogo ECC (`skills_ecc.py`):** scoperta automatica delle skill del progetto + 12 guide ingegneristiche **Everything Claude Code (ECC)** attivabili con stato visivo spento/acceso ad alto contrasto.
+- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`read_file`, `write_file`, `list_files`, `search_code`, `run_tests`, `git_status`, `git_diff`, `run_shell`). Le azioni in scrittura o shell mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta) e registrano automaticamente pattern **Error → Fix** in Sistema D+.
+- **Headless Blender + Visual Review & Sculta 3D pure-Rust (`blender_headless.py`, `sculta_engine.py`, `blender.rs`):** supporto Blender live/headless (`Scene.blend`, `wir_*`, preview PNG) affiancato dal motore nativo **`Sculta 3D` (`Sculta-Pipe` → `.glb` watertight + studio PNG 4-viste + lint `--critique` in ~15 ms a 0 VRAM)**, disponibile come tool agentico (`sculta_spec`, `sculta_eval`). Auto-rilevamento della build `llama.cpp` più recente (`v1.2.0+`).
+- **Skill del progetto:** Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
 - **Cloud DPAPI Vault (`cloud.py`):** cifratura locale delle chiavi API (OpenAI, Anthropic, Gemini, OpenRouter, Groq) tramite **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`), test connessione e routing chat cloud a `0 VRAM`.
 
 ---

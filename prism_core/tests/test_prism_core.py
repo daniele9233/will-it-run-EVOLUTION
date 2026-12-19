@@ -15,7 +15,7 @@ from prism_core.downloads import DownloadManager, plan_download
 from prism_core.fit import analyze_fit, parse_params_b, parse_quant
 from prism_core.gateway import SmartVramGateway
 from prism_core.hardware import HardwareService, parse_model_spill
-from prism_core.skills_ecc import discover_workspace_skills, list_ecc_catalog
+from prism_core.workspace_skills import discover_workspace_skills
 from prism_core.tools import ApprovalManager, classify_tool, execute_workspace_tool
 
 
@@ -157,8 +157,6 @@ def test_workspace_skills_and_ecc_catalog(tmp_path: Path) -> None:
     assert found["matched_count"] == 1
     assert "wir_box" in found["prompt_block"]
 
-    ecc = list_ecc_catalog(lang="it")
-    assert len(ecc["items"]) >= 15
 
 
 def test_cloud_dpapi_encryption_roundtrip(tmp_path: Path) -> None:
@@ -216,8 +214,6 @@ def test_sidecar_mounts_prism_core_routes_with_auth(tmp_path: Path) -> None:
         assert r_live.status_code == 200 and r_live.json()["ram_total_gb"] > 0
         r_mod = client.get("/v1/models/search?live_hf=false", headers=hdr)
         assert r_mod.status_code == 200 and r_mod.json()["total"] >= 10
-        r_ecc = client.get("/v1/skills/ecc", headers=hdr)
-        assert r_ecc.status_code == 200 and len(r_ecc.json()["items"]) >= 15
         r_cloud = client.get("/v1/cloud/status", headers=hdr)
         assert r_cloud.status_code == 200 and len(r_cloud.json()["providers"]) == 4
         r_sculta = client.get("/v1/sculta/status", headers=hdr)

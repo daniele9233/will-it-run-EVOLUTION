@@ -19,6 +19,7 @@ docs/*
 !docs/ARCHITECTURE.md
 !docs/MEMORY_ENGINE.md
 !docs/API_REFERENCE.md
+!docs/RELEASE_v0.5.1.md
 
 # Large local preview recordings, caches, databases & secrets
 *.mp4
@@ -37,3 +38,6 @@ __pycache__/
 .env.*
 acqua-paola.jpg
 acqua_paola_results/
+acqua_paola_results_v2/
+acqua_paola_6skills/
+/ffcache*

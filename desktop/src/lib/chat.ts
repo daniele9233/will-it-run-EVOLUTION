@@ -5,23 +5,22 @@ import { t } from "./i18n";
 import { MAX_ATTACHMENTS, prepareAttachments, validAttachment, visualKind } from "./chat-attachments";
 import {
   checkVramSpill,
-  discoverWorkspaceSkills,
-  ensureLocalRuntime,
-  getBlenderStatus,
+  cancelAgentTurn,
+  importWorkspaceSkills,
   getCloudStatus,
   isCloudModelId,
   openBlenderScene,
   parseCloudModelId,
+  pollAgentProgress,
   recordMeasuredBenchmark,
   resumeAgentTurn,
   runAgentTurn,
   type AgentRunResponse,
   type AgentStepTrace,
-  type BlenderStatus,
+  type AgentProgress,
   type CloudModelSpec,
   type PendingApproval,
   type SpillCheckResult,
-  type WorkspaceSkillInfo,
 } from "./core";
 import {
   memoryConsolidate,
@@ -211,17 +210,7 @@ const idleUnloadKey = "prism.chat.idleUnload";
 const backendKey = "prism.chat.backend";
 const memoryEngineKey = "prism.memory.engine";
 const memoryBudgetKey = "prism.memory.budget";
-const agentModeKey = "prism.core.agentMode";
-const headlessBlenderKey = "prism.core.headlessBlender";
-const visualReviewKey = "prism.core.visualReview";
-const eccIdsKey = "prism.core.eccIds";
 const MAX_SESSIONS = 80;
-
-const willItRunEstimates: Record<string, string> = {
-  "Qwen4-35B-A3B-ngram-IQ4_NL": "90.6",
-  "Qwen4-35B-A3B-PLE-Q4": "155",
-};
-const observedInkling = "Inkling-2-Mini-GSQ-RCO-IQ3_S";
 
 export const DEFAULT_BACKENDS: BackendInfo[] = [
   { id: "llama.cpp", label: "llama.cpp (GGUF)", available: true, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["gguf"] },
@@ -410,16 +399,11 @@ function savedRates(): Record<string, number> {
   try { return JSON.parse(localStorage.getItem(rateKey) ?? "{}") ?? {}; } catch { return {}; }
 }
 
-function modelRate(model: Model, gpu: string | null | undefined, external: boolean, measured?: number) {
+function modelRate(measured?: number) {
   if (typeof measured === "number" && Number.isFinite(measured) && measured > 0) {
     return { value: measured.toFixed(1), label: t("Last measured"), approximate: false };
   }
-  if (gpu?.toUpperCase() !== "NVIDIA GEFORCE RTX 4080 SUPER") return null;
-  if (!external && model.name === observedInkling) {
-    return { value: "111.9", label: t("Reference"), approximate: false };
-  }
-  const value = willItRunEstimates[model.name];
-  return value ? { value, label: t("Estimated"), approximate: true } : null;
+  return null;
 }
 
 function describeProject({ source, snapshot }: Project) {
@@ -687,25 +671,11 @@ export function useChat(open: boolean) {
   const [memoryInspectState, setMemoryInspectState] = useState<MemoryInspectState | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
 
-  // --- Prism Core: Cloud DPAPI, Agentic Tool Loop, Headless Blender, Skills/ECC, Anti-Spill ---
+  // --- Cloud models and workspace agent ---
   const [cloudModels, setCloudModels] = useState<CloudModelSpec[]>([]);
-  const [agentMode, setAgentModeState] = useState<boolean>(() => {
-    try { return localStorage.getItem(agentModeKey) === "1"; } catch { return false; }
-  });
-  const [headlessBlender, setHeadlessBlenderState] = useState<boolean>(() => {
-    try { return localStorage.getItem(headlessBlenderKey) === "1"; } catch { return false; }
-  });
-  const [visualReview, setVisualReviewState] = useState<boolean>(() => {
-    try { return localStorage.getItem(visualReviewKey) === "1"; } catch { return false; }
-  });
-  const [activeEccIds, setActiveEccIdsState] = useState<string[]>(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(eccIdsKey) ?? "[]");
-      return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
-    } catch { return []; }
-  });
-  const [blenderHeadlessStatus, setBlenderHeadlessStatus] = useState<BlenderStatus | null>(null);
-  const [workspaceSkills, setWorkspaceSkills] = useState<WorkspaceSkillInfo[]>([]);
+  const [agentSteps, setAgentSteps] = useState<AgentProgress["steps"]>([]);
+  const agentRun = useRef<string | null>(null);
+  const stopRequested = useRef(false);
   const [pendingApproval, setPendingApproval] = useState<{
     runId: string;
     approval: PendingApproval;
@@ -718,6 +688,7 @@ export function useChat(open: boolean) {
     modelId: string;
     startedAt: number;
     isCloud: boolean;
+    source: ProjectSource | null;
   } | null>(null);
   const [spillAlert, setSpillAlert] = useState<SpillCheckResult | null>(null);
 
@@ -757,7 +728,7 @@ export function useChat(open: boolean) {
     if (entry.id === selected && chatWorking(phase) && metrics?.decode && (metrics.tokens ?? 0) >= 16) {
       return { value: metrics.decode.toFixed(1), label: t("Live decode"), approximate: false };
     }
-    return modelRate(entry, catalog?.gpu, !!externalModels[sourceKey(entry)], rates[keyFor(entry)]);
+    return modelRate(rates[keyFor(entry)]);
   };
   const modelKey = model ? keyFor(model) : "";
   const visualBlocked = !!model && !visionFor(model) && files.some(visualKind);
@@ -794,34 +765,6 @@ export function useChat(open: boolean) {
       setCloudModels(status.models ?? []);
     }
   }, []);
-
-  const refreshBlenderHeadlessStatus = useCallback(async (sid?: string, ws?: string) => {
-    if (!nativeChat) return;
-    const st = await getBlenderStatus(sid ?? sessionId, ws ?? (project?.source.kind === "folder" ? project.source.location : ""));
-    if (st) setBlenderHeadlessStatus(st);
-  }, [sessionId, project]);
-
-  function setAgentMode(next: boolean) {
-    setAgentModeState(next);
-    try { localStorage.setItem(agentModeKey, next ? "1" : "0"); } catch { /* ignore */ }
-  }
-
-  function setHeadlessBlender(next: boolean) {
-    setHeadlessBlenderState(next);
-    try { localStorage.setItem(headlessBlenderKey, next ? "1" : "0"); } catch { /* ignore */ }
-    if (next) void refreshBlenderHeadlessStatus();
-  }
-
-  function setVisualReview(next: boolean) {
-    setVisualReviewState(next);
-    try { localStorage.setItem(visualReviewKey, next ? "1" : "0"); } catch { /* ignore */ }
-  }
-
-  function setActiveEccIds(next: string[]) {
-    const clean = [...new Set(next)];
-    setActiveEccIdsState(clean);
-    try { localStorage.setItem(eccIdsKey, JSON.stringify(clean)); } catch { /* ignore */ }
-  }
 
   async function openHeadlessBlender() {
     if (!nativeChat) return;
@@ -1145,22 +1088,8 @@ export function useChat(open: boolean) {
       void invoke("chat_set_idle_unload", { minutes: idleUnloadMinutes }).catch(() => undefined);
       void refreshRuntimeStatus();
       void refreshCloudModels();
-      void refreshBlenderHeadlessStatus();
     }
-  }, [open, scan, idleUnloadMinutes, refreshRuntimeStatus, refreshCloudModels, refreshBlenderHeadlessStatus]);
-
-  useEffect(() => {
-    if (!nativeChat) return;
-    const ws = project?.source.kind === "folder" ? project.source.location : "";
-    if (!ws) {
-      setWorkspaceSkills([]);
-      return;
-    }
-    void discoverWorkspaceSkills(ws, "").then(res => {
-      setWorkspaceSkills(res?.skills ?? []);
-    });
-    void refreshBlenderHeadlessStatus(sessionId, ws);
-  }, [project, sessionId, refreshBlenderHeadlessStatus]);
+  }, [open, scan, idleUnloadMinutes, refreshRuntimeStatus, refreshCloudModels]);
 
   useEffect(() => {
     if (!nativeChat || !open) return;
@@ -1188,9 +1117,18 @@ export function useChat(open: boolean) {
     } catch { /* ignore */ }
   }
 
+  function showAgentFiles(steps: AgentProgress["steps"], source: ProjectSource | null) {
+    if (source?.kind !== "folder") return;
+    const paths = [...new Set(steps.flatMap(step =>
+      step.status === "executed" && step.saved_file && ["write_file", "edit_file"].includes(step.tool) ? [step.saved_file] : []))];
+    if (paths.length) setSavedArtifacts(current =>
+      current.length === paths.length && current.every((item, index) => item.path === paths[index])
+        ? current : paths.map(path => ({ path, fullPath: `${source.location}/${path}`, pages: 0 })));
+  }
+
   function commitAgentCompletion(
     resp: AgentRunResponse,
-    ctxInfo: { conversation: Message[]; message: string; modelName: string; modelId: string; startedAt: number; isCloud: boolean },
+    ctxInfo: NonNullable<typeof pendingAgentCtx.current>,
   ) {
     const finalText = (resp.answer || "").trim() || (resp.steps.length ? "✓ Operazione completata." : "");
     const assistantMsg: Message = {
@@ -1210,23 +1148,36 @@ export function useChat(open: boolean) {
     pendingAgentCtx.current = null;
     const elapsedMs = Math.max(1, performance.now() - ctxInfo.startedAt);
     setMetrics({
-      tokens: resp.completion_tokens || estimateTokens(finalText),
+      tokens: resp.completion_tokens || null,
       promptTokens: resp.prompt_tokens || null,
-      decode: resp.completion_tokens > 0 ? (resp.completion_tokens * 1000) / elapsedMs : null,
+      decode: resp.decode_tps,
       prefillMs: null,
       prefillProgress: 1,
       ttftMs: null,
       elapsedMs,
       ctxSize: contextSize,
     });
-    if (resp.scene_path) {
-      void refreshBlenderHeadlessStatus();
-    }
-    if (project?.source.kind === "folder") {
-      const folderSource = project.source;
+    if (ctxInfo.source?.kind === "folder") {
+      const folderSource = ctxInfo.source;
+      showAgentFiles(resp.steps, folderSource);
       void invoke<ProjectSnapshot>("project_snapshot", { source: folderSource })
-        .then(refreshed => setProject(curr => curr && curr.source.location === folderSource.location ? { ...curr, snapshot: refreshed } : curr))
+        .then(refreshed => setProject(curr => curr?.source.location === folderSource.location ? { ...curr, snapshot: refreshed } : curr))
         .catch(() => undefined);
+    }
+    if (!ctxInfo.isCloud && resp.decode_tps && resp.completion_tokens >= 16) {
+      const speed = resp.decode_tps;
+      if (model?.id === ctxInfo.modelId && Number.isFinite(speed) && speed > 0) {
+        setRates(current => {
+          const next = { ...current, [keyFor(model)]: speed };
+          try { localStorage.setItem(rateKey, JSON.stringify(next)); } catch { /* keep in memory */ }
+          return next;
+        });
+      }
+      void recordMeasuredBenchmark({
+        model_id: ctxInfo.modelId, model_name: ctxInfo.modelName, measured_tps: resp.decode_tps,
+        ttft_ms: null, prompt_tokens: resp.prompt_tokens, output_tokens: resp.completion_tokens,
+        ctx_size: contextSize, engine: external?.backend ?? backend, source: "chat",
+      });
     }
     if (nativeChat && memoryEngine !== "off" && finalText) {
       const writeTurnId = Math.max(1, Math.floor(updated.length / 2));
@@ -1262,8 +1213,8 @@ export function useChat(open: boolean) {
     }));
     const now = Date.now();
     const currentId = sessionId;
-    const source = project?.source ?? null;
-    const usedBlender = blender !== null || headlessBlender || !!resp.scene_path;
+    const source = ctxInfo.source;
+    const usedBlender = blender !== null || !!resp.scene_path;
     const preferredFolder = activeFolder || folderNameFromSource(source, usedBlender);
     setSessions(current => {
       const existing = current.find(item => item.id === currentId);
@@ -1290,8 +1241,48 @@ export function useChat(open: boolean) {
       try { localStorage.setItem(activeSessionKey, currentId); } catch { /* ignore */ }
       return next;
     });
-    if (!ctxInfo.isCloud) {
+    if (!ctxInfo.isCloud && resp.completion_tokens > 0) {
       void runPostTurnSpillWatchdog(ctxInfo.modelId);
+    }
+  }
+
+  async function withAgentProgress(runId: string, message: string, startedAt: number, source: ProjectSource | null, run: () => Promise<AgentRunResponse>) {
+    agentRun.current = runId;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll() {
+      try {
+        const progress = await pollAgentProgress(runId);
+        if (progress && !done) {
+          if (stopRequested.current) {
+            await cancelAgentTurn(runId);
+          } else {
+            setPhase(current => current === "stopping" ? current : "generating");
+            const answer = progress.text.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
+            setPending({ prompt: message, answer: answer || (progress.tool ? t("Preparing {tool}.", { tool: progress.tool }) : "") });
+            setAgentSteps(progress.steps);
+            showAgentFiles(progress.steps, source);
+            setMetrics(previous => ({
+              tokens: progress.tokens, decode: progress.decode ?? previous?.decode ?? null,
+              prefillMs: null, prefillProgress: null, ttftMs: null,
+              elapsedMs: performance.now() - startedAt, ctxSize: contextSize,
+            }));
+          }
+        }
+      } catch { /* The main request reports errors. */ }
+      if (!done) timer = setTimeout(() => void poll(), 350);
+    }
+    timer = setTimeout(() => void poll(), 200);
+    try {
+      const result = await run();
+      showAgentFiles(result.steps, source);
+      return result;
+    }
+    finally {
+      done = true;
+      if (timer !== undefined) clearTimeout(timer);
+      agentRun.current = null;
+      setAgentSteps([]);
     }
   }
 
@@ -1301,11 +1292,16 @@ export function useChat(open: boolean) {
     active.current = id;
     const ctxInfo = pendingAgentCtx.current;
     const runId = pendingApproval.runId;
+    stopRequested.current = false;
     setPhase("generating");
     setError("");
     try {
-      const resp = await resumeAgentTurn(runId, decision, comment);
-      if (resp.status === "approval_required" && resp.pending_approval) {
+      const resp = await withAgentProgress(runId, ctxInfo.message, ctxInfo.startedAt, ctxInfo.source, () => resumeAgentTurn(runId, decision, comment));
+      if (resp.status === "cancelled") {
+        setStopped(true);
+        setPendingApproval(null);
+        pendingAgentCtx.current = null;
+      } else if (resp.status === "approval_required" && resp.pending_approval) {
         setPendingApproval({ runId: resp.run_id, approval: resp.pending_approval, steps: resp.steps });
       } else if (resp.status === "error") {
         setError(resp.error || "Errore durante l'esecuzione del tool.");
@@ -1318,6 +1314,7 @@ export function useChat(open: boolean) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
       active.current = null;
+      setPending(null);
       setPhase(null);
       void refreshRuntimeStatus();
     }
@@ -1329,6 +1326,19 @@ export function useChat(open: boolean) {
     const id = crypto.randomUUID();
     active.current = id;
     const message = text || (project && !files.length && !context.length ? t("Describe the selected project.") : t("Describe the attached files."));
+    stopRequested.current = false;
+    const skillLink = /\b(?:skills?|SKILL\.md)\b/i.test(message) && /\b(?:installa(?:re)?|usa(?:re)?|importa(?:re)?|install|use|import)\b/i.test(message)
+      ? /https:\/\/github\.com\/[a-z0-9_-][a-z0-9_.-]*\/[a-z0-9_-][a-z0-9_.-]*/i.exec(message)
+      : null;
+    const skillUrl = skillLink?.[0].replace(/\.+$/, "");
+    const skillSetupOnly = skillLink !== null
+      && /^\s*(?:usa|use|installa|install|importa|import)\s+(?:(?:questa|queste|la|le|this|these|the)\s+)?(?:skills?|SKILL\.md)\s*[:-]?\s*$/i.test(message.slice(0, skillLink.index))
+      && /^\s*[.!?]?\s*$/.test(message.slice(skillLink.index + skillLink[0].length));
+    const createsProject = /\b(?:crea(?:re)?|genera(?:re)?|realizza(?:re)?|sviluppa(?:re)?|costruisci|build|create|generate|implementa)\b/i.test(message)
+      && /\b(?:browser|app|gioco|game|sito|website|file|progetto|script|pagina|html|blender)\b/i.test(message);
+    const includeBlender = /\bblender\b|\.blend\b/i.test(message) && (createsProject || !!messages.at(-1)?.scenePath);
+    let turnProject = project;
+
     let answer = "";
     let lastMetrics: ChatMetrics | null = null;
     let conversation: Message[] = [];
@@ -1372,13 +1382,37 @@ export function useChat(open: boolean) {
       if (prepared.images.length > 6) throw new Error("invalid_attachments");
       conversation = [...messages, { role: "user", content: message, images: prepared.images }];
 
+      if (nativeChat && (skillUrl || createsProject) && turnProject?.source.kind !== "folder") {
+        const location = await invoke<string>("project_workspace", { session: sessionId });
+        const source = { kind: "folder" as const, location };
+        const snapshot = await invoke<ProjectSnapshot>("project_snapshot", { source });
+        turnProject = { source, snapshot };
+        setProject(turnProject);
+      }
       const sources = [...context.map(entry => `--- ${entry.label} ---\n${entry.text}`), ...prepared.context];
       let projectInventory = "";
-      if (project) {
-        const snapshot = await invoke<ProjectSnapshot>("project_snapshot", { source: project.source });
-        const current = { ...project, snapshot };
-        setProject(current);
-        projectInventory = describeProject(current);
+      if (turnProject) {
+        if (skillUrl && turnProject.source.kind === "folder" && nativeChat) {
+          setPending({ prompt: message, answer: t("Importing project skills…") });
+          const imported = await importWorkspaceSkills(turnProject.source.location, skillUrl);
+          const importedText = t("Imported {count} guides from {repo}.", { count: imported.count, repo: imported.repository });
+          if (skillSetupOnly && !prepared.images.length && !sources.length) {
+            handledByAgent = true;
+            answer = `${importedText} ${t("Tell me what to build with these skills.")}`;
+            commitAgentCompletion({
+              run_id: id, status: "completed", answer, steps: [], pending_approval: null,
+              preview_data_url: null, scene_path: null, prompt_tokens: 0, completion_tokens: 0,
+              decode_tps: null, cost_usd: 0, visual_review_passes: 0, error: null,
+            }, { conversation, message, modelName: model.name, modelId: selected, startedAt: performance.now(),
+              isCloud: !!selectedCloudModel, source: turnProject.source });
+            return true;
+          }
+          sources.push(importedText);
+        }
+        const snapshot = await invoke<ProjectSnapshot>("project_snapshot", { source: turnProject.source });
+        turnProject = { ...turnProject, snapshot };
+        setProject(turnProject);
+        projectInventory = describeProject(turnProject);
       }
       if (blender !== null) {
         const scene = await invoke<string>("blender_scene", { endpoint: blender || null }).catch(failure => {
@@ -1456,7 +1490,8 @@ export function useChat(open: boolean) {
       }).reverse();
 
       const projectContext = sources.join("\n\n").slice(0, 48000);
-      const useAgentPipeline = nativeChat && (!!selectedCloudModel || agentMode || headlessBlender);
+      const workspace = turnProject?.source.kind === "folder" ? turnProject.source.location : null;
+      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender);
       if (useAgentPipeline) {
         handledByAgent = true;
         const startedAt = performance.now();
@@ -1476,11 +1511,12 @@ export function useChat(open: boolean) {
           setPhase("generating");
         } else {
           setPhase("loading");
-          const rt = await ensureLocalRuntime(catalog?.directory, selected, contextSize);
-          modelSpec = { mode: "local", endpoint: rt.endpoint, token: rt.token, model: rt.model };
-          setPhase("generating");
+          modelSpec = {
+            mode: "managed", model_id: selected, models_dir: catalog?.directory,
+            ctx_size: contextSize, native_timings: backend === "llama.cpp",
+          };
         }
-        const agentMessages: Array<{ role: string; content: string }> = [];
+        const agentMessages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
         const sysExtras = [projectInventory, memoryPinned].filter(Boolean).join("\n\n");
         if (sysExtras) {
           agentMessages.push({ role: "system", content: sysExtras });
@@ -1488,24 +1524,29 @@ export function useChat(open: boolean) {
         const ephemeralPrefix = [memoryRetrieved, projectContext].filter(Boolean).join("\n\n");
         messagesForEngine.forEach((turn, idx) => {
           const isLast = idx + 1 === messagesForEngine.length && turn.role === "user";
+          const content = isLast && ephemeralPrefix ? `${ephemeralPrefix}\n\n[USER_QUERY]\n${turn.content}` : turn.content;
           agentMessages.push({
             role: turn.role,
-            content: isLast && ephemeralPrefix ? `${ephemeralPrefix}\n\n[USER_QUERY]\n${turn.content}` : turn.content,
+            content: turn.images?.length ? [
+              { type: "text", text: content },
+              ...turn.images.map(url => ({ type: "image_url", image_url: { url } })),
+            ] : content,
           });
         });
-        const resp = await runAgentTurn({
+        if (stopRequested.current) { setStopped(true); return false; }
+        const resp = await withAgentProgress(id, message, startedAt, turnProject?.source ?? null, () => runAgentTurn({
           session_id: sessionId,
           project_key: memoryProjectKey,
           messages: agentMessages,
-          workspace: project?.source.kind === "folder" ? project.source.location : null,
-          model_spec: modelSpec,
-          enable_tools: agentMode,
-          include_blender: headlessBlender,
-          visual_review: headlessBlender && visualReview,
+          workspace,
+          model_spec: { ...modelSpec, max_tokens: workspace ? 4096 : 2048 },
+          enable_tools: !!workspace,
+          include_blender: includeBlender,
+          visual_review: false,
           vision_capable: visionFor(model),
-          ecc_ids: activeEccIds,
-          max_steps: 8,
-        });
+          max_steps: 12,
+          progress_id: id,
+        }));
         const ctxInfo = {
           conversation,
           message,
@@ -1513,8 +1554,11 @@ export function useChat(open: boolean) {
           modelId: selected,
           startedAt,
           isCloud: !!selectedCloudModel,
+          source: turnProject?.source ?? null,
         };
-        if (resp.status === "approval_required" && resp.pending_approval) {
+        if (resp.status === "cancelled") {
+          setStopped(true);
+        } else if (resp.status === "approval_required" && resp.pending_approval) {
           pendingAgentCtx.current = ctxInfo;
           setPendingApproval({ runId: resp.run_id, approval: resp.pending_approval, steps: resp.steps });
           answer = "approval_required";
@@ -1718,8 +1762,12 @@ export function useChat(open: boolean) {
 
   async function stop() {
     if (!active.current || phase === "preparing") return;
+    stopRequested.current = true;
     setPhase("stopping");
-    try { await invoke("chat_stop", { id: active.current }); }
+    try {
+      if (agentRun.current) await cancelAgentTurn(agentRun.current);
+      else await invoke("chat_stop", { id: active.current });
+    }
     catch (failure) { setError(String(failure)); }
   }
 
@@ -1899,9 +1947,7 @@ export function useChat(open: boolean) {
     lastMemoryBundle, liveGraphEvent, memoryInspectState, memoryBusy,
     consolidateMemory, refreshMemoryState, mutateGraphEntity,
     cloudModels, selectedCloudModel, refreshCloudModels,
-    agentMode, setAgentMode, headlessBlender, setHeadlessBlender,
-    visualReview, setVisualReview, activeEccIds, setActiveEccIds,
-    blenderHeadlessStatus, openHeadlessBlender, workspaceSkills,
+    agentSteps, openHeadlessBlender,
     pendingApproval, decideApproval, spillAlert, applyRecommendedCtx, dismissSpillAlert: () => setSpillAlert(null),
   };
 }

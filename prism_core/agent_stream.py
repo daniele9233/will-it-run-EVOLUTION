@@ -1,0 +1,90 @@
+"""Read an OpenAI-compatible local completion with native decode measurements."""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from typing import Any, Callable
+
+import httpx
+
+
+def completion_error(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    error = body.get("error", {}) if isinstance(body, dict) else {}
+    message = error.get("message") if isinstance(error, dict) else error
+    if not isinstance(message, str) or not message.strip():
+        message = body.get("message") if isinstance(body, dict) else None
+    detail = " ".join(message.split())[:600] if isinstance(message, str) else ""
+    return f"Runtime locale HTTP {response.status_code}" + (f" · {detail}" if detail else "")
+
+
+def read_completion(
+    response: httpx.Response,
+    report: Callable[[dict[str, Any]], None],
+    cancelled: Callable[[], bool],
+) -> dict[str, Any]:
+    if "text/event-stream" not in response.headers.get("content-type", ""):
+        response.read()
+        return response.json()
+
+    text: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    usage: dict[str, Any] = {}
+    timings: dict[str, Any] = {}
+    first_token: float | None = None
+    last_report = 0.0
+    rate: float | None = None
+    for line in response.iter_lines():
+        if cancelled():
+            return {}
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        event = json.loads(data)
+        if event.get("error"):
+            raise RuntimeError(str(event["error"]))
+        usage.update(event.get("usage") or {})
+        timings.update(event.get("timings") or {})
+        delta = ((event.get("choices") or [{}])[0].get("delta") or {})
+        if delta.get("content"):
+            text.append(str(delta["content"]))
+        now = time.perf_counter()
+        if delta and any(delta.get(key) for key in ("content", "reasoning_content", "tool_calls")):
+            first_token = first_token or now
+        for item in delta.get("tool_calls") or []:
+            call = calls.setdefault(item.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            if item.get("id"):
+                call["id"] = item["id"]
+            for key in ("name", "arguments"):
+                call["function"][key] += (item.get("function") or {}).get(key) or ""
+        count = int(usage.get("completion_tokens") or timings.get("predicted_n") or 0)
+        elapsed = now - first_token if first_token is not None else 0
+        measured = timings.get("predicted_per_second") or timings.get("decode_tokens_per_second")
+        if isinstance(measured, (int, float)) and math.isfinite(measured) and measured > 0:
+            rate = float(measured)
+        elif count > 1 and elapsed >= .05:
+            rate = (count - 1) / elapsed
+        if now - last_report >= .15 or event.get("usage"):
+            report({
+                "text": "".join(text)[-4800:], "tokens": count or None, "decode": rate,
+                "tool": next((call["function"]["name"] for call in reversed(calls.values()) if call["function"]["name"]), None),
+            })
+            last_report = now
+    if not usage.get("completion_tokens") and timings.get("predicted_n"):
+        usage["completion_tokens"] = timings["predicted_n"]
+    if not usage.get("prompt_tokens") and timings.get("prompt_n"):
+        usage["prompt_tokens"] = timings["prompt_n"]
+    report({"text": "".join(text)[-4800:], "tokens": usage.get("completion_tokens"), "decode": rate, "tool": None})
+    return {
+        "choices": [{"message": {"content": "".join(text), "tool_calls": list(calls.values())}}],
+        "usage": usage,
+        "timings": timings,
+        "decode_tps": rate,
+    }

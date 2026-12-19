@@ -26,6 +26,9 @@ pub struct Runtime {
     pub model: PathBuf,
     pub served_model: String,
     pub ctx_size: u32,
+    pub requested_ctx: u32,
+    pub projector: Option<PathBuf>,
+    pub draft_model: Option<PathBuf>,
     pub actual_ctx: Option<u32>,
     pub supports_logprobs: bool,
     pub endpoint: Endpoint,
@@ -62,7 +65,7 @@ impl Runtime {
         }
     }
 
-    pub fn spawn(executable: &Path, model: PathBuf, projector: Option<&Path>, ctx_size: u32) -> Result<Self, String> {
+    pub fn spawn(executable: &Path, model: PathBuf, projector: Option<&Path>, draft: Option<&Path>, ctx_size: u32) -> Result<Self, String> {
         let ctx = ctx_size.clamp(4096, 262_144);
         let port = free_port()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -97,6 +100,13 @@ impl Runtime {
         if let Some(projector) = projector {
             command.arg("--mmproj").arg(projector);
         }
+        if super::catalog::is_muse_glimmer_15(&model) {
+            command.args(["--chat-template-kwargs", r#"{"reasoning_effort":"medium"}"#]);
+        }
+        if let Some(draft) = draft {
+            command.arg("--model-draft").arg(draft)
+                .args(["--spec-type", "draft-dflash", "--spec-draft-n-max", "4"]);
+        }
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         let child = command.spawn().map_err(|e| format!("Cannot start llama-server: {e}"))?;
@@ -104,6 +114,9 @@ impl Runtime {
             model,
             served_model: MODEL_ALIAS.to_owned(),
             ctx_size: ctx,
+            requested_ctx: ctx_size,
+            projector: projector.map(Path::to_path_buf),
+            draft_model: draft.map(Path::to_path_buf),
             actual_ctx: None,
             supports_logprobs: true,
             child,
@@ -183,6 +196,9 @@ impl Runtime {
             model,
             served_model,
             ctx_size: ctx,
+            requested_ctx: ctx_size,
+            projector: None,
+            draft_model: None,
             actual_ctx: Some(ctx),
             supports_logprobs: false,
             child,
@@ -234,6 +250,9 @@ impl Runtime {
             model,
             served_model: MODEL_ALIAS.to_owned(),
             ctx_size: ctx,
+            requested_ctx: ctx_size,
+            projector: None,
+            draft_model: None,
             actual_ctx: Some(ctx),
             supports_logprobs: false,
             child,

@@ -1,0 +1,130 @@
+{
+  "width": 18.0,
+  "depth": 6.0,
+  "height": 11.0,
+  "openings": [
+    {
+      "x": -6.5,
+      "width": 1.6,
+      "sill": 1.2,
+      "spring": 2.4,
+      "type": "niche"
+    },
+    {
+      "x": -3.2,
+      "width": 2.6,
+      "sill": 1.2,
+      "spring": 3.0,
+      "type": "niche"
+    },
+    {
+      "x": 0.0,
+      "width": 2.8,
+      "sill": 1.2,
+      "spring": 3.2,
+      "type": "passage"
+    },
+    {
+      "x": 3.2,
+      "width": 2.6,
+      "sill": 1.2,
+      "spring": 3.0,
+      "type": "niche"
+    },
+    {
+      "x": 6.5,
+      "width": 1.6,
+      "sill": 1.2,
+      "spring": 2.4,
+      "type": "niche"
+    }
+  ],
+  "columns": [
+    {
+      "x": -8.2,
+      "radius": 0.45,
+      "role": "GRANITE"
+    },
+    {
+      "x": -4.85,
+      "radius": 0.45,
+      "role": "GRANITE"
+    },
+    {
+      "x": -1.5,
+      "radius": 0.45,
+      "role": "GRANITE"
+    },
+    {
+      "x": 1.5,
+      "radius": 0.45,
+      "role": "GRANITE"
+    },
+    {
+      "x": 4.85,
+      "radius": 0.45,
+      "role": "GRANITE"
+    },
+    {
+      "x": 8.2,
+      "radius": 0.45,
+      "role": "GRANITE"
+    }
+  ],
+  "attic": {
+    "width": 10.0,
+    "height": 3.2,
+    "crown_width": 6.0,
+    "crown_rise": 1.2,
+    "scrolls": true,
+    "emblem": true,
+    "cross": true,
+    "finials": true,
+    "lines": [
+      "PAVLVS QVINTVS PONTIFEX MAXIMVS",
+      "AQVAM IN AGRO BRACCIANENSI",
+      "SALVBERTIMIS FONTIBVS COLLECTAM",
+      "VETERIBVS AQVAE ALISETINAE DVCTIBVS RESTITVTIS",
+      "NOVISQVE ADDITIS",
+      "XXXV AB MILLIARIO DVXIT"
+    ]
+  },
+  "frieze": "ANNO DOMINI MDCXII PONTIFICATVS SVI SEPTIMO",
+  "basin": {
+    "radius_x": 9.0,
+    "radius_y": 4.5,
+    "height": 0.9,
+    "water_level": 0.7,
+    "jets": [
+      {
+        "x": -3.2,
+        "width": 0.5,
+        "height": 1.4
+      },
+      {
+        "x": 0.0,
+        "width": 0.6,
+        "height": 1.5
+      },
+      {
+        "x": 3.2,
+        "width": 0.5,
+        "height": 1.4
+      }
+    ]
+  },
+  "context": [],
+  "camera": {
+    "position": [
+      0.0,
+      -26.0,
+      6.5
+    ],
+    "target": [
+      0.0,
+      0.0,
+      7.0
+    ],
+    "lens": 28.0
+  }
+}

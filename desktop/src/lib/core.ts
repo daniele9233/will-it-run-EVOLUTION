@@ -340,20 +340,6 @@ export interface WorkspaceSkillsResponse {
   prompt_block: string;
 }
 
-export interface EccGuideInfo {
-  id: string;
-  category: string;
-  name: string;
-  description: string;
-  path: string;
-  installed: boolean;
-}
-
-export interface EccCatalogResponse {
-  revision: string;
-  items: EccGuideInfo[];
-}
-
 export interface CloudModelSpec {
   key: string;
   provider: CloudProviderId;
@@ -407,7 +393,7 @@ export interface AgentStepTrace {
 
 export interface AgentRunResponse {
   run_id: string;
-  status: "completed" | "approval_required" | "error";
+  status: "completed" | "approval_required" | "error" | "cancelled";
   answer: string;
   steps: AgentStepTrace[];
   pending_approval: PendingApproval | null;
@@ -415,6 +401,7 @@ export interface AgentRunResponse {
   scene_path: string | null;
   prompt_tokens: number;
   completion_tokens: number;
+  decode_tps: number | null;
   cost_usd: number;
   visual_review_passes: number;
   error: string | null;
@@ -674,7 +661,7 @@ export async function openBlenderScene(sessionId = "default", workspace = ""): P
   return coreRequest("POST", `/v1/blender/open${qs({ session_id: sessionId, workspace })}`, {});
 }
 
-// --- 6. Workspace SKILL.md + Curated ECC Guides ---
+// --- 6. Workspace SKILL.md ---
 export async function discoverWorkspaceSkills(workspace: string, query = ""): Promise<WorkspaceSkillsResponse | null> {
   if (!isTauri() || !workspace) return null;
   try {
@@ -684,17 +671,8 @@ export async function discoverWorkspaceSkills(workspace: string, query = ""): Pr
   }
 }
 
-export async function listEccCatalog(lang = "it"): Promise<EccCatalogResponse | null> {
-  if (!isTauri()) return null;
-  try {
-    return await coreRequest<EccCatalogResponse>("GET", `/v1/skills/ecc${qs({ lang })}`);
-  } catch {
-    return null;
-  }
-}
-
-export async function installEccGuides(ids: string[], lang = "it"): Promise<EccCatalogResponse> {
-  return coreRequest<EccCatalogResponse>("POST", "/v1/skills/ecc/install", { ids, lang });
+export function importWorkspaceSkills(workspace: string, url: string): Promise<{ repository: string; path: string; count: number }> {
+  return coreRequest("POST", "/v1/skills/import", { workspace, url });
 }
 
 // --- 7. Cloud DPAPI Key Vault ---
@@ -780,32 +758,48 @@ export async function openScultaOutput(sessionId = "default", workspace = "", re
 }
 
 // --- 8. Agentic Tool Loop + Local Runtime Ensure ---
-export async function ensureLocalRuntime(directory: string | undefined, model: string, ctxSize: number): Promise<EnsuredRuntime> {
+export async function ensureLocalRuntime(directory: string | undefined, model: string, ctxSize: number, vision = true): Promise<EnsuredRuntime> {
   if (!isTauri()) throw new Error("Prism Desktop required");
   return invoke<EnsuredRuntime>("chat_ensure_runtime", {
     directory: directory || null,
     model,
     ctxSize,
+    vision,
   });
 }
 
 export async function runAgentTurn(req: {
   session_id: string;
   project_key: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>;
   workspace?: string | null;
   model_spec: Record<string, unknown>;
   enable_tools: boolean;
   include_blender: boolean;
   visual_review: boolean;
   vision_capable: boolean;
-  ecc_ids: string[];
   trust_session?: boolean;
   max_steps?: number;
+  progress_id?: string;
 }): Promise<AgentRunResponse> {
   return coreRequest<AgentRunResponse>("POST", "/v1/agent/turn", req);
 }
 
+export type AgentProgress = {
+  text: string;
+  tool: string | null;
+  tokens: number | null;
+  decode: number | null;
+  steps: Array<Pick<AgentStepTrace, "tool" | "status" | "saved_file">>;
+};
+
+export function pollAgentProgress(id: string): Promise<AgentProgress | null> {
+  return coreRequest("GET", `/v1/agent/progress/${encodeURIComponent(id)}`);
+}
+
+export function cancelAgentTurn(id: string): Promise<{ cancelled: boolean }> {
+  return coreRequest("POST", `/v1/agent/cancel/${encodeURIComponent(id)}`, {});
+}
 export async function resumeAgentTurn(
   runId: string,
   decision: "approved" | "approved_session" | "denied",

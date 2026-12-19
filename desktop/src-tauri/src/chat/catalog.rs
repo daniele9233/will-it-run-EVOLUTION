@@ -159,11 +159,24 @@ pub fn model_directory(app: &AppHandle, directory: Option<&Path>) -> Result<Path
     if let Some(path) = env::var_os("PRISM_MODELS_DIR") {
         return model_directory(app, Some(Path::new(&path)));
     }
+    if let Some(path) = portable_models_dir() {
+        return Ok(path);
+    }
     let local_library = Path::new(r"D:\Models");
     if cfg!(windows) && local_library.is_dir() {
         return Ok(local_library.into());
     }
     app.path().app_data_dir().map(|dir| dir.join("models")).map_err(|e| e.to_string())
+}
+
+fn portable_root() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let root = exe.parent()?;
+    root.join("models").is_dir().then(|| root.to_path_buf())
+}
+
+pub(crate) fn portable_models_dir() -> Option<PathBuf> {
+    portable_root().map(|root| root.join("models"))
 }
 
 pub fn runtime(app: &AppHandle) -> Option<PathBuf> {
@@ -192,6 +205,7 @@ pub fn runtime(app: &AppHandle) -> Option<PathBuf> {
         None
     };
     [
+        portable_root().map(|path| path.join("runtime")),
         app.path().app_local_data_dir().ok().map(|path| path.join("runtime")),
         app.path().resource_dir().ok().map(|path| path.join("runtime")),
         env::current_exe().ok().and_then(|path| path.parent().map(|dir| dir.join("runtime"))),
@@ -283,7 +297,8 @@ fn is_model(path: &Path) -> bool {
     let name = name.to_ascii_lowercase();
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
     if !extension.eq_ignore_ascii_case("gguf")
-        || name.contains("mmproj") || name.contains("-draft-") || name.ends_with("-draft") {
+        || name.contains("mmproj") || name.contains("-draft-") || name.ends_with("-draft")
+        || name.starts_with("dflash-") || name.ends_with("-lora") {
         return false;
     }
     if let Some((head, total)) = name.rsplit_once("-of-") {
@@ -306,6 +321,24 @@ pub fn resolve_model(directory: &Path, id: &str) -> Result<PathBuf, String> {
         return Ok(model);
     }
     Err("invalid_model".into())
+}
+
+pub fn dflash_draft(model: &Path) -> Option<PathBuf> {
+    let name = model.file_name()?.to_str()?;
+    let draft = model.with_file_name(format!("dflash-{name}"));
+    if !draft.symlink_metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    (read_gguf_meta(&draft).architecture.as_deref() == Some("dflash")).then_some(draft)
+}
+
+pub fn is_muse_glimmer_15(model: &Path) -> bool {
+    model.file_stem().and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("muse-glimmer-1.5-"))
+}
+
+pub fn projector_for_turn(model: &Path, projector: Option<PathBuf>, uses_vision: bool) -> Option<PathBuf> {
+    projector.filter(|_| uses_vision || !is_muse_glimmer_15(model))
 }
 
 pub fn projector(model: &Path) -> Option<PathBuf> {

@@ -171,6 +171,21 @@ impl MemorySidecar {
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
 
+        if env::var_os("PRISM_CAD_DATA_DIR").is_none() && env::var_os("PRISM_DATA_DIR").is_none() {
+            if let Ok(local_dir) = app.path().app_local_data_dir() {
+                cmd.env("PRISM_CAD_DATA_DIR", local_dir);
+            }
+        }
+        if env::var_os("PRISM_RESOURCE_DIR").is_none() {
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                cmd.env("PRISM_RESOURCE_DIR", resource_dir);
+            }
+        }
+        if env::var_os("PRISM_MODELS_DIR").is_none() {
+            if let Some(models) = crate::chat::portable_models_dir() {
+                cmd.env("PRISM_MODELS_DIR", models);
+            }
+        }
         let child = cmd
             .spawn()
             .map_err(|e| format!("Cannot start memory sidecar ({python_bin}): {e}"))?;
@@ -309,9 +324,10 @@ impl MemorySidecar {
             "DELETE" => self.client.delete(&full),
             _ => return Err("unsupported_method".into()),
         };
+        let timeout = if clean.starts_with("/v1/cad3d/") { 810 } else { 300 };
         let resp = req
             .bearer_auth(&token)
-            .timeout(Duration::from_secs(300))
+            .timeout(Duration::from_secs(timeout))
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -532,5 +548,53 @@ pub async fn core_request(
     path: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
+    let clean = path.trim();
+    if method.eq_ignore_ascii_case("POST") && clean == "/v1/agent/turn" {
+        let mut payload = body.ok_or("agent_body_required")?;
+        if payload.pointer("/model_spec/mode").and_then(Value::as_str) == Some("managed") {
+            let uses_vision = payload.get("messages").and_then(Value::as_array).is_some_and(|messages| {
+                messages.iter().filter_map(|message| message.get("content").and_then(Value::as_array))
+                    .flatten().any(|part| part.get("type").and_then(Value::as_str) == Some("image_url"))
+            });
+            let spec = payload.get_mut("model_spec").and_then(Value::as_object_mut).ok_or("agent_model_required")?;
+            let model = spec.remove("model_id").and_then(|value| value.as_str().map(str::to_owned))
+                .ok_or("agent_model_required")?;
+            let directory = spec.remove("models_dir").and_then(|value| value.as_str().map(str::to_owned));
+            let context = spec.remove("ctx_size").and_then(|value| value.as_u64()).and_then(|value| u32::try_from(value).ok());
+            let engine = app.state::<crate::chat::ChatEngine>();
+            let _lease = crate::chat::StudioExecution::acquire(&engine)?;
+            let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model, context, uses_vision).await?;
+            spec.insert("mode".into(), json!("local"));
+            for key in ["endpoint", "token", "model"] {
+                spec.insert(key.into(), runtime[key].clone());
+            }
+            let result = state.request_json(&app, &method, &path, Some(payload)).await;
+            engine.touch();
+            return result;
+        }
+        return state.request_json(&app, &method, &path, Some(payload)).await;
+    }
+    if method.eq_ignore_ascii_case("POST") && clean == "/v1/cad3d/generate" {
+        let mut payload = body.ok_or("cad3d_body_required")?;
+        let fields = payload.as_object_mut().ok_or("cad3d_body_invalid")?;
+        let model = fields.remove("model_id").and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or("cad3d_model_required")?;
+        let directory = fields.remove("models_dir").and_then(|v| v.as_str().map(str::to_owned));
+        let engine = app.state::<crate::chat::ChatEngine>();
+        let lease = crate::chat::StudioExecution::acquire(&engine)?;
+        let result = async {
+            let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model, Some(16384), true).await?;
+            payload["runtime"] = runtime;
+            state.request_json(&app, &method, &path, Some(payload)).await
+        }.await;
+        lease.unload().await;
+        return result;
+    }
+    if method.eq_ignore_ascii_case("POST") && matches!(clean, "/v1/cad3d/build" | "/v1/cad3d/rerender") {
+        let engine = app.state::<crate::chat::ChatEngine>();
+        let lease = crate::chat::StudioExecution::acquire(&engine)?;
+        lease.unload().await;
+        return state.request_json(&app, &method, &path, body).await;
+    }
     state.request_json(&app, &method, &path, body).await
 }
