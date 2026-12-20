@@ -10,7 +10,7 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import blender_headless, cad3d, sculta_engine, studio3d
+from . import blender_headless, cad3d, computer_use, sculta_engine, studio3d
 from .agent import AgentOrchestrator
 from .autotune import (
     AutoTuneCandidate,
@@ -156,6 +156,7 @@ class AgentTurnReq(BaseModel):
     model_spec: dict[str, Any]
     enable_tools: bool = True
     include_blender: bool = False
+    include_computer_use: bool = False
     visual_review: bool = False
     vision_capable: bool = False
     trust_session: bool = False
@@ -541,8 +542,13 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
 
     # --- 5. Agentic Tools & Approval Gate ---
     @router.get("/v1/tools/schemas")
-    def tools_schemas(include_blender: bool = False) -> dict[str, Any]:
-        return {"tools": get_openai_tool_schemas(include_blender=include_blender)}
+    def tools_schemas(include_blender: bool = False, include_computer_use: bool = False) -> dict[str, Any]:
+        return {
+            "tools": get_openai_tool_schemas(
+                include_blender=include_blender,
+                include_computer_use=include_computer_use,
+            )
+        }
 
     @router.post("/v1/tools/execute")
     def tools_execute(req: ToolRunReq) -> dict[str, Any]:
@@ -579,6 +585,7 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             model_spec=req.model_spec,
             enable_tools=req.enable_tools,
             include_blender=req.include_blender,
+            include_computer_use=req.include_computer_use,
             visual_review=req.visual_review,
             vision_capable=req.vision_capable,
             trust_session=req.trust_session,
@@ -827,5 +834,6 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
 
     cad3d.mount(router)
     studio3d.mount(router, hardware=services.hardware, memory_pool=memory_pool)
+    computer_use.mount(router, memory_pool=memory_pool)
     app.include_router(router)
     return services

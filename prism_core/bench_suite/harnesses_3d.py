@@ -1188,20 +1188,33 @@ def generate_ui_grounding_fixture(check_spec: dict[str, Any], out_dir: Path) -> 
     out_dir.mkdir(parents=True, exist_ok=True)
     png_path = out_dir / "ui_screen.png"
     png_path.write_bytes(png_bytes)
-    data_url = f"data:image/png;base64,{base64.b64encode(png_bytes).decode('ascii')}"
 
     a11y_tree = [
-        {"id": "nav_dashboard", "role": "button", "label": "Dashboard", "enabled": True, "style": "muted", "bbox": [18, 66, 160, 96]},
-        {"id": "nav_releases", "role": "button", "label": "Releases (Active)", "enabled": True, "style": "active", "bbox": [18, 154, 160, 184]},
-        {"id": "btn_export_logs", "role": "button", "label": "Export Audit Logs", "enabled": True, "style": "secondary", "bbox": export_box},
-        {"id": "btn_cancel", "role": "button", "label": "Cancel", "enabled": False, "style": "danger_disabled", "bbox": cancel_box},
+        {"id": "nav_dashboard", "ref": "e1", "role": "button", "label": "Dashboard", "name": "Dashboard", "enabled": True, "style": "muted", "bbox": [18, 66, 160, 96]},
+        {"id": "nav_releases", "ref": "e2", "role": "button", "label": "Releases (Active)", "name": "Releases (Active)", "enabled": True, "style": "active", "bbox": [18, 154, 160, 184]},
+        {"id": "btn_export_logs", "ref": "e3", "role": "button", "label": "Export Audit Logs", "name": "Export Audit Logs", "enabled": True, "style": "secondary", "bbox": export_box},
+        {"id": "btn_cancel", "ref": "e4", "role": "button", "label": "Cancel", "name": "Cancel", "enabled": False, "disabled": True, "style": "danger_disabled", "bbox": cancel_box},
         {
             "id": str(check_spec["target_id"]),
+            "ref": "e5",
             "role": "button",
             "label": str(check_spec["target_label"]),
+            "name": str(check_spec["target_label"]),
             "enabled": True,
+            "risk": "low",
             "style": "primary_green",
             "bbox": [tx1, ty1, tx2, ty2],
         },
     ]
+
+    # Render Computer Use 2.0 Set-of-Mark (SoM) numbered overlay for VLM grounding!
+    try:
+        from ..computer_use_som import png_to_data_url, render_som_overlay
+
+        som_bytes = render_som_overlay(png_bytes, a11y_tree)
+        (out_dir / "ui_screen_som.png").write_bytes(som_bytes)
+        data_url = png_to_data_url(som_bytes)
+    except Exception:
+        data_url = f"data:image/png;base64,{base64.b64encode(png_bytes).decode('ascii')}"
+
     return png_path, data_url, a11y_tree

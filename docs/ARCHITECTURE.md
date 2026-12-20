@@ -15,10 +15,10 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 2. **Livello Host Nativo (`desktop/src-tauri/src/`) — Rust + Tauri 2**
    - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server`, `Strata`, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
    - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
-   - Espone **38 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
+   - Espone **40 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **103 endpoint HTTP** (`102` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
-   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools con Sculta & Bob, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **114 endpoint HTTP** (`113` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
+   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools con Sculta, Bob e **Computer Use 2.0 CDP/UIA/SoM**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
 
 ---
 
@@ -56,6 +56,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 | **GitHub Auth** | Delegato a `gh` CLI (`github.rs`); Prism non legge né memorizza token GitHub. |
 | **Disk-Safety Gate** | `prism_core/downloads.py` e `prism_core/studio3d_runtimes.py` bloccano qualsiasi download (modelli GGUF o runtime AI 3D `uv`) che lascerebbe meno di **15 GiB** liberi sul disco di destinazione. |
 | **Sicurezza Script Blender & Licenze AI 3D** | `prism_core/studio3d.py` valida via AST ogni script `bpy` (`BLENDER_MCP_SAFE_MODE`, blocco di `os.system`/`subprocess`/`shutil.rmtree` e di `read_factory_settings` in Live Mode); `studio3d_runtimes.py` richiede consenso esplicito licenza e blocca checkpoint non commerciali (`facebook/map-anything` CC-BY-NC-4.0, forzando `facebook/map-anything-apache`). |
+| **Computer Use 2.0 Guardrails** | `prism_core/computer_use.py` impone profilo browser isolato (`prism-browser`), 3 livelli di rischio (`HIGH` sempre `never_bypass=True` con anteprima target Set-of-Mark), Focus Lock verificato lato OS (`GetForegroundWindow`), Kill-Switch istantaneo (manuale o su movimento mouse utente), `<UNTRUSTED_UI_OBSERVATION>` anti-injection, mascheramento password e pausa automatica su CAPTCHA/2FA. |
 | **Exclusive GPU Lease** | Un solo processo GPU pesante alla volta: `memory.rs` e `studio3d.py` scaricano il runtime LLM/VLM prima di operazioni GPU 3D (saltando lo scaricamento per SolidCraft 0-VRAM) e terminano l'intero albero processi (`taskkill /F /T` / `killpg`) in `finally`. |
 
 ---
@@ -121,7 +122,8 @@ will-it-run-EVOLUTION/
 ├── HANDOFF_PRISM_3D.md                    # Note storiche sul flusso CAD3D FreeCAD/Acqua Paola
 ├── assets/
 │   ├── prism-v0.5.1.svg                   # Copertina release v0.5.1
-│   └── prism-v0.6.0.svg                   # Copertina release v0.6.0
+│   ├── prism-v0.6.0.svg                   # Copertina release v0.6.0
+│   └── prism-v0.7.0.svg                   # Copertina release v0.7.0
 ├── benchmark_memory.py                    # Benchmark comparativo 65 turni (A vs B vs C vs D+)
 ├── benchmark_ultra_long.py                # Stress-test contesti ultra-lunghi (Blender + Codebase)
 ├── stress_suite_d_plus.py                 # 6 Torture Suite estreme Sistema D+ (fino a 157K token)
@@ -130,9 +132,10 @@ will-it-run-EVOLUTION/
 ├── docs/
 │   ├── ARCHITECTURE.md                    # Questo documento
 │   ├── MEMORY_ENGINE.md                   # Deep-dive Sistema A / B / C / D+ e KV-Cache
-│   ├── API_REFERENCE.md                   # Riferimento completo 103 rotte HTTP + 38 comandi IPC
+│   ├── API_REFERENCE.md                   # Riferimento completo 114 rotte HTTP + 40 comandi IPC
 │   ├── RELEASE_v0.5.1.md                  # Note di rilascio v0.5.1 (Muse Glimmer, Chat, CAD3D)
-│   └── RELEASE_v0.6.0.md                  # Note di rilascio v0.6.0 (Studio 3D M1–M4, Auto-Tune, Bob)
+│   ├── RELEASE_v0.6.0.md                  # Note di rilascio v0.6.0 (Studio 3D M1–M4, Auto-Tune, Bob)
+│   └── RELEASE_v0.7.0.md                  # Note di rilascio v0.7.0 (Computer Use 2.0 Nativo + Build Windows)
 ├── memory_engine/                         # Motore di memoria persistente multi-architettura
 │   ├── types.py                           # Modelli Pydantic v2 (ActiveTaskState, Bundle, GraphEvent)
 │   ├── storage.py                         # SQLite WAL + FTS5 + Vector BLOBs + Grafo bi-temporale
@@ -181,10 +184,12 @@ will-it-run-EVOLUTION/
 │   │   ├── runners.py & harnesses_3d.py   # Sandbox Python/Node/SQLite, Blender 3-viste, Three.js, UI Grounding
 │   │   ├── scoring.py                     # Scoring equo, Bootstrap IC95, McNemar+Holm, export HTML/MD/CSV/JSON
 │   │   └── store.py & service.py          # Persistenza SQLite, Classifica Automatica Globale e file save/open
-│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 = 91)
-│   └── tests/                             # 64 test unitari ed E2E (12 file, inclusi 19 test Studio 3D reali)
+│   ├── computer_use.py                    # Computer Use 2.0 Nativo (11 rotte /v1/computer/*, CDP, UIA/AX, Focus Lock, Kill-Switch)
+│   ├── computer_use_som.py                # Codec PNG & Set-of-Mark pure-Python (0 PIL, 0 MB VRAM)
+│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 102)
+│   └── tests/                             # 70 test unitari ed E2E (13 file, inclusi 6 test Computer Use 2.0 e 19 Studio 3D)
 └── desktop/                               # App Desktop Tauri 2 + React 19
-    ├── package.json & pack.mjs            # Dipendenze (v0.6.0) e bundler offline
+    ├── package.json & pack.mjs            # Dipendenze (v0.7.0) e bundler offline
     ├── src/
     │   ├── App.tsx & main.tsx             # Root app, routing 15 sezioni, drag&drop universale, zoom
     │   ├── components/
@@ -206,13 +211,13 @@ will-it-run-EVOLUTION/
     │   │   ├── RightPanel.tsx             # Pannelli destri contestuali activity-gated (incl. Regia 3D & Benchmark Radar)
     │   │   ├── WorkspaceBody.tsx          # Dispatcher 15 sezioni (Studio 3D, Memoria, Benchmark unificato, Log, ecc.)
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
-    │   ├── lib/                           # Client IPC, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 40 test Vitest (9 file)
-    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 510 stringhe)
+    │   ├── lib/                           # Client IPC, computerUse, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 43 test Vitest (10 file)
+    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 541 stringhe)
     └── src-tauri/
-        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.6.0)
+        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.7.0)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
         └── src/
-            ├── main.rs                    # Entrypoint Tauri + registrazione 38 comandi IPC + shutdown
+            ├── main.rs                    # Entrypoint Tauri + registrazione 40 comandi IPC + shutdown
             ├── memory.rs                  # Supervisor sidecar Python (start_lock) + proxy core_request & core_binary
             └── chat/                      # Runtime, catalogo/draft, allegati, PDF, Python, GitHub, Blender, PC Use
 ```

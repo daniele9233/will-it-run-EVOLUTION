@@ -388,3 +388,159 @@ pub async fn computer_execute(action: ComputerAction) -> Result<ComputerActionRe
         _ => Err(format!("Azione computer non supportata: {kind}")),
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopWindowInfo {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub title: String,
+    pub bbox: [i32; 4],
+    pub is_foreground: bool,
+}
+
+#[cfg(windows)]
+mod win32_native {
+    use super::DesktopWindowInfo;
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    pub struct Rect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+
+    #[repr(C)]
+    pub struct Point {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    type EnumWindowsProc = unsafe extern "system" fn(isize, isize) -> i32;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(cb: EnumWindowsProc, lparam: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, buf: *mut u16, max_count: i32) -> i32;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetCursorPos(pt: *mut Point) -> i32;
+    }
+
+    struct EnumState {
+        fg: isize,
+        out: Vec<DesktopWindowInfo>,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> i32 {
+        let state = &mut *(lparam as *mut c_void as *mut EnumState);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return 1;
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if copied <= 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&buf[..copied as usize]).trim().to_owned();
+        if title.is_empty() {
+            return 1;
+        }
+        let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        if (rect.right - rect.left) < 40 || (rect.bottom - rect.top) < 30 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        state.out.push(DesktopWindowInfo {
+            hwnd,
+            pid,
+            title: title.chars().take(160).collect(),
+            bbox: [rect.left, rect.top, rect.right, rect.bottom],
+            is_foreground: hwnd == state.fg,
+        });
+        1
+    }
+
+    pub fn list_windows() -> Vec<DesktopWindowInfo> {
+        let mut state = EnumState {
+            fg: unsafe { GetForegroundWindow() },
+            out: Vec::new(),
+        };
+        unsafe {
+            EnumWindows(enum_cb, (&mut state as *mut EnumState) as isize);
+        }
+        state.out.sort_by(|a, b| (!a.is_foreground).cmp(&!b.is_foreground).then_with(|| a.title.cmp(&b.title)));
+        state.out.truncate(60);
+        state.out
+    }
+
+    pub fn cursor_pos() -> [i32; 2] {
+        let mut pt = Point { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+        }
+        [pt.x, pt.y]
+    }
+}
+
+#[tauri::command]
+pub async fn computer_list_windows() -> Result<Vec<DesktopWindowInfo>, String> {
+    #[cfg(windows)]
+    {
+        Ok(win32_native::list_windows())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = StdCommand::new("osascript")
+            .args([
+                "-e",
+                r#"tell application "System Events" to get name of every window of (every process whose visible is true)"#,
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let wins = text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .enumerate()
+            .map(|(i, title)| DesktopWindowInfo {
+                hwnd: (i + 1) as isize,
+                pid: 0,
+                title: title.chars().take(160).collect(),
+                bbox: [0, 0, 1280, 800],
+                is_foreground: i == 0,
+            })
+            .collect();
+        Ok(wins)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
+pub async fn computer_cursor_pos() -> Result<[i32; 2], String> {
+    #[cfg(windows)]
+    {
+        Ok(win32_native::cursor_pos())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok([0, 0])
+    }
+}

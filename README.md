@@ -6,17 +6,17 @@
 [![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#stack-tecnologico)
 [![Memory](https://img.shields.io/badge/Memory-Sistema%20D%2B%20(100%25%20Torture%20Suite)-111111?style=flat-square)](#motore-di-memoria-persistente-sistema-d)
 [![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
-[![Version](https://img.shields.io/badge/Release-v0.6.0-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.6.0)
+[![Version](https://img.shields.io/badge/Release-v0.7.0-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.7.0)
 
 ---
 
-## Versione 0.6.0
+## Versione 0.7.0
 
-La release introduce la sezione **Studio 3D** completamente automatizzata (Blender 5.3 Live MCP/Headless, SolidCraft CAD 0-VRAM, runtime AI isolati per MapAnything Apache-2.0 / Hunyuan3D-2.1 / UniRig + fallback Auto-Rigging, viewport Three.js binario con `SkeletonHelper` e animazioni, memoria `Sistema D+` e Vision Critic), oltre a **Model Auto-Tune** e **Bob 3D CLI**. Consulta le [note della v0.6.0](docs/RELEASE_v0.6.0.md), la specifica [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) e il [changelog](CHANGELOG.md).
+La release introduce **Computer Use 2.0 Nativo** (Browser CDP isolato pure-Python, Desktop Windows UI Automation / macOS Accessibility, Set-of-Mark pure-Python, Focus Lock, Kill-Switch, Approval Gate con anteprima target e `never_bypass` su azioni `HIGH`, 0 MB VRAM, zero Docker) e distribuisce la **build desktop nativa Windows x64 `KikkoderisoPrism.exe`** con tutta la sezione **Studio 3D** (M1–M4), **Model Auto-Tune** e **Bob 3D CLI**. Consulta le [note della v0.7.0](docs/RELEASE_v0.7.0.md), la specifica [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) e il [changelog](CHANGELOG.md).
 
-### Versione precedente (0.5.1)
+### Versioni precedenti (0.6.0 / 0.5.1)
 
-La v0.5.1 ha introdotto Muse Glimmer 1.5 30B con DFlash, Chat ridimensionabile, importazione di skill per progetto e il flusso CAD FreeCAD/Blender ([note v0.5.1](docs/RELEASE_v0.5.1.md)).
+La v0.6.0 ha introdotto Studio 3D (Milestone 1–4), Model Auto-Tune e Bob 3D ([note v0.6.0](docs/RELEASE_v0.6.0.md)); la v0.5.1 ha introdotto Muse Glimmer 1.5 30B con DFlash e CAD3D FreeCAD ([note v0.5.1](docs/RELEASE_v0.5.1.md)).
 
 ## Cos'è il progetto
 
@@ -41,15 +41,15 @@ flowchart TB
         CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench + Auto-Tune) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi D+)"]
     end
 
-    subgraph Rust["Host Nativo · Tauri 2 + Rust (38 Comandi IPC)"]
+    subgraph Rust["Host Nativo · Tauri 2 + Rust (40 Comandi IPC)"]
         Runtime["ChatEngine & Runtime Manager\nllama-server · Strata · qwen4_fast · Draft DFlash · Watchdog Auto-Unload VRAM"]
-        NativeTools["Toolkit Nativo\nPDF 1.4 multipagina · Drag&Drop Universale · Python 1-clic · Computer Use · GitHub CLI · Blender MCP"]
+        NativeTools["Toolkit Nativo\nPDF 1.4 multipagina · Drag&Drop Universale · Python 1-clic · Computer Use 2.0 (UIA/AX) · GitHub CLI · Blender MCP"]
         Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
     end
 
-    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (103 Endpoint HTTP)"]
+    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (114 Endpoint HTTP)"]
         Mem["memory_engine/ · Sistema A / B / C / D+ (12 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection"]
-        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite (8 Pilastri / 26 Task)\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
+        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite (8 Pilastri / 26 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch)\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
     end
 
     UI <-->|"Tauri IPC"| Rust
@@ -60,7 +60,7 @@ flowchart TB
 Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Topologia completa a 3 livelli, sicurezza, igiene VRAM, cross-platform e mappa integrale dei file.
 - **[`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md)** — Specifica completa di `BaseMemorySystem`, Sistemi A/B/C/D/D+, pipeline ONNX a 0 MB VRAM e risultati delle 6 Torture Suite.
-- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **103 endpoint HTTP** del sidecar e dei **38 comandi IPC Rust/Tauri**.
+- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **114 endpoint HTTP** del sidecar e dei **40 comandi IPC Rust/Tauri**.
 - **[`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md)** — Specifica tecnica, invarianti VRAM/coordinate e contratti di **Studio 3D**.
 
 ---
@@ -77,7 +77,7 @@ Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
   - Barra **Finestra di Contesto** (`8K / 16K / 32K / 64K / 128K`, default `128K` con `--fit on` e KV-cache `q8_0`) con segmentazione `Prompt di sistema / Cronologia / File allegati` e 3 strategie per contesti lunghi (`Troncamento`, `Finestra scorrevole`, `Riassunto automatico`).
   - **Drag-and-Drop Universale:** accetta immagini, video (estrazione fotogrammi), codice e documenti (`PDF`, `DOCX`, `XLSX`, `PPTX`, `ODT`, `EPUB`, `ZIP`, `RTF`, binari) estratti lato Rust fino a 50 MiB / 8 allegati per turno.
   - **Toolkit Cartella Progetto:** inventario live della cartella, salvataggio multi-file (`SAVE_FILE`), generatore **PDF 1.4 multipagina A4 nativo in Rust**, apertura file, **Mostra in Explorer**, esecuzione **script Python 1-clic** con auto-correzione errori.
-  - **Computer Use Locale:** bridge Windows (`open_app`, `open_url`, `search_web`, `open_path`, `run_command` con conferma esplicita 1-clic).
+  - **Computer Use 2.0 Nativo (0 MB VRAM · Zero Docker):** Browser CDP isolato pure-Python (`Accessibility.getFullAXTree`, profilo `prism-browser`), Desktop Accessibility Tree (Windows UI Automation / macOS AX), **Set-of-Mark** pure-Python, **Focus Lock** per finestra, **Kill-Switch** istantaneo (manuale e su movimento mouse utente) e Approval Gate con anteprima target e blocco `never_bypass` sulle azioni `HIGH`.
   - **Integrazione GitHub (`gh` CLI):** device flow OAuth via browser, elenco repository pubblici e privati e ispezione file senza mai esporre token al frontend.
 - **Pannelli Contestuali Dedicati (Activity-Gated):** ogni sezione ha il proprio pannello destro dedicato — `Silicon Scan` (Hardware), `Tensor Bench` (Modelli), **`Regia 3D`** (Studio 3D), **`Benchmark Radar`** (Benchmark), `Flusso Dati` (Download), `Sinapsi D+` (Memoria), `Telemetria` (Chat) — con animazioni **completamente statiche in standby** (`0` loop `requestAnimationFrame` a riposo) che si attivano solo durante scansioni, pipeline 3D, test, download o grafi reali.
 - **Altre sezioni:** **`Studio 3D`** (pipeline 3D automatizzata completa), `Immagini`, `Video`, `Clona un sito`, **`Benchmark` (suite unificata Arena + Benchmark)**, `Log`, `Impostazioni` + **Zoom globale fluido `70%–150%`** (`Ctrl +/-/0` e `Ctrl + rotella`) + badge versione dinamico (`AppVersion`).
@@ -224,10 +224,10 @@ npm --prefix desktop run tauri build -- --no-bundle
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (81 test su 16 file: Sistema D+, Prism Core, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite, Agent E2E)
+# Suite completa Python (87 test su 17 file: Sistema D+, Prism Core, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ -v
 
-# Suite completa Frontend (40 test su 9 file: memory, core, bench, studio3d, decoder, media, nav, atlas, i18n)
+# Suite completa Frontend (43 test su 10 file: memory, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
 # Benchmark comparativo 65 turni (Sistemi A, B, C, D+)
@@ -252,7 +252,7 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Architettura completa, sicurezza, igiene VRAM, UI e mappa integrale dei moduli.
 - [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Motore di memoria persistente multi-architettura (`A / B / C / D+`) e KV-Cache.
-- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **103 endpoint REST** loopback e dei **38 comandi Tauri IPC**.
+- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **114 endpoint REST** loopback e dei **40 comandi Tauri IPC**.
 - [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
-- [`docs/RELEASE_v0.6.0.md`](docs/RELEASE_v0.6.0.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.6.0 e cronologia versioni.
+- [`docs/RELEASE_v0.7.0.md`](docs/RELEASE_v0.7.0.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.7.0 e cronologia versioni.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.

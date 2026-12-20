@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.0 · 20 dicembre 2026
+
+- **Computer Use 2.0 Nativo (0 MB VRAM · Zero Docker/WSL2)**. Browser CDP isolato pure-Python (WebSocket RFC 6455, `Accessibility.getFullAXTree`, profilo `prism-browser`, background senza rubare il mouse), Desktop Accessibility Controller (Windows UI Automation + Win32 `PrintWindow`/`SendInput` e astrazione macOS AX), renderer **Set-of-Mark pure-Python** senza `PIL`, **11 rotte `/v1/computer/*`**, **14 tool agentici** (`browser_*`, `desktop_*`) e **2 nuovi comandi IPC Rust** (`computer_list_windows`, `computer_cursor_pos`).
+- **Guardrail & UI Chat**. Classificazione rischi a 3 livelli con `never_bypass` su tutte le azioni `HIGH` (conferma *SINGLE-SHOT* con anteprima ritagliata del target nell'Approval Gate), **Focus Lock** per singola finestra verificato a runtime, **Kill-Switch** istantaneo sempre attivo (manuale e su movimento mouse utente), anti prompt-injection `<UNTRUSTED_UI_OBSERVATION>`, mascheramento password, pausa su CAPTCHA/2FA e pannello **Computer Use 2.0** in Chat.
+- **Monster Benchmark Suite & Build Windows x64**. Pilastro `computer_use` potenziato con `ui_screen_som.png` e `Compact Action Tree` (26 task retrocompatibili) e nuova build portatile nativa `KikkoderisoPrism.exe` completa di Studio 3D e Computer Use 2.0.
+
+[Note di rilascio v0.7.0 e verifiche complete](docs/RELEASE_v0.7.0.md).
+
 ## v0.6.0 · 20 dicembre 2026
 
 - **Studio 3D automatizzato (Milestone 1–4)**. Nuova sezione dedicata con viewport Three.js real-time a streaming binario zero-Base64 (`core_binary`), controlli minimali per utenti non esperti, pannello contestuale `Regia 3D` activity-gated e vista `PBR Live / Clay / Wireframe / Final / Split`.

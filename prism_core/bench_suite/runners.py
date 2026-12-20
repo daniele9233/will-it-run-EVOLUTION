@@ -1311,8 +1311,19 @@ def _run_ui_grounding(
 ) -> tuple[float, list[CheckDetail], dict[str, Any], dict[str, Any], FailureKind | None]:
     spec = task.check_spec
     png_path, data_url, a11y_tree = generate_ui_grounding_fixture(spec, attempt_dir)
+    from ..computer_use import format_compact_action_tree, wrap_untrusted_observation
 
-    tree_text = "\n\nAccessibility UI Tree (800x500 desktop coordinates):\n" + json.dumps(a11y_tree, indent=2)
+    compact_tree, _ = format_compact_action_tree(
+        header="DESKTOP WINDOW: Prism Release Manager (800x500)",
+        elements=a11y_tree,
+        max_tokens=800,
+    )
+    tree_text = (
+        "\n\n"
+        + wrap_untrusted_observation("desktop:prism-release", compact_tree)
+        + "\n\nAccessibility UI Tree (800x500 desktop coordinates):\n"
+        + json.dumps(a11y_tree, indent=2)
+    )
     if runtime.vision:
         user_content: Any = [
             {"type": "text", "text": task.user_prompt + tree_text},

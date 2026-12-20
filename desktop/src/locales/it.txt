@@ -651,3 +651,34 @@ Pause pose ||| Pausa posa
 Play pose ||| Avvia posa
 Vision Critic refine ||| Rifinisci con Vision Critic
 Export .fbx ||| Esporta .fbx
+Computer Use 2.0 ||| Computer Use 2.0
+Agent Computer Use: ON ||| Computer Use Agente: ON
+Agent Computer Use: OFF ||| Computer Use Agente: OFF
+Kill-Switch ||| Kill-Switch
+Resume agent ||| Riprendi agente
+Kill-Switch active: interactive actions frozen. ||| Kill-Switch attivo: azioni interattive bloccate.
+Computer Use resumed. ||| Computer Use riattivato.
+Refresh status ||| Aggiorna stato
+No Chromium browser ||| Nessun browser Chromium
+Isolated browser ||| Browser isolato
+Visible ||| Visibile
+Browser standby ||| Browser in standby
+Security mode ||| Modalità di sicurezza
+Read-only (observe only) ||| Solo lettura (osservazione)
+Assisted (Approval Gate) ||| Assistita (Approval Gate)
+Trusted session (HIGH still gated) ||| Sessione fidata (HIGH sempre bloccato)
+Focus Lock (window) ||| Focus Lock (finestra)
+No window lock ||| Nessun blocco finestra
+Clear Focus Lock ||| Rimuovi Focus Lock
+Allowed domains ||| Domini consentiti
+Save allowlist ||| Salva allowlist
+Domain allowlist updated. ||| Allowlist domini aggiornata.
+Start CDP (background) ||| Avvia CDP (background)
+Start CDP (visible) ||| Avvia CDP (visibile)
+Isolated CDP browser started in background. ||| Browser CDP isolato avviato in background.
+Isolated CDP browser started (visible). ||| Browser CDP isolato avviato (visibile).
+Browser SoM snapshot ||| Snapshot Browser SoM
+Stop browser ||| Ferma browser
+Isolated CDP browser stopped. ||| Browser CDP isolato arrestato.
+Desktop UIA snapshot ||| Snapshot Desktop UIA
+Compact Action Tree (0 VRAM) ||| Action Tree compatto (0 VRAM)

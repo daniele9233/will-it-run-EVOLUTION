@@ -664,6 +664,13 @@ export function useChat(open: boolean) {
   const [savedArtifacts, setSavedArtifacts] = useState<SavedArtifact[]>([]);
   const [computerResults, setComputerResults] = useState<ComputerActionResult[]>([]);
   const [pendingPcCommand, setPendingPcCommand] = useState<string>("");
+  const [computerUseEnabled, setComputerUseEnabledState] = useState<boolean>(() => {
+    try { return localStorage.getItem("prism.computerUse.v2") === "1"; } catch { return false; }
+  });
+  function setComputerUseEnabled(next: boolean) {
+    setComputerUseEnabledState(next);
+    try { localStorage.setItem("prism.computerUse.v2", next ? "1" : "0"); } catch { /* ignore */ }
+  }
   const [memoryEngine, setMemoryEngineState] = useState<MemoryEngineChoice>(loadMemoryEngine);
   const [memoryTokenBudget, setMemoryTokenBudgetState] = useState<number>(() => {
     const saved = loadNumber(memoryBudgetKey, 1600);
@@ -1495,7 +1502,7 @@ export function useChat(open: boolean) {
 
       const projectContext = sources.join("\n\n").slice(0, 48000);
       const workspace = turnProject?.source.kind === "folder" ? turnProject.source.location : null;
-      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender);
+      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || computerUseEnabled);
       if (useAgentPipeline) {
         handledByAgent = true;
         const startedAt = performance.now();
@@ -1548,8 +1555,9 @@ export function useChat(open: boolean) {
           messages: agentMessages,
           workspace,
           model_spec: { ...modelSpec, max_tokens: workspace ? 4096 : 2048 },
-          enable_tools: !!workspace,
+          enable_tools: !!workspace || computerUseEnabled,
           include_blender: includeBlender,
+          include_computer_use: computerUseEnabled,
           visual_review: false,
           vision_capable: visionFor(model),
           max_steps: 12,
@@ -1950,7 +1958,7 @@ export function useChat(open: boolean) {
     backends, backend, setBackend, contextSize, setContextSize, contextStrategy, setContextStrategy,
     contextUsage, idleUnloadMinutes, setIdleUnloadMinutes, runtimeStatus, unloadModel, liveTrace,
     savedArtifacts, exportLastAsPdf, openSavedFile, revealInExplorer, runFolderPython,
-    computerResults, pendingPcCommand, runComputerAction,
+    computerResults, pendingPcCommand, runComputerAction, computerUseEnabled, setComputerUseEnabled,
     memoryEngine, setMemoryEngine, memoryTokenBudget, setMemoryTokenBudget, memoryProjectKey,
     lastMemoryBundle, liveGraphEvent, memoryInspectState, memoryBusy,
     consolidateMemory, refreshMemoryState, mutateGraphEntity,

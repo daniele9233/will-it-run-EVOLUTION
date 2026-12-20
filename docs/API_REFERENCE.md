@@ -2,7 +2,7 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate in v0.6.0:** **103 endpoint HTTP** (`12` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D) e **38 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **114 endpoint HTTP** (`12` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **40 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -27,9 +27,9 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D & Studio 3D (91 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D & Computer Use 2.0 (102 rotte)
 
-Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte) e [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte):
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
 
 ### Hardware & Benchmark Reali
 | Metodo | Endpoint | Descrizione |
@@ -127,6 +127,24 @@ Montato su `/v1/studio3d/*` da [`prism_core/routes.py`](../prism_core/routes.py)
 | `POST` | `/v1/studio3d/projects/{project_id}/export` | Esporta l'asset in `.glb`, `.blend`, `.fbx` (rigged), `.step` o `.stl` nel percorso richiesto |
 | `POST` | `/v1/studio3d/projects/{project_id}/open` | Apre la scena in Blender o mostra file/cartella in Explorer / Finder |
 
+### Computer Use 2.0 Nativo (`prism_core/computer_use.py` · 11 rotte · 0 MB VRAM · Zero Docker)
+
+Montato su `/v1/computer/*` da [`prism_core/routes.py`](../prism_core/routes.py). Combina **Browser CDP isolato** (WebSocket RFC 6455 pure-Python), **Desktop Accessibility Tree** (Windows UI Automation / macOS AXUIElement), **Set-of-Mark pure-Python** (`computer_use_som.py`), **Focus Lock**, **Kill-Switch** e classificazione a 3 livelli con `never_bypass` su tutte le azioni `HIGH`.
+
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/computer/status` | Stato capability (Chrome/Edge CDP, Windows UIA / macOS AX, 0 MB VRAM, policy, cursore, audit count) |
+| `GET` | `/v1/computer/policy` | Restituisce la policy persistita (`mode`, `allowed_domains`, `blocked_domains`, `allowed_apps`, `focus_lock_window`, `kill_switch_active`) |
+| `POST` | `/v1/computer/policy` | Aggiorna modalità sicurezza (`read_only`/`assisted`/`trusted_session`), allowlist domini/app e Focus Lock |
+| `POST` | `/v1/computer/kill_switch` | Congela o riattiva istantaneamente tutte le azioni interattive (`active: true/false`) |
+| `POST` | `/v1/computer/browser/start` | Avvia Chrome/Edge in profilo isolato (`prism-browser`) su porta loopback effimera (`headless` o visibile) |
+| `POST` | `/v1/computer/browser/stop` | Chiude il browser isolato e termina l'intero albero processi (`taskkill /F /T` / `killpg`) |
+| `POST` | `/v1/computer/browser/action` | Esegue `navigate`, `snapshot`, `click`, `type`, `scroll`, `extract`, `screenshot` o `som` con Policy Engine & diff |
+| `GET` | `/v1/computer/desktop/windows` | Elenca le finestre desktop visibili (HWND, PID, titolo, processo, bbox, foreground) e posizione cursore |
+| `POST` | `/v1/computer/desktop/action` | Esegue `snapshot` UIA/AX, `focus`, `click`, `type`, `hotkey`, `screenshot`, `som`, `set_focus_lock` o `clear_focus_lock` |
+| `GET` | `/v1/computer/artifact` | Restituisce screenshot PNG / overlay Set-of-Mark (`?path=...`) tramite `core_binary` |
+| `GET` | `/v1/computer/audit` | Restituisce il registro audit redatto (`audit.jsonl`, zero password/segreti) |
+
 ### Bob 3D CLI (Tool Agentici · v0.6.0)
 
 [`prism_core/bob_engine.py`](../prism_core/bob_engine.py) è esposto attraverso il registry tool del sidecar (`/v1/tools/execute` e `/v1/agent/turn`) con i due tool `bob_spec` (rischio basso) e `bob_eval` (rischio medio, genera `scene.glb` e preview PNG nel workspace via binario nativo o WSL su Windows).
@@ -207,7 +225,7 @@ o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
 
 ---
 
-## 3. Comandi IPC Rust / Tauri (38 comandi)
+## 3. Comandi IPC Rust / Tauri (40 comandi)
 
 Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs):
 
@@ -216,7 +234,7 @@ Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs
 | **App UI** | `app_set_zoom`, `app_take_bench_autorun` |
 | **Chat & Runtime Locale** | `chat_catalog`, `chat_list_drafts`, `chat_send`, `chat_stop`, `chat_unload`, `chat_runtime_status`, `chat_ensure_runtime`, `chat_set_idle_unload`, `chat_summarize`, `chat_external_models` |
 | **Allegati Universali** | `chat_extract_attachment` (PDF, DOCX, XLSX, PPTX, ODT, EPUB, ZIP, RTF, testo, binari) |
-| **Computer Use Locale** | `computer_execute` (`open_app`, `open_url`, `search_web`, `open_path`, `run_command`) |
+| **Computer Use Locale & 2.0** | `computer_execute` (`open_app`, `open_url`, `search_web`, `open_path`, `run_command`), `computer_list_windows`, `computer_cursor_pos` |
 | **Toolkit Progetto** | `project_snapshot`, `project_workspace`, `project_read`, `project_write`, `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
 | **GitHub CLI** | `github_login`, `github_cancel_login`, `github_repositories` |
 | **Blender MCP Live** | `blender_scene`, `blender_execute` |

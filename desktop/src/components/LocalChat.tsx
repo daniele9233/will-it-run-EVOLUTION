@@ -10,6 +10,7 @@ import {
   CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, chatError, chatWorking, formatContextLabel, nativeChat,
   type BackendId, type ContextStrategy, type LocalChatState, type ServerModel,
 } from "../lib/chat";
+import { isSingleShotOnly } from "../lib/computerUse";
 import { MEMORY_ENGINES, type MemoryEngineChoice } from "../lib/memory";
 import { t } from "../lib/i18n";
 import { visualKind } from "../lib/chat-attachments";
@@ -381,17 +382,27 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
       {chat.pendingApproval && <div className={`chat-approval-card risk-${chat.pendingApproval.approval.risk}`} role="alert">
         <div className="chat-approval-head">
           <strong><ShieldAlert aria-hidden="true"/> Approval Gate · {chat.pendingApproval.approval.tool}</strong>
-          <span className={`risk-badge risk-${chat.pendingApproval.approval.risk}`}>{chat.pendingApproval.approval.risk.toUpperCase()}</span>
+          <span className={`risk-badge risk-${chat.pendingApproval.approval.risk}`}>
+            {chat.pendingApproval.approval.risk.toUpperCase()}
+            {isSingleShotOnly(chat.pendingApproval.approval) ? " · SINGLE-SHOT" : ""}
+          </span>
         </div>
         <p>{chat.pendingApproval.approval.reason}</p>
+        {chat.pendingApproval.approval.preview_data_url && (
+          <div className="chat-approval-preview">
+            <img src={chat.pendingApproval.approval.preview_data_url} alt="Target element preview"/>
+          </div>
+        )}
         <pre>{JSON.stringify(chat.pendingApproval.approval.arguments, null, 2)}</pre>
         <div className="chat-approval-actions">
           <button type="button" className="approve-once" disabled={busy} onClick={() => void chat.decideApproval("approved")}>
             <Check aria-hidden="true"/> Approva una volta
           </button>
-          <button type="button" className="approve-session" disabled={busy} onClick={() => void chat.decideApproval("approved_session")}>
-            Approva sessione
-          </button>
+          {!isSingleShotOnly(chat.pendingApproval.approval) && (
+            <button type="button" className="approve-session" disabled={busy} onClick={() => void chat.decideApproval("approved_session")}>
+              Approva sessione
+            </button>
+          )}
           <button type="button" className="deny" disabled={busy} onClick={() => void chat.decideApproval("denied")}>
             <X aria-hidden="true"/> Nega
           </button>

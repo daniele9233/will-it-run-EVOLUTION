@@ -773,7 +773,7 @@ def execute_solidcraft_mcp(
             "params": {
                 "protocolVersion": SOLIDCRAFT_PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "KikkoderisoPrism", "version": "0.6.0"},
+                "clientInfo": {"name": "KikkoderisoPrism", "version": "0.7.0"},
             },
         })
         _rpc_recv(1, timeout_s=10.0)

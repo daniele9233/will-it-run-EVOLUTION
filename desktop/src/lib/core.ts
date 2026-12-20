@@ -462,6 +462,8 @@ export interface PendingApproval {
   created_at: number;
   decision: "pending" | "approved" | "approved_session" | "denied";
   comment: string;
+  never_bypass?: boolean;
+  preview_data_url?: string | null;
 }
 
 export interface AgentStepTrace {
@@ -1002,6 +1004,7 @@ export async function runAgentTurn(req: {
   model_spec: Record<string, unknown>;
   enable_tools: boolean;
   include_blender: boolean;
+  include_computer_use?: boolean;
   visual_review: boolean;
   vision_capable: boolean;
   trust_session?: boolean;

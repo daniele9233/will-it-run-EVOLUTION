@@ -71,6 +71,8 @@ fn main() {
             chat::chat_external_models,
             chat::attachments::chat_extract_attachment,
             chat::computer::computer_execute,
+            chat::computer::computer_list_windows,
+            chat::computer::computer_cursor_pos,
             chat::project::project_snapshot,
             chat::project::project_workspace,
             chat::project::project_read,

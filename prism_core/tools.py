@@ -20,8 +20,27 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from . import cad3d, freecad_engine
+from . import cad3d, computer_use, freecad_engine
 from .paths import redact_text
+
+COMPUTER_USE_TOOLS = frozenset(
+    {
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_click",
+        "browser_type",
+        "browser_scroll",
+        "browser_extract",
+        "browser_screenshot",
+        "desktop_list_windows",
+        "desktop_snapshot",
+        "desktop_focus_window",
+        "desktop_click",
+        "desktop_type",
+        "desktop_hotkey",
+        "desktop_screenshot",
+    }
+)
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_OUTPUT = 12_000
@@ -49,6 +68,8 @@ class ToolClassification(BaseModel):
     risk: RiskLevel
     reason: str
     requires_approval: bool
+    never_bypass: bool = False
+    hard_blocked: bool = False
 
 
 class ToolExecutionResult(BaseModel):
@@ -60,6 +81,7 @@ class ToolExecutionResult(BaseModel):
     saved_file: str | None = None
     exit_code: int | None = None
     test_passed: bool | None = None
+    preview_data_url: str | None = None
 
 
 class PendingApproval(BaseModel):
@@ -73,6 +95,8 @@ class PendingApproval(BaseModel):
     created_at: float
     decision: Literal["pending", "approved", "approved_session", "denied"] = "pending"
     comment: str = ""
+    never_bypass: bool = False
+    preview_data_url: str | None = None
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT) -> str:
@@ -104,6 +128,17 @@ def classify_tool(
     """Classify a tool call as LOW, MEDIUM, or HIGH risk from its actual arguments."""
     t = tool.strip().lower()
     args = arguments or {}
+
+    if t in COMPUTER_USE_TOOLS:
+        dec = computer_use.get_computer_use_service().classify(t, args, trust_session=trust_session)
+        return ToolClassification(
+            tool=t,
+            risk=dec.risk,
+            reason=dec.reason,
+            requires_approval=dec.requires_approval,
+            never_bypass=dec.never_bypass,
+            hard_blocked=dec.hard_blocked,
+        )
 
     if t in ("list_dir", "read_file", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
         return ToolClassification(tool=t, risk="low", reason="Lettura in sola consultazione.", requires_approval=False)
@@ -219,7 +254,12 @@ def classify_tool(
     return ToolClassification(tool=t, risk="high", reason=f"Tool sconosciuto: {t}", requires_approval=True)
 
 
-def get_openai_tool_schemas(*, include_blender: bool = False, include_memory: bool = True) -> list[dict[str, Any]]:
+def get_openai_tool_schemas(
+    *,
+    include_blender: bool = False,
+    include_memory: bool = True,
+    include_computer_use: bool = False,
+) -> list[dict[str, Any]]:
     """Compact OpenAI-format tool definitions tailored for local 7B-35B models."""
     schemas: list[dict[str, Any]] = [
         {
@@ -449,6 +489,197 @@ def get_openai_tool_schemas(*, include_blender: bool = False, include_memory: bo
                 },
             ]
         )
+    if include_computer_use:
+        schemas.extend(
+            [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "browser_navigate",
+                        "description": "Navigate the isolated Prism CDP browser to an HTTP/HTTPS URL and return a compact Accessibility Tree snapshot.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"url": {"type": "string", "description": "Target HTTP/HTTPS URL."}},
+                            "required": ["url"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "browser_snapshot",
+                        "description": "Inspect the current isolated browser page via CDP Accessibility Tree (returns compact refs e1..eN, diff, and CAPTCHA/2FA alerts).",
+                        "parameters": {"type": "object", "properties": {}, "required": []},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "browser_click",
+                        "description": "Click a browser element by ref (e.g. 'e3') from the latest browser_snapshot.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"ref": {"type": "string", "description": "Element reference ID such as 'e3'."}},
+                            "required": ["ref"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "browser_type",
+                        "description": "Type text into a browser input by ref (e.g. 'e1'). Password/critical fields require single-shot user approval.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "ref": {"type": "string", "description": "Input element ref (e.g. 'e1')."},
+                                "text": {"type": "string", "description": "Text to type."},
+                                "clear": {"type": "boolean", "description": "Clear existing text first (default true)."},
+                                "press_enter": {"type": "boolean", "description": "Press Enter after typing (default false)."},
+                            },
+                            "required": ["ref", "text"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "browser_scroll",
+                        "description": "Scroll the browser viewport and return an updated snapshot.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "direction": {"type": "string", "enum": ["down", "up", "left", "right"]},
+                                "amount": {"type": "integer", "description": "Pixels to scroll (default 420)."},
+                            },
+                            "required": [],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "browser_extract",
+                        "description": "Extract clean visible text from the active browser page or an optional CSS selector.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"selector": {"type": "string", "description": "Optional CSS selector."}},
+                            "required": [],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "browser_screenshot",
+                        "description": "Capture a PNG screenshot of the isolated browser (optionally with Set-of-Mark numbered overlay badges for visual fallback).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "with_som": {"type": "boolean", "description": "Overlay numbered Set-of-Mark boxes (default true)."},
+                                "highlight_ref": {"type": "string", "description": "Optional ref to highlight in cyan."},
+                            },
+                            "required": [],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_list_windows",
+                        "description": "List visible desktop windows (HWND, PID, title, process, bbox, foreground).",
+                        "parameters": {"type": "object", "properties": {}, "required": []},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_snapshot",
+                        "description": "Read a desktop window's Accessibility Tree (Windows UI Automation / macOS AX) and return compact refs d1..dN.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "hwnd": {"type": "integer", "description": "Optional window handle from desktop_list_windows."},
+                                "title": {"type": "string", "description": "Optional partial window title."},
+                                "process": {"type": "string", "description": "Optional process name (e.g. 'notepad')."},
+                            },
+                            "required": [],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_focus_window",
+                        "description": "Bring a desktop window to the foreground.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "hwnd": {"type": "integer"},
+                                "title": {"type": "string"},
+                                "process": {"type": "string"},
+                            },
+                            "required": [],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_click",
+                        "description": "Click a desktop control by ref (e.g. 'd2') from desktop_snapshot, respecting Focus Lock and Kill-Switch.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"ref": {"type": "string", "description": "Control ref from desktop_snapshot."}},
+                            "required": ["ref"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_type",
+                        "description": "Type text into a desktop control by ref (optional ref focuses control first).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "ref": {"type": "string"},
+                                "text": {"type": "string"},
+                            },
+                            "required": ["text"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_hotkey",
+                        "description": "Press a keyboard shortcut (e.g. 'ctrl+s', 'enter') on the focused desktop window.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"keys": {"type": "string", "description": "Shortcut like 'ctrl+s' or 'enter'."}},
+                            "required": ["keys"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "desktop_screenshot",
+                        "description": "Capture a single desktop window PNG screenshot (with optional Set-of-Mark overlay).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "hwnd": {"type": "integer"},
+                                "with_som": {"type": "boolean"},
+                                "highlight_ref": {"type": "string"},
+                            },
+                            "required": [],
+                        },
+                    },
+                },
+            ]
+        )
     return schemas
 
 
@@ -489,6 +720,7 @@ class ApprovalManager:
         arguments: dict[str, Any],
         classification: ToolClassification,
         workspace: Path,
+        preview_data_url: str | None = None,
     ) -> PendingApproval:
         aid = uuid.uuid4().hex[:12]
         req = PendingApproval(
@@ -500,6 +732,8 @@ class ApprovalManager:
             reason=classification.reason,
             workspace=str(workspace),
             created_at=time.time(),
+            never_bypass=classification.never_bypass,
+            preview_data_url=preview_data_url,
         )
         with self._lock:
             self._pending[aid] = req
@@ -524,9 +758,9 @@ class ApprovalManager:
             req = self._pending.get(approval_id)
             if req is None:
                 return None
-            req.decision = decision
+            req.decision = "approved" if (decision == "approved_session" and req.never_bypass) else decision
             req.comment = comment
-            if decision == "approved_session":
+            if decision == "approved_session" and not req.never_bypass:
                 self._trusted_sessions.add(req.session_id)
             ev = self._events.get(approval_id)
             if ev is not None:
@@ -570,6 +804,29 @@ def execute_workspace_tool(
                 ok=True, tool=t, risk=cls.risk,
                 output=json.dumps({"cad3d_scene": str(scene), "parts": len(manifest["parts"])}),
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+
+        if t in COMPUTER_USE_TOOLS:
+            cu = computer_use.get_computer_use_service()
+            res = cu.execute_tool(t, args, approved=True)
+            preview = str(res.get("data_url") or "") or None
+            if res.get("untrusted_observation"):
+                out_text = str(res["untrusted_observation"])
+                if res.get("human_gate"):
+                    out_text += f"\n\n[HUMAN_INTERVENTION_REQUIRED] {res['human_gate'].get('message', '')}"
+                if res.get("diff"):
+                    d = res["diff"]
+                    out_text += f"\n[DIFF] +{d.get('added_count',0)} -{d.get('removed_count',0)} ~{d.get('changed_count',0)}"
+            else:
+                compact = {k: v for k, v in res.items() if k not in ("data_url", "elements")}
+                out_text = json.dumps(compact, ensure_ascii=False)
+            return ToolExecutionResult(
+                ok=bool(res.get("ok", True)),
+                tool=t,
+                risk=cls.risk,
+                output=_truncate(out_text),
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+                preview_data_url=preview,
             )
 
         if t == "list_dir":

@@ -1,10 +1,25 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Monitor, Play, Plus, Terminal as TerminalIcon, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { Camera, ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Globe, Lock, Monitor, OctagonAlert, Play, Plus, RefreshCw, ShieldCheck, Square, Terminal as TerminalIcon, Unlock, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { chatError, nativeChat, type LocalChatState, type ProjectSnapshot, type ProjectSource } from "../lib/chat";
 import { validAttachment, visualKind } from "../lib/chat-attachments";
+import {
+  formatFocusLockLabel,
+  getComputerUseStatus,
+  listDesktopWindows,
+  parseDomainList,
+  runBrowserCdpAction,
+  runDesktopAction,
+  startIsolatedBrowser,
+  stopIsolatedBrowser,
+  toggleComputerKillSwitch,
+  updateComputerUsePolicy,
+  type ComputerUseMode,
+  type ComputerUseStatus,
+  type FocusLockWindow,
+} from "../lib/computerUse";
 import { t } from "../lib/i18n";
 
 interface Repository {
@@ -14,8 +29,13 @@ interface Repository {
 
 export function ChatProject({ chat }: { chat: LocalChatState }) {
   const [selected, setSelected] = useState("");
-  const [panel, setPanel] = useState<"github" | "blender" | null>(null);
+  const [panel, setPanel] = useState<"github" | "blender" | "computer" | null>(null);
   const [blenderEndpoint, setBlenderEndpoint] = useState("");
+  const [cuStatus, setCuStatus] = useState<ComputerUseStatus | null>(null);
+  const [cuWindows, setCuWindows] = useState<FocusLockWindow[]>([]);
+  const [cuDomains, setCuDomains] = useState("localhost, 127.0.0.1");
+  const [cuPreviewUrl, setCuPreviewUrl] = useState("");
+  const [cuTreePreview, setCuTreePreview] = useState("");
   const [repositories, setRepositories] = useState<Repository[] | null>(null);
   const [repository, setRepository] = useState("");
   const [githubFilter, setGithubFilter] = useState("");
@@ -36,6 +56,25 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
   const response = last?.role === "assistant" ? last.content : "";
   const blenderScript = [...response.matchAll(/^[ \t]*```(?:python|py)[ \t]*\r?\n([\s\S]+?)^[ \t]*```[ \t]*$/gim)]
     .map(match => match[1]?.trim() ?? "").find(code => /\bimport bpy\b/.test(code));
+  async function refreshComputerUse() {
+    if (!nativeChat) return;
+    const [st, winRes] = await Promise.all([
+      getComputerUseStatus(),
+      listDesktopWindows().catch(() => ({ windows: [] as FocusLockWindow[], cursor: [0, 0] as [number, number] })),
+    ]);
+    if (st) {
+      setCuStatus(st);
+      setCuDomains(st.policy.allowed_domains.join(", "));
+    }
+    setCuWindows(winRes.windows ?? []);
+  }
+
+  useEffect(() => {
+    if (panel === "computer" && nativeChat) {
+      void refreshComputerUse();
+    }
+  }, [panel]);
+
   async function perform(task: () => Promise<void>) {
     setPending(true);
     setStatus("");
@@ -123,8 +162,188 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
           aria-pressed={chat.blender !== null} onClick={() => setPanel(panel === "blender" ? null : "blender")}>
           Blender MCP
         </button>
+        <button
+          type="button"
+          className={`cu-toggle-btn ${chat.computerUseEnabled ? "is-on" : "is-off"}${cuStatus?.policy.kill_switch_active ? " is-killed" : ""}`}
+          aria-expanded={panel === "computer"}
+          aria-pressed={chat.computerUseEnabled}
+          onClick={() => setPanel(panel === "computer" ? null : "computer")}
+        >
+          <Monitor aria-hidden="true"/>
+          {t("Computer Use 2.0")}
+          <span className="cu-pill">{cuStatus?.policy.kill_switch_active ? "STOP" : chat.computerUseEnabled ? "ON" : "OFF"}</span>
+        </button>
+        {chat.computerUseEnabled && (
+          <button
+            type="button"
+            className={`cu-kill-btn ${cuStatus?.policy.kill_switch_active ? "is-active" : ""}`}
+            title={t("Kill-Switch")}
+            onClick={() => {
+              const active = !(cuStatus?.policy.kill_switch_active ?? false);
+              if (active) void chat.stop();
+              void toggleComputerKillSwitch(active, active ? "Kill-Switch attivato dall'utente" : "")
+                .then(() => refreshComputerUse())
+                .then(() => setStatus(active ? t("Kill-Switch active: interactive actions frozen.") : t("Computer Use resumed.")))
+                .catch(failure => setError(String(failure)));
+            }}
+          >
+            <OctagonAlert aria-hidden="true"/>
+            {cuStatus?.policy.kill_switch_active ? t("Resume agent") : "STOP"}
+          </button>
+        )}
       </>}
     </div>
+    {panel === "computer" && nativeChat && <div className="chat-source-controls cu-drawer">
+      <div className="cu-header-row">
+        <button
+          type="button"
+          className={`cu-power-card ${chat.computerUseEnabled ? "is-on" : "is-off"}`}
+          disabled={busy}
+          aria-pressed={chat.computerUseEnabled}
+          onClick={() => chat.setComputerUseEnabled(!chat.computerUseEnabled)}
+        >
+          <ShieldCheck aria-hidden="true"/>
+          <span>{chat.computerUseEnabled ? t("Agent Computer Use: ON") : t("Agent Computer Use: OFF")}</span>
+        </button>
+        <button
+          type="button"
+          className={`cu-kill-btn ${cuStatus?.policy.kill_switch_active ? "is-active" : ""}`}
+          onClick={() => {
+            const active = !(cuStatus?.policy.kill_switch_active ?? false);
+            if (active) void chat.stop();
+            void toggleComputerKillSwitch(active, active ? "Kill-Switch attivato dall'utente" : "")
+              .then(() => refreshComputerUse())
+              .then(() => setStatus(active ? t("Kill-Switch active: interactive actions frozen.") : t("Computer Use resumed.")))
+              .catch(failure => setError(String(failure)));
+          }}
+        >
+          <OctagonAlert aria-hidden="true"/>
+          {cuStatus?.policy.kill_switch_active ? t("Resume agent") : t("Kill-Switch")}
+        </button>
+        <button type="button" disabled={busy} title={t("Refresh status")} onClick={() => void perform(refreshComputerUse)}>
+          <RefreshCw aria-hidden="true"/>
+        </button>
+      </div>
+      <div className="cu-badges">
+        <span>0 MB VRAM</span>
+        <span>{cuStatus?.browser.browser_available ? `CDP · ${cuStatus.browser.browser_name}` : t("No Chromium browser")}</span>
+        <span>{cuStatus?.desktop.available ? cuStatus.desktop.backend.split(" ")[0] + " UIA/AX" : "Desktop N/A"}</span>
+        <span>{cuStatus?.browser.session_active ? `${t("Isolated browser")}: ${cuStatus.browser.headless ? "Headless" : t("Visible")}` : t("Browser standby")}</span>
+      </div>
+      <div className="cu-grid">
+        <label className="cu-field">
+          <span>{t("Security mode")}</span>
+          <select
+            value={cuStatus?.policy.mode ?? "assisted"}
+            disabled={busy}
+            onChange={event => void perform(async () => {
+              await updateComputerUsePolicy({ mode: event.target.value as ComputerUseMode });
+              await refreshComputerUse();
+            })}
+          >
+            <option value="read_only">{t("Read-only (observe only)")}</option>
+            <option value="assisted">{t("Assisted (Approval Gate)")}</option>
+            <option value="trusted_session">{t("Trusted session (HIGH still gated)")}</option>
+          </select>
+        </label>
+        <label className="cu-field">
+          <span>{t("Focus Lock (window)")}</span>
+          <div className="cu-inline-group">
+            <select
+              value={String(cuStatus?.policy.focus_lock_window?.hwnd ?? "")}
+              disabled={busy}
+              onChange={event => void perform(async () => {
+                const raw = event.target.value;
+                if (!raw) {
+                  await runDesktopAction({ action: "clear_focus_lock" });
+                } else {
+                  await runDesktopAction({ action: "set_focus_lock", hwnd: Number(raw) });
+                }
+                await refreshComputerUse();
+              })}
+            >
+              <option value="">{t("No window lock")}</option>
+              {cuWindows.map(w => (
+                <option key={w.hwnd} value={String(w.hwnd)}>{formatFocusLockLabel(w)}</option>
+              ))}
+            </select>
+            {cuStatus?.policy.focus_lock_window && (
+              <button type="button" disabled={busy} title={t("Clear Focus Lock")} onClick={() => void perform(async () => {
+                await runDesktopAction({ action: "clear_focus_lock" });
+                await refreshComputerUse();
+              })}><Unlock aria-hidden="true"/></button>
+            )}
+          </div>
+        </label>
+      </div>
+      <div className="cu-domain-row">
+        <input
+          aria-label={t("Allowed domains")}
+          placeholder="localhost, 127.0.0.1, docs.example.com"
+          value={cuDomains}
+          disabled={busy}
+          onChange={event => setCuDomains(event.target.value)}
+        />
+        <button type="button" disabled={busy} onClick={() => void perform(async () => {
+          const domains = parseDomainList(cuDomains);
+          await updateComputerUsePolicy({ allowed_domains: domains.length ? domains : ["localhost", "127.0.0.1"] });
+          await refreshComputerUse();
+          setStatus(t("Domain allowlist updated."));
+        })}><Lock aria-hidden="true"/>{t("Save allowlist")}</button>
+      </div>
+      <div className="cu-actions-row">
+        {!cuStatus?.browser.session_active ? (
+          <>
+            <button type="button" disabled={busy} onClick={() => void perform(async () => {
+              await startIsolatedBrowser(true);
+              await refreshComputerUse();
+              setStatus(t("Isolated CDP browser started in background."));
+            })}><Globe aria-hidden="true"/>{t("Start CDP (background)")}</button>
+            <button type="button" disabled={busy} onClick={() => void perform(async () => {
+              await startIsolatedBrowser(false);
+              await refreshComputerUse();
+              setStatus(t("Isolated CDP browser started (visible)."));
+            })}><ExternalLink aria-hidden="true"/>{t("Start CDP (visible)")}</button>
+          </>
+        ) : (
+          <>
+            <button type="button" disabled={busy} onClick={() => void perform(async () => {
+              const snap = await runBrowserCdpAction({ action: "snapshot" });
+              setCuTreePreview(snap.compact_tree ?? "");
+              const shot = await runBrowserCdpAction({ action: "som", with_som: true });
+              if (shot.data_url) setCuPreviewUrl(shot.data_url);
+              await refreshComputerUse();
+            })}><Camera aria-hidden="true"/>{t("Browser SoM snapshot")}</button>
+            <button type="button" disabled={busy} onClick={() => void perform(async () => {
+              await stopIsolatedBrowser();
+              setCuPreviewUrl("");
+              setCuTreePreview("");
+              await refreshComputerUse();
+              setStatus(t("Isolated CDP browser stopped."));
+            })}><Square aria-hidden="true"/>{t("Stop browser")}</button>
+          </>
+        )}
+        <button type="button" disabled={busy} onClick={() => void perform(async () => {
+          const hwnd = cuStatus?.policy.focus_lock_window?.hwnd;
+          const snap = await runDesktopAction({ action: "snapshot", hwnd });
+          setCuTreePreview(snap.compact_tree ?? "");
+          const shot = await runDesktopAction({ action: "som", hwnd, with_som: true });
+          if (shot.data_url) setCuPreviewUrl(shot.data_url);
+          await refreshComputerUse();
+        })}><Monitor aria-hidden="true"/>{t("Desktop UIA snapshot")}</button>
+      </div>
+      {cuPreviewUrl && (
+        <div className="cu-preview-box">
+          <img src={cuPreviewUrl} alt="Set-of-Mark Preview"/>
+        </div>
+      )}
+      {cuTreePreview && (
+        <details className="chat-blender-script">
+          <summary>{t("Compact Action Tree (0 VRAM)")}</summary>
+          <pre>{cuTreePreview}</pre>
+        </details>
+      )}
+    </div>}
     {panel === "blender" && <div className="chat-source-controls">
       <form onSubmit={event => {
         event.preventDefault();
