@@ -22,8 +22,8 @@ Questa versione introduce la sezione **Studio 3D** completamente automatizzata (
 - **Pannello contestuale `Regia 3D`:** sostituisce il pannello laterale generico con stato pipeline live activity-gated, metriche reali e controlli di esportazione (`.glb`, `.blend`, `.fbx`, `.step`, `.stl`).
 
 ### 2. Model Auto-Tune, Bob 3D e Librerie Modelli
-- **Model Auto-Tune (`prism_core/autotune.py`):** misura sul proprio PC combinazioni reali di GPU layers, KV-cache (`q8_0`/`q4_0`/`f16`), Flash Attention, contesto e speculative decoding (DFlash/draft), rileva lo spill VRAM→RAM e salva il profilo vincente in SQLite (`model_autotune_profiles`).
-- **Bob 3D CLI (`prism_core/bob_engine.py`):** esecuzione di script `Bob` attraverso il sidecar autenticato (nativo o WSL su Windows) con export `.glb` e preview render.
+- **Model Auto-Tune (`prism_core/autotune.py`):** misura sul proprio PC combinazioni reali di GPU layers, KV-cache (`q8_0`/`q4_0`/`f16`), Flash Attention, contesto e speculative decoding (DFlash/draft), rileva lo spill VRAM→RAM e salva il profilo vincente in SQLite (`model_autotune_profiles`) tramite le 6 rotte `/v1/autotune/*` (con pulizia delle definizioni duplicate in `prism_core/routes.py`).
+- **Bob 3D CLI (`prism_core/bob_engine.py`):** esecuzione di script `Bob` attraverso i tool agentici del sidecar (`bob_spec`, `bob_eval`, nativo o WSL su Windows) con export `.glb` e preview render.
 - **Badge versione (`AppVersion.tsx`):** visualizzazione coerente della versione letta da `tauri.conf.json` in `Boot`, `Lab` e `Terminal`.
 
 ## Nota sulla build Windows (`KikkoderisoPrism.exe`)
@@ -37,8 +37,8 @@ cmd /c D:\Kikkoderiso-Preview\.build\build-chat.cmd
 In alternativa è possibile avviare l'ambiente desktop in sviluppo con `npm --prefix desktop run tauri dev`.
 
 ## Verifiche eseguite
-- **Studio 3D Python (19/19 test su Blender 5.3.0 reale + RTX 4080 SUPER):** `test_studio3d.py`, `test_solidcraft_engine.py`, `test_studio3d_neural.py`, `test_studio3d_rigging.py` (`0` ResourceWarning, `0` processi orfani, VRAM ripristinata alla baseline).
+- **Studio 3D Python (19/19 test su Blender 5.3.0 reale + RTX 4080 SUPER):** `test_studio3d.py`, `test_solidcraft_engine.py`, `test_studio3d_neural.py`, `test_studio3d_rigging.py` (`0` ResourceWarning, `0` processi orfani, VRAM ripristinata alla baseline). Totale suite Python nel repo: **81 test su 16 file** (`17` in `memory_engine/tests/`, `64` in `prism_core/tests/`).
 - **Frontend Desktop:** `scripts/build_locale.py` (`510` stringhe IT, `0` mancanti), `tsc --noEmit`, `eslint src`, `vitest run` (`9` suite / `40` test).
-- **Rust Tauri:** `cargo check` offline (`0` errori).
+- **Rust Tauri:** `cargo check` offline (`0` errori, **38 comandi IPC** registrati) e audit completo di tutte le **103 rotte HTTP** del sidecar (`12` Memory + `63` Prism Core/Benchmark + `9` CAD3D + `19` Studio 3D).
 
 Vedi anche [`STUDIO3D_SKILL.md`](../STUDIO3D_SKILL.md), [`CHANGELOG.md`](../CHANGELOG.md), [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) e [`docs/API_REFERENCE.md`](API_REFERENCE.md).

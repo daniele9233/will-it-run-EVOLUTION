@@ -89,7 +89,7 @@ flowchart LR
 ```
 
 I 3 pilastri esclusivi di **Sistema D+**:
-1. **Cross-Session Project Scope (`storage.py`, `base.py`, `memory.rs`):** tutte le chat aperte nella stessa cartella o repository condividono decisioni, vincoli, fatti e grafo Graphify tramite `scope_id = proj::<slug>_<sha1>`, mantenendo isolata la cronologia conversazionale per chat (`origin_session_id`) e garantendo **0% contaminazione** tra progetti diversi.
+1. **Cross-Session Project Scope (`storage.py`, `base.py`, `memory.rs`, `studio3d.py`):** tutte le chat aperte nella stessa cartella o repository condividono decisioni, vincoli, fatti e grafo Graphify tramite `scope_id = proj::<slug>_<sha1>` (e i progetti 3D tramite scope dedicato di **Studio 3D**), mantenendo isolata la cronologia conversazionale per chat (`origin_session_id`) e garantendo **0% contaminazione** tra progetti diversi.
 2. **Neural Embeddings & Cross-Encoder Reranker a 0 MB GPU VRAM (`neural.py`):**
    - `multilingual-e5-small` INT8 ONNX (384-dim, 100 lingue IT/EN, prefissi asimmetrici `query:`/`passage:`, calibrazione anisotropia + Contiguous Matrix Cache `O(1)`).
    - `jina-reranker-v2-multilingual` INT8 ONNX (eseguito su CPU multi-thread con LRU cache 2048 e fast-path per identificatori esatti).
@@ -101,7 +101,7 @@ I 3 pilastri esclusivi di **Sistema D+**:
 ## 4. Riprodurre Benchmark e Torture Suite
 
 ```bash
-# Test unitari & integrazione memoria (20 test)
+# Test unitari & integrazione memoria (17 test su 4 file)
 python -m pytest memory_engine/tests/ -v
 
 # Benchmark comparativo 65 turni (A vs B vs C vs D+)

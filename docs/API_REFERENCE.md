@@ -1,6 +1,8 @@
 # Riferimento API — Sidecar HTTP (`/v1/*`) & Comandi IPC Tauri
 
-Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso il comando Rust `core_request` o i wrapper tipizzati `memory_*`.
+Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
+
+**Totale API verificate in v0.6.0:** **103 endpoint HTTP** (`12` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D) e **38 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -25,9 +27,9 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core & Benchmark Suite (53 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D & Studio 3D (91 rotte)
 
-Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte) e [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte):
 
 ### Hardware & Benchmark Reali
 | Metodo | Endpoint | Descrizione |
@@ -38,6 +40,16 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 | `GET` | `/v1/benchmarks/measured` | Restituisce tutte le misure reali `tok/s` persistite in SQLite `model_benchmarks` |
 | `POST` | `/v1/benchmarks/record` | Persiste una misura reale `tok/s` (da decode live chat o benchmark) |
 | `POST` | `/v1/benchmarks/run` | Esegue un benchmark reale su runtime locale e registra i risultati |
+
+### Model Auto-Tune (6 rotte · v0.6.0)
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/autotune/profiles` | Elenca tutti i profili runtime ottimali salvati in SQLite (`model_autotune_profiles`) |
+| `GET` | `/v1/autotune/profile` | Recupera il profilo ottimale per `model_id`, `model_key` o `model_name` |
+| `DELETE` | `/v1/autotune/profile` | Elimina il profilo salvato per il modello indicato |
+| `POST` | `/v1/autotune/plan` | Genera la griglia di candidati (GPU layers, KV-cache `q8_0`/`q4_0`/`f16`, Flash Attention, contesto, draft DFlash) |
+| `POST` | `/v1/autotune/measure` | Misura dal vivo `tok/s`, TTFT, VRAM e RAM spill su un singolo candidato runtime |
+| `POST` | `/v1/autotune/commit` | Seleziona il candidato vincente tra le prove e salva il profilo in SQLite + benchmark reali |
 
 ### Modelli, Fit Engine & Hugging Face Explorer
 | Metodo | Endpoint | Descrizione |
@@ -66,7 +78,7 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 ### Tools & Agentic Loop (con Approval Gate)
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` | `/v1/tools/schemas` | Schema JSON dei tool confinati al workspace e relativo livello di rischio |
+| `GET` | `/v1/tools/schemas` | Schema JSON dei tool confinati al workspace (inclusi `sculta_spec`/`sculta_eval`, `bob_spec`/`bob_eval`, `photoreal_3d_build`) e relativo livello di rischio |
 | `POST` | `/v1/tools/execute` | Esecuzione diretta di un singolo tool confinato al workspace |
 | `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi su `awaiting_approval` per tool rischiosi) |
 | `POST` | `/v1/agent/resume` | Riprende un turno sospeso dopo decisione utente (`approved: true/false`) |
@@ -89,32 +101,37 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 | `POST` | `/v1/sculta/eval` | Valuta codice `Sculta-Pipe` (`--no-fs`, `--critique`), esporta `.glb` e renderizza preview PNG (`quad/iso/front/top`) |
 | `POST` | `/v1/sculta/open` | Apre il file `.glb` generato o lo seleziona in Explorer / Finder |
 
-### Studio 3D Automatizzato (`/v1/studio3d/*` · v0.6.0)
+### Studio 3D Automatizzato (`prism_core/studio3d.py` · 19 rotte · v0.6.0)
 
-Definiti in [`prism_core/studio3d.py`](../prism_core/studio3d.py) e montati da [`prism_core/routes.py`](../prism_core/routes.py):
-
-| Metodo | Endpoint | Descrizione |
-| :--- | :--- | :--- |
-| `GET` | `/v1/studio3d/status` | Rileva Blender 5.x, bridge `mcp-for-blender` live, `solidcraft-cli`, GPU e stato runtime isolati |
-| `GET` / `POST` | `/v1/studio3d/projects` | Elenca o crea un progetto 3D con workspace atomico su `app_local_data_dir()/studio3d/projects/<id>` |
-| `GET` / `DELETE` | `/v1/studio3d/projects/{id}` | Recupera stato, artefatti, rig, animazioni e log del progetto, oppure lo elimina |
-| `POST` | `/v1/studio3d/plan` / `/v1/studio3d/run` | Pianifica o esegue la pipeline 3D selezionata (Sculpting, Box Modeling, CAD SolidCraft 0-VRAM, Neurale, Auto-Rigging) |
-| `POST` | `/v1/studio3d/cad/build` | Costruzione parametrica SolidCraft a 0 GiB VRAM con handoff `.glb` / `.step` / `.stl` |
-| `POST` | `/v1/studio3d/projects/{id}/render` | Esegue render Cycles/EEVEE e produce anteprima finale + multi-vista |
-| `POST` | `/v1/studio3d/projects/{id}/rig` | Esegue Auto-Rigging (UniRig o fallback Blender 5.3) con export `rigged.fbx` e clip NLA |
-| `POST` | `/v1/studio3d/projects/{id}/critique` & `.../apply_patch` | Vision Critic multi-vista (`MAX_CRITIC_PASSES = 2`) con scaricamento automatico del VLM e patch mirata |
-| `GET` | `/v1/studio3d/projects/{id}/artifact/{kind}` | Restituisce artefatti binari (`.glb`, `.png`) tramite `core_binary` senza codifica Base64 |
-| `POST` | `/v1/studio3d/projects/{id}/export` & `.../open` | Esporta o apre `.glb`, `.blend`, `.fbx`, `.step`, `.stl` |
-| `GET` / `POST` | `/v1/studio3d/runtimes/*` | Stato, installazione isolata `uv` (con Disk-Safety Gate 15 GiB e consenso licenza) e rimozione dei runtime AI 3D |
-
-### Model Auto-Tune & Bob 3D (v0.6.0)
+Montato su `/v1/studio3d/*` da [`prism_core/routes.py`](../prism_core/routes.py). Le richieste GPU-intensive (`plan`, `run` con `uses_gpu=true`, `render`, `critique`, `apply_patch`) sono coordinate da `memory.rs` con scaricamento automatico del runtime LLM/VLM.
 
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` / `POST` | `/v1/autotune/*` | Esegue prove reali hardware (GPU layers, KV-cache, Flash Attention, draft DFlash) e persiste il profilo ottimale |
-| `GET` / `POST` | `/v1/bob/*` | Specifica e valutazione script `Bob` 3D tramite sidecar autenticato |
+| `GET` | `/v1/studio3d/status` | Rileva Blender 5.x, bridge `mcp-for-blender` live (`127.0.0.1:9876`), `solidcraft-cli`, hardware/GPU e capability matrix |
+| `GET` | `/v1/studio3d/runtimes` | Elenca i pacchetti runtime AI isolati (`mapanything`, `hunyuan3d`, `unirig`, `solidcraft`), stato installazione, licenza e requisiti VRAM/disco |
+| `POST` | `/v1/studio3d/runtimes/{pack_id}/install` | Avvia l'installazione isolata `uv` in `app_local_data_dir()/runtimes/studio3d/` previo **Disk-Safety Gate (15 GiB)** e consenso licenza esplicito |
+| `GET` | `/v1/studio3d/runtimes/jobs/{job_id}` | Polling avanzamento, fase e log di un job di installazione runtime |
+| `POST` | `/v1/studio3d/runtimes/jobs/{job_id}/cancel` | Annulla un'installazione runtime in corso e termina il processo figlio |
+| `DELETE` | `/v1/studio3d/runtimes/{pack_id}` | Rimuove il runtime isolato dal disco liberando spazio |
+| `GET` | `/v1/studio3d/projects` | Elenca i progetti Studio 3D persistiti (`limit` opzionale, default `20`) |
+| `POST` | `/v1/studio3d/plan` | Genera il piano DAG strutturato (stile, modalità Sculpting/Box Modeling/CAD, skill e contesto da `Sistema D+`) |
+| `POST` | `/v1/studio3d/projects/{project_id}/critique` | Esegue il **Vision Critic** multi-vista (limite `MAX_CRITIC_PASSES = 2`) con scaricamento automatico del VLM |
+| `POST` | `/v1/studio3d/projects/{project_id}/apply_patch` | Applica una patch correttiva mirata generata dal Vision Critic preservando gli step precedenti |
+| `POST` | `/v1/studio3d/cad/build` | Costruzione CAD parametrica pure-Rust con **SolidCraft** a **0 GiB VRAM** (`uses_gpu=false`) + handoff `.glb`/`.step`/`.stl` |
+| `POST` | `/v1/studio3d/run` | Avvia la pipeline 3D asincrona (modellazione/sculpting Blender, MapAnything, Hunyuan3D 2-Stage, Auto-Rigging UniRig o fallback Blender 5.3) |
+| `GET` | `/v1/studio3d/jobs/{job_id}` | Restituisce stato live, eventi NDJSON, step completati, artefatti `.glb`/`.png` e metriche reali del job |
+| `POST` | `/v1/studio3d/jobs/{job_id}/cancel` | Interrompe il job e termina l'intero albero processi (`taskkill /F /T` / `killpg`) liberando la VRAM |
+| `POST` | `/v1/studio3d/projects/{project_id}/render` | Avvia il render finale Blender Cycles AgX / EEVEE Next sul master `.blend` del progetto |
+| `POST` | `/v1/studio3d/projects/{project_id}/sync_live` | Sincronizza lo stato corrente dalla sessione Blender Live (`mcp-for-blender`) nel workspace del progetto |
+| `GET` | `/v1/studio3d/projects/{project_id}/artifact` | Restituisce un artefatto binario del progetto (`?path=steps/...` o `renders/...`) consumato via `core_binary` senza Base64 |
+| `POST` | `/v1/studio3d/projects/{project_id}/export` | Esporta l'asset in `.glb`, `.blend`, `.fbx` (rigged), `.step` o `.stl` nel percorso richiesto |
+| `POST` | `/v1/studio3d/projects/{project_id}/open` | Apre la scena in Blender o mostra file/cartella in Explorer / Finder |
 
-### Prism Studio 3D (CAD3D · v0.5.1)
+### Bob 3D CLI (Tool Agentici · v0.6.0)
+
+[`prism_core/bob_engine.py`](../prism_core/bob_engine.py) è esposto attraverso il registry tool del sidecar (`/v1/tools/execute` e `/v1/agent/turn`) con i due tool `bob_spec` (rischio basso) e `bob_eval` (rischio medio, genera `scene.glb` e preview PNG nel workspace via binario nativo o WSL su Windows).
+
+### Prism Studio 3D (CAD3D / FreeCAD · 9 rotte)
 
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
@@ -125,7 +142,7 @@ Definiti in [`prism_core/studio3d.py`](../prism_core/studio3d.py) e montati da [
 | `GET` | `/v1/cad3d/geometry` | Recupera lo script di una scena preparata dall'agente |
 | `GET` | `/v1/cad3d/preview` | Recupera il render principale, le quattro viste o il GLB per WebGL |
 | `POST` | `/v1/cad3d/open` / `/v1/cad3d/export` | Apre la scena o la cartella e salva il GLB nel percorso scelto dall'utente |
-| `POST` | `/v1/cad3d/cancel/{operation}` | Annulla l'operazione e termina l'eventuale processo di rendering o CAD |
+| `POST` | `/v1/cad3d/cancel/{key}` | Annulla l'operazione identificata da `key` e termina l'eventuale processo di rendering o CAD |
 
 Il frontend usa `core_request`. Gli script possono aggiungere solidi a ruoli PBR mediante
 `add(role, shape)` con coordinate in metri, asse Z verticale e vista frontale verso −Y.
@@ -190,17 +207,17 @@ o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
 
 ---
 
-## 3. Comandi IPC Rust / Tauri (35 comandi)
+## 3. Comandi IPC Rust / Tauri (38 comandi)
 
 Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs):
 
 | Gruppo | Comandi |
 | :--- | :--- |
 | **App UI** | `app_set_zoom`, `app_take_bench_autorun` |
-| **Chat & Runtime Locale** | `chat_catalog`, `chat_send`, `chat_stop`, `chat_unload`, `chat_runtime_status`, `chat_ensure_runtime`, `chat_set_idle_unload`, `chat_summarize`, `chat_external_models` |
+| **Chat & Runtime Locale** | `chat_catalog`, `chat_list_drafts`, `chat_send`, `chat_stop`, `chat_unload`, `chat_runtime_status`, `chat_ensure_runtime`, `chat_set_idle_unload`, `chat_summarize`, `chat_external_models` |
 | **Allegati Universali** | `chat_extract_attachment` (PDF, DOCX, XLSX, PPTX, ODT, EPUB, ZIP, RTF, testo, binari) |
 | **Computer Use Locale** | `computer_execute` (`open_app`, `open_url`, `search_web`, `open_path`, `run_command`) |
-| **Toolkit Progetto** | `project_snapshot`, `project_read`, `project_write`, `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
+| **Toolkit Progetto** | `project_snapshot`, `project_workspace`, `project_read`, `project_write`, `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
 | **GitHub CLI** | `github_login`, `github_cancel_login`, `github_repositories` |
 | **Blender MCP Live** | `blender_scene`, `blender_execute` |
 | **Memory Engine & Core Proxy** | `memory_status`, `memory_ingest`, `memory_retrieve`, `memory_hot_swap`, `memory_consolidate`, `memory_inspect`, `memory_graph_state`, `memory_graph_mutate`, `memory_reflect`, `core_request`, `core_binary` |

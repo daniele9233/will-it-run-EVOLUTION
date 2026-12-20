@@ -9,16 +9,16 @@ Questo documento descrive l'architettura interna, i confini di sicurezza, la ges
 L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/strati che comunicano esclusivamente su IPC nativo o loopback autenticato:
 
 1. **Livello Presentazione (`desktop/src/`) — React 19 + TypeScript 6 + Vite 8 + Three.js + XYFlow**
-   - Interfaccia terminale unificata (14 sezioni con **Benchmark** unificato + schermata iniziale `Boot.tsx`).
+   - Interfaccia terminale unificata (**15 sezioni** con **Studio 3D** e **Benchmark** unificato + schermata iniziale `Boot.tsx` + badge `AppVersion.tsx`).
    - Nessun accesso diretto al filesystem, ai token del sidecar o ai processi locali: ogni operazione privilegiata passa tramite `invoke()` verso Rust/Tauri.
    - Supporta sia la modalità desktop nativa (`nativeChat === true`) sia la preview statica sandboxed.
 2. **Livello Host Nativo (`desktop/src-tauri/src/`) — Rust + Tauri 2**
    - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server`, `Strata`, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
    - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
-   - Espone **35 comandi IPC** (chat streaming SSE + `top_logprobs`, estrazione allegati universali, Computer Use, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, `app_take_bench_autorun` e bridge `memory_*`).
+   - Espone **38 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) protetto da `Authorization: Bearer <token>` su tutte le 64 rotte operative (solo `/health` è non autenticata per il readiness probe di Rust).
-   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools, Blender Headless, Workspace Skills, Cloud DPAPI Vault).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **103 endpoint HTTP** (`102` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
+   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools con Sculta & Bob, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
 
 ---
 
@@ -54,7 +54,9 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 | **Approval Gate Agentico** | I tool sono classificati per rischio (`read` vs `write` / `exec`). Le azioni di scrittura file o esecuzione comandi sospendono il loop (`status: "awaiting_approval"`) fino a conferma esplicita dell'utente. |
 | **Segreti Cloud** | Le API key cloud sono cifrate su disco con **Windows DPAPI** (`CryptProtectData`, scope utente corrente) in `prism_core/cloud.py` e mai restituite in chiaro al frontend. |
 | **GitHub Auth** | Delegato a `gh` CLI (`github.rs`); Prism non legge né memorizza token GitHub. |
-| **Disk-Safety Gate** | `prism_core/downloads.py` blocca qualsiasi download che lascerebbe meno di **15 GiB** liberi sul disco di destinazione. |
+| **Disk-Safety Gate** | `prism_core/downloads.py` e `prism_core/studio3d_runtimes.py` bloccano qualsiasi download (modelli GGUF o runtime AI 3D `uv`) che lascerebbe meno di **15 GiB** liberi sul disco di destinazione. |
+| **Sicurezza Script Blender & Licenze AI 3D** | `prism_core/studio3d.py` valida via AST ogni script `bpy` (`BLENDER_MCP_SAFE_MODE`, blocco di `os.system`/`subprocess`/`shutil.rmtree` e di `read_factory_settings` in Live Mode); `studio3d_runtimes.py` richiede consenso esplicito licenza e blocca checkpoint non commerciali (`facebook/map-anything` CC-BY-NC-4.0, forzando `facebook/map-anything-apache`). |
+| **Exclusive GPU Lease** | Un solo processo GPU pesante alla volta: `memory.rs` e `studio3d.py` scaricano il runtime LLM/VLM prima di operazioni GPU 3D (saltando lo scaricamento per SolidCraft 0-VRAM) e terminano l'intero albero processi (`taskkill /F /T` / `killpg`) in `finally`. |
 
 ---
 
@@ -87,6 +89,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
   - `Download` → **Flusso Dati** (statico in standby, si anima solo quando `activeCount > 0`).
   - `Memoria` → **Sinapsi D+** (vuoto/statico se `nodes === 0`, anima il grafo multi-ramo reale quando esistono nodi/archi).
   - `Chat` → **Telemetria** (segnale token live, contesto e controllo VRAM).
+  - `Studio 3D` → **Regia 3D** (canvas pipeline activity-gated, stato motori/runtime, metriche reali e controlli export; `0` loop `requestAnimationFrame` in standby sia nel pannello sia nel viewport Three.js).
 - **Internazionalizzazione (`desktop/src/locales/`):** sorgente unica in `it.txt` compilata in `it.ts` tramite `python -X utf8 scripts/build_locale.py` con test automatico anti-regressione (`i18n.test.ts`).
 
 ---
@@ -101,6 +104,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 | **Key Vault Cloud** | Windows DPAPI (`CryptProtectData`) | macOS Keychain (`security` / `Security.framework`) |
 | **Shell Agent** | PowerShell | `zsh` |
 | **Reveal File** | `explorer.exe /select` | `open -R` |
+| **Studio 3D & AI Runtimes** | Blender 5.3 (OptiX/CUDA), SolidCraft, MapAnything CUDA, Hunyuan3D-2.1 2-Stage & UniRig opzionali | Blender 5.3 (Metal), SolidCraft nativo, MapAnything MPS, fallback Blender Auto-Rigging |
 
 ---
 
@@ -109,9 +113,15 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 ```text
 will-it-run-EVOLUTION/
 ├── README.md                              # Panoramica completa, metriche e quickstart
+├── CHANGELOG.md                           # Cronologia release (v0.5.1, v0.6.0)
 ├── AGENTS.md                              # Invarianti architetturali e regole del progetto
+├── STUDIO3D_SKILL.md                      # Specifica tecnica e invarianti Studio 3D (Milestone 1–4)
 ├── CHAT_ARCHITECTURE.md                   # Note sul contratto Chat/Runtime
 ├── PRISM_HANDOFF.md                       # Registro verifiche live su RTX 4080 SUPER
+├── HANDOFF_PRISM_3D.md                    # Note storiche sul flusso CAD3D FreeCAD/Acqua Paola
+├── assets/
+│   ├── prism-v0.5.1.svg                   # Copertina release v0.5.1
+│   └── prism-v0.6.0.svg                   # Copertina release v0.6.0
 ├── benchmark_memory.py                    # Benchmark comparativo 65 turni (A vs B vs C vs D+)
 ├── benchmark_ultra_long.py                # Stress-test contesti ultra-lunghi (Blender + Codebase)
 ├── stress_suite_d_plus.py                 # 6 Torture Suite estreme Sistema D+ (fino a 157K token)
@@ -120,7 +130,9 @@ will-it-run-EVOLUTION/
 ├── docs/
 │   ├── ARCHITECTURE.md                    # Questo documento
 │   ├── MEMORY_ENGINE.md                   # Deep-dive Sistema A / B / C / D+ e KV-Cache
-│   └── API_REFERENCE.md                   # Riferimento completo 65 rotte HTTP + 35 comandi IPC
+│   ├── API_REFERENCE.md                   # Riferimento completo 103 rotte HTTP + 38 comandi IPC
+│   ├── RELEASE_v0.5.1.md                  # Note di rilascio v0.5.1 (Muse Glimmer, Chat, CAD3D)
+│   └── RELEASE_v0.6.0.md                  # Note di rilascio v0.6.0 (Studio 3D M1–M4, Auto-Tune, Bob)
 ├── memory_engine/                         # Motore di memoria persistente multi-architettura
 │   ├── types.py                           # Modelli Pydantic v2 (ActiveTaskState, Bundle, GraphEvent)
 │   ├── storage.py                         # SQLite WAL + FTS5 + Vector BLOBs + Grafo bi-temporale
@@ -131,59 +143,76 @@ will-it-run-EVOLUTION/
 │   ├── task_state.py                      # Gestione canonica ACTIVE_TASK_STATE + stale stripping
 │   ├── reflection.py                      # Worker asincrono Idle LLM Reflection
 │   ├── base.py & factory.py               # BaseMemorySystem, MemoryEngine hot-swap + async write
-│   ├── server.py                          # Sidecar FastAPI loopback autenticato (monta prism_core)
+│   ├── server.py                          # Sidecar FastAPI loopback autenticato (12 rotte, monta prism_core)
 │   ├── systems/
 │   │   ├── system_a_vcm.py                # Sistema A: Virtual Context Manager (3-tier OS/MemGPT)
 │   │   ├── system_b_hybrid.py             # Sistema B: Hybrid RAG BM25F + Dense RRF + ACT-R
 │   │   ├── system_c_graph.py              # Sistema C: Active Graphify (PPR + Multi-Hop)
 │   │   └── system_d_hybrid_bc.py          # Sistema D+: Router adattivo B+C + Neural Reranker
-│   └── tests/                             # 20 test unitari e d'integrazione
-├── prism_core/                            # Sottosistema All-in-One Hardware/Modelli/Agent/Blender/Cloud
+│   └── tests/                             # 17 test unitari e d'integrazione (4 file)
+├── prism_core/                            # Sottosistema All-in-One Hardware/Modelli/Agent/Studio 3D/Cloud
 │   ├── paths.py                           # Risoluzione cross-platform directory dati/modelli/cache
 │   ├── hardware.py                        # Telemetria reale GPU/CPU/RAM/NVMe + spill_probe
 │   ├── fit.py                             # Motore Fit VRAM/MoE e verdetti compatibilità
 │   ├── catalog.py                         # Catalogo locale GGUF, HF Explorer, detector qwen4_fast
 │   ├── benchmark.py                       # Hardware Advisor + benchmark reali tok/s in SQLite
+│   ├── autotune.py                        # Model Auto-Tune (GPU layers, KV-cache, FA, DFlash, anti-spill)
 │   ├── downloads.py                       # Download Manager resumable + Disk-Safety Gate (15 GiB)
 │   ├── gateway.py                         # Smart VRAM Gateway (OLS VRAM(ctx) + anti-spill)
-│   ├── tools.py                           # Tool confinati al workspace con classificazione rischio
-│   ├── agent.py                           # Agentic Loop multi-step + Approval Gate + Error->Fix D+
+│   ├── tools.py                           # Tool confinati al workspace (incl. Sculta, Bob, CAD3D)
+│   ├── agent.py & agent_stream.py         # Agentic Loop multi-step + Approval Gate + streaming stato
 │   ├── blender_headless.py                # Blender headless Scene.blend + helper wir_* + render PNG
-│   ├── workspace_skills.py              # Discovery e importazione di SKILL.md
+│   ├── sculta_engine.py & bob_engine.py   # Motori 3D CLI pure-Rust Sculta e Bob (via sidecar/WSL)
+│   ├── cad3d.py & freecad_engine.py       # Pipeline CAD3D B-Rep FreeCAD + 9 rotte /v1/cad3d/*
+│   ├── facade_plan.py & facade_worker.py  # Piani metrici facciate architettoniche & validazione
+│   ├── camera_match.py & blender_looks.py # Stima camera & preset look Blender
+│   ├── photoreal_*.py                     # Stage, stili, dettagli e render Cycles AgX
+│   ├── studio3d.py                        # Orchestratore Studio 3D (19 rotte /v1/studio3d/*, Live MCP/Headless, AST, GPU Lease, Vision Critic, D+)
+│   ├── solidcraft_engine.py               # Adattatore pure-Rust SolidCraft CAD 0-VRAM (CLI + MCP JSON-RPC)
+│   ├── studio3d_runtimes.py               # Gestore runtime AI isolati `uv` + Disk-Safety Gate 15 GiB + gate licenze
+│   ├── neural_3d.py                       # MapAnything (Apache-2.0, OpenCV->glTF->Blender) + Hunyuan3D-2.1 2-Stage
+│   ├── rigging_3d.py                      # UniRig (Python 3.11 + SDPA) + fallback Auto-Rigging Blender 5.3 + FBX/NLA
+│   ├── workers/                           # Worker isolati NDJSON (mapanything_runner, hunyuan3d_runner, unirig_runner)
+│   ├── skills/                            # Skill integrate 3D/Blender (architectural-facade, cycles, anime, animation, low-poly)
+│   ├── workspace_skills.py                # Discovery e importazione di SKILL.md (locale e GitHub)
 │   ├── cloud.py                           # Cloud Key Vault cifrato DPAPI + proxy chat cloud
 │   ├── bench_suite/                       # Monster Benchmark Suite unificata (8 pilastri, 26 task, 3D)
 │   │   ├── models.py & tasks.py           # Schemi Pydantic e banca deterministica 26 task con seed
 │   │   ├── runners.py & harnesses_3d.py   # Sandbox Python/Node/SQLite, Blender 3-viste, Three.js, UI Grounding
-│   │   ├── scoring.py & exporters.py      # Scoring equo, Bootstrap IC95, McNemar+Holm, export HTML/MD/CSV/JSON
+│   │   ├── scoring.py                     # Scoring equo, Bootstrap IC95, McNemar+Holm, export HTML/MD/CSV/JSON
 │   │   └── store.py & service.py          # Persistenza SQLite, Classifica Automatica Globale e file save/open
-│   ├── routes.py                          # Router FastAPI (53 endpoint /v1/*)
-│   └── tests/                             # 22 test unitari ed E2E (incluso Benchmark Suite e Blender reale)
+│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 = 91)
+│   └── tests/                             # 64 test unitari ed E2E (12 file, inclusi 19 test Studio 3D reali)
 └── desktop/                               # App Desktop Tauri 2 + React 19
-    ├── package.json & pack.mjs            # Dipendenze e bundler offline
+    ├── package.json & pack.mjs            # Dipendenze (v0.6.0) e bundler offline
     ├── src/
-    │   ├── App.tsx & main.tsx             # Root app, routing sezioni, drag&drop universale, zoom
+    │   ├── App.tsx & main.tsx             # Root app, routing 15 sezioni, drag&drop universale, zoom
     │   ├── components/
+    │   │   ├── AppVersion.tsx             # Badge versione dinamico letto da tauri.conf.json
     │   │   ├── Boot.tsx & boot.css        # Intro Full Autoregressive Pipeline + W3 Argmax Slot-Lock
     │   │   ├── Lab.tsx & Terminal.tsx     # Layout unificati + barra inferiore con icona Home
     │   │   ├── Prism.tsx & TokenLab.tsx   # Backbone 3D Three.js + Dentro un LLM
     │   │   ├── GraphLab.tsx               # Graphify attivo bidirezionale (XYFlow)
-    │   │   ├── LocalChat.tsx              # Chat locale/cloud, workspace, allegati, 128K
+    │   │   ├── LocalChat.tsx              # Chat locale/cloud ridimensionabile, workspace, allegati, 128K
     │   │   ├── ChatSidebar.tsx            # Sidebar Progetti stile Claude Code (colori, tag, ricerca)
     │   │   ├── ChatProject.tsx            # Toolkit cartella, PDF, Python 1-clic, Blender, PC Use
-    │   │   ├── CorePanels.tsx             # Pannelli Hardware, Modelli, Download, Cloud
+    │   │   ├── Studio3DWorkspace.tsx      # Sezione dedicata Studio 3D (controlli minimali, skill, runtime, rig, critic)
+    │   │   ├── PrismStudioViewport.tsx    # Viewport Three.js binario zero-Base64, PBR/Clay/Wire/Split, SkeletonHelper & NLA
+    │   │   ├── PrismStudio3D.tsx          # Pannello CAD3D integrato in Chat/Benchmark
+    │   │   ├── CorePanels.tsx             # Pannelli Hardware, Modelli + Auto-Tune, Download, Cloud
     │   │   ├── BenchmarkSuitePanel.tsx    # Suite Benchmark unificata (Classifica automatica, Live, Galleria, Duello)
     │   │   ├── BenchmarkCharts.tsx        # Radar 8 pilastri, Frontiera Pareto, Delta 1v1
     │   │   ├── ThreeBenchPreview.tsx      # Viewport Three.js WebGL 60 FPS interattivo
-    │   │   ├── RightPanel.tsx             # Pannelli destri contestuali activity-gated (incl. Benchmark Radar)
-    │   │   ├── WorkspaceBody.tsx          # Dispatcher 14 sezioni (Memoria, Benchmark unificato, Log, ecc.)
+    │   │   ├── RightPanel.tsx             # Pannelli destri contestuali activity-gated (incl. Regia 3D & Benchmark Radar)
+    │   │   ├── WorkspaceBody.tsx          # Dispatcher 15 sezioni (Studio 3D, Memoria, Benchmark unificato, Log, ecc.)
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
-    │   ├── lib/                           # Client IPC, bench, decoder, backbone, atlas, i18n + 37 test Vitest
-    │   └── locales/                       # it.txt (sorgente) e it.ts (generato)
+    │   ├── lib/                           # Client IPC, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 40 test Vitest (9 file)
+    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 510 stringhe)
     └── src-tauri/
-        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.4.0)
+        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.6.0)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
         └── src/
-            ├── main.rs                    # Entrypoint Tauri + registrazione 35 comandi + shutdown
-            ├── memory.rs                  # Supervisor sidecar Python (start_lock) + proxy core_request
-            └── chat/                      # Runtime, catalogo, allegati, PDF, Python, GitHub, Blender, PC Use
+            ├── main.rs                    # Entrypoint Tauri + registrazione 38 comandi IPC + shutdown
+            ├── memory.rs                  # Supervisor sidecar Python (start_lock) + proxy core_request & core_binary
+            └── chat/                      # Runtime, catalogo/draft, allegati, PDF, Python, GitHub, Blender, PC Use
 ```

@@ -34,22 +34,22 @@ La v0.5.1 ha introdotto Muse Glimmer 1.5 30B con DFlash, Chat ridimensionabile, 
 
 ```mermaid
 flowchart TB
-    subgraph UI["Frontend Desktop · React 19 + TypeScript + Three.js + XYFlow"]
+    subgraph UI["Frontend Desktop · React 19 + TypeScript + Three.js + XYFlow (15 Sezioni)"]
         Boot["Boot Intro · Full Autoregressive Pipeline\n+ W3 Logit Probability Slot-Lock (Argmax)"]
-        Labs["3D & Visual Labs\nHome (Backbone 3D) · LLM (Token Lab) · Grafo (Graphify Attivo)"]
+        Labs["3D & Visual Labs\nHome (Backbone 3D) · Studio 3D (Viewport GLB Binario + Regia 3D)\nLLM (Token Lab) · Grafo (Graphify Attivo)"]
         Chat["LocalChat + Sidebar Progetti (stile Claude Code)\nContext Window 8K–128K · Workspace · SKILL.md · tok/s"]
-        CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi D+)"]
+        CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench + Auto-Tune) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi D+)"]
     end
 
-    subgraph Rust["Host Nativo · Tauri 2 + Rust (35 Comandi IPC)"]
-        Runtime["ChatEngine & Runtime Manager\nllama-server · Strata · qwen4_fast · Keepalive per-task · Watchdog Auto-Unload VRAM"]
+    subgraph Rust["Host Nativo · Tauri 2 + Rust (38 Comandi IPC)"]
+        Runtime["ChatEngine & Runtime Manager\nllama-server · Strata · qwen4_fast · Draft DFlash · Watchdog Auto-Unload VRAM"]
         NativeTools["Toolkit Nativo\nPDF 1.4 multipagina · Drag&Drop Universale · Python 1-clic · Computer Use · GitHub CLI · Blender MCP"]
-        Proxy["Bridge Autenticato core_request / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · start_lock anti-race"]
+        Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
     end
 
-    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (65 Endpoint /v1/*)"]
-        Mem["memory_engine/ · Sistema A / B / C / D+\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection"]
-        Core["prism_core/ · Hardware · Fit Engine · Monster Benchmark Suite (8 Pilastri / 26 Task)\nDownload Gate (15 GiB) · Smart VRAM Gateway · Agent Loop + Approval Gate · Blender Headless · DPAPI Cloud Vault"]
+    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (103 Endpoint HTTP)"]
+        Mem["memory_engine/ · Sistema A / B / C / D+ (12 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection"]
+        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite (8 Pilastri / 26 Task)\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
     end
 
     UI <-->|"Tauri IPC"| Rust
@@ -60,13 +60,14 @@ flowchart TB
 Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Topologia completa a 3 livelli, sicurezza, igiene VRAM, cross-platform e mappa integrale dei file.
 - **[`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md)** — Specifica completa di `BaseMemorySystem`, Sistemi A/B/C/D/D+, pipeline ONNX a 0 MB VRAM e risultati delle 6 Torture Suite.
-- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **65 endpoint HTTP** del sidecar e dei **35 comandi IPC Rust/Tauri**.
+- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **103 endpoint HTTP** del sidecar e dei **38 comandi IPC Rust/Tauri**.
+- **[`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md)** — Specifica tecnica, invarianti VRAM/coordinate e contratti di **Studio 3D**.
 
 ---
 
 ## Cosa c'è dentro — Tutte le Funzionalità
 
-### 1. Interfaccia Desktop, Schermata Iniziale e 14 Sezioni
+### 1. Interfaccia Desktop, Schermata Iniziale e 15 Sezioni
 - **Intro Avvio Monocromatica (`Boot.tsx`):** pipeline autoregressiva completa (`01 / TOKEN` + `ID` + `02 / VECTOR [d=6]` → `03 / TRANSFORMER BACKBONE L01..L16` → `04 / NEXT TOKEN SOFTMAX`) con **W3 · Logit Probability Slot-Lock (Campionamento Argmax)** che genera dal vivo `KIKKODERISO` lettera per lettera, tasto manuale `ENTRA` (nessun timer automatico) e icona **Home** fissa in basso a sinistra nell'app per riaprirla in ogni momento.
 - **Home (`Backbone 3D`):** visualizzatore Three.js a 40 layer (30 GDN · 10 QSA) guidato in tempo reale dai token, entropia e `top_logprobs` del modello attivo, con chat integrata.
 - **LLM (`Dentro un LLM`):** laboratorio interattivo tokenizzazione, vettori, probabilità e sampling live.
@@ -78,8 +79,8 @@ Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
   - **Toolkit Cartella Progetto:** inventario live della cartella, salvataggio multi-file (`SAVE_FILE`), generatore **PDF 1.4 multipagina A4 nativo in Rust**, apertura file, **Mostra in Explorer**, esecuzione **script Python 1-clic** con auto-correzione errori.
   - **Computer Use Locale:** bridge Windows (`open_app`, `open_url`, `search_web`, `open_path`, `run_command` con conferma esplicita 1-clic).
   - **Integrazione GitHub (`gh` CLI):** device flow OAuth via browser, elenco repository pubblici e privati e ispezione file senza mai esporre token al frontend.
-- **Pannelli Contestuali Dedicati (Activity-Gated):** ogni sezione ha il proprio pannello destro dedicato — `Silicon Scan` (Hardware), `Tensor Bench` (Modelli), **`Benchmark Radar`** (Benchmark), `Flusso Dati` (Download), `Sinapsi D+` (Memoria), `Telemetria` (Chat) — con animazioni **completamente statiche in standby** (`0` loop `requestAnimationFrame` a riposo) che si attivano solo durante scansioni, test, download o grafi reali.
-- **Altre sezioni:** `Immagini`, `Video`, `Clona un sito`, **`Benchmark` (suite unificata Arena + Benchmark)**, `Log`, `Impostazioni` + **Zoom globale fluido `70%–150%`** (`Ctrl +/-/0` e `Ctrl + rotella`).
+- **Pannelli Contestuali Dedicati (Activity-Gated):** ogni sezione ha il proprio pannello destro dedicato — `Silicon Scan` (Hardware), `Tensor Bench` (Modelli), **`Regia 3D`** (Studio 3D), **`Benchmark Radar`** (Benchmark), `Flusso Dati` (Download), `Sinapsi D+` (Memoria), `Telemetria` (Chat) — con animazioni **completamente statiche in standby** (`0` loop `requestAnimationFrame` a riposo) che si attivano solo durante scansioni, pipeline 3D, test, download o grafi reali.
+- **Altre sezioni:** **`Studio 3D`** (pipeline 3D automatizzata completa), `Immagini`, `Video`, `Clona un sito`, **`Benchmark` (suite unificata Arena + Benchmark)**, `Log`, `Impostazioni` + **Zoom globale fluido `70%–150%`** (`Ctrl +/-/0` e `Ctrl + rotella`) + badge versione dinamico (`AppVersion`).
 
 ---
 
@@ -117,7 +118,8 @@ Implementato in [`prism_core/`](prism_core/) e montato sul sidecar unico:
 - **Download Manager Resumable + Disk-Safety Gate (`downloads.py`):** download HTTP chunked con `Range` resume, pausa/riprendi/annulla e **blocco obbligatorio di sicurezza disco** (riserva minima **15 GiB** liberi sul volume target).
 - **Smart VRAM Gateway & Anti-Spill (`gateway.py`):** apprende la retta empirica `VRAM(ctx) = intercept + slope · ctx` via regressione OLS per ogni modello, monitora lo spill GPU→RAM Windows tramite `spill_probe` e applica protezione automatica two-strike per impedire crolli di velocità.
 - **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`read_file`, `write_file`, `list_files`, `search_code`, `run_tests`, `git_status`, `git_diff`, `run_shell`). Le azioni in scrittura o shell mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta) e registrano automaticamente pattern **Error → Fix** in Sistema D+.
-- **Headless Blender + Visual Review & Sculta 3D pure-Rust (`blender_headless.py`, `sculta_engine.py`, `blender.rs`):** supporto Blender live/headless (`Scene.blend`, `wir_*`, preview PNG) affiancato dal motore nativo **`Sculta 3D` (`Sculta-Pipe` → `.glb` watertight + studio PNG 4-viste + lint `--critique` in ~15 ms a 0 VRAM)**, disponibile come tool agentico (`sculta_spec`, `sculta_eval`). Auto-rilevamento della build `llama.cpp` più recente (`v1.2.0+`).
+- **Model Auto-Tune (`autotune.py`):** testa combinazioni reali di GPU layers, KV-cache (`q8_0`/`q4_0`/`f16`), Flash Attention, context window e draft DFlash/speculativo direttamente sul proprio hardware, rileva lo spill VRAM→RAM e salva il profilo ottimale in SQLite (`model_autotune_profiles`).
+- **Headless Blender + Visual Review, Sculta 3D & Bob CLI (`blender_headless.py`, `sculta_engine.py`, `bob_engine.py`, `blender.rs`):** supporto Blender live/headless (`Scene.blend`, `wir_*`, preview PNG) affiancato dai motori pure-Rust **`Sculta 3D`** (`Sculta-Pipe` → `.glb` watertight + studio PNG 4-viste + lint `--critique` in ~15 ms a 0 VRAM) e **`Bob 3D`** (`bob_spec`, `bob_eval` tramite sidecar/WSL). Auto-rilevamento della build `llama.cpp` più recente (`v1.2.0+`).
 - **Skill del progetto:** Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
 - **Cloud DPAPI Vault (`cloud.py`):** cifratura locale delle chiavi API (OpenAI, Anthropic, Gemini, OpenRouter, Groq) tramite **Windows DPAPI** (`CryptProtectData` / `CryptUnprotectData`), test connessione e routing chat cloud a `0 VRAM`.
 
@@ -143,6 +145,21 @@ Fonde **Arena** e **Benchmark** in un'unica suite di valutazione deterministica 
 - **Classifica Automatica Multi-Modello, Duello 1v1 & Export Desktop:**
   - Aprendo **Benchmark** tutti i modelli testati sullo stesso profilo (`Lampo 8 task`, `Solo 3D 7 task`, `Standard 16 task`, `Mostro 26 task`) vengono confrontati automaticamente su **Podio**, **Radar 8 Pilastri**, **Frontiera Pareto (Velocità vs Qualità)**, **Galleria 3D** (con voto umano 1–5 stelle) e **Duello 1v1 & Laboratorio Quantizzazioni** (Bootstrap 95% IC, McNemar, Holm-Bonferroni).
   - **Storico pulito** con le sole scansioni reali per modello e **salvataggio nativo desktop** (`HTML`, `Markdown`, `CSV`, `JSON`) con dialogo Salva di Windows, *Apri file* e *Mostra in Explorer*.
+
+---
+
+### 5. Studio 3D Automatizzato (`prism_core/studio3d.py`, `Studio3DWorkspace.tsx`, `PrismStudioViewport.tsx`)
+
+Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l'intera pipeline 3D dalla creazione al render finale con controlli minimali (stile, modalità **Sculpting / Box Modeling / CAD**, skill card e foto di riferimento `1..N`):
+
+- **Viewport Real-Time Three.js a Zero-Base64:** trasferimento binario diretto `.glb`/`.png` via comando Rust `core_binary` (`ArrayBuffer`), hot-swap della geometria preservando la camera utente, rilascio completo della memoria WebGL (`.dispose()`), viste **PBR Live / Clay / Wireframe / Final Render / Split Compare**, `THREE.SkeletonHelper`, clip NLA e turntable activity-gated (`0` RAF a riposo).
+- **Bridge Blender 5.3 Dual-Mode & Sicurezza:** supporta **Live Mode (`mcp-for-blender` `127.0.0.1:9876`)** e **Headless Mode (`blender -b`)** con validatore AST (`BLENDER_MCP_SAFE_MODE`), Exclusive GPU Lease con scaricamento automatico dell'LLM/VLM e pulizia dell'intero albero processi in `finally`.
+- **CAD Parametrico 0-VRAM (`solidcraft_engine.py`):** adattatore pure-Rust `solidcraft-cli` (CLI + MCP JSON-RPC 2.0, MIT/Apache-2.0) a **0 GiB VRAM** con export `.glb` / `.step` / `.stl` / `.blend` (affiancato dal flusso B-Rep FreeCAD `/v1/cad3d/*`).
+- **Runtime AI Isolati (`uv`) & Auto-Rigging (`studio3d_runtimes.py`, `neural_3d.py`, `rigging_3d.py`):** ambienti separati sotto `app_local_data_dir()/runtimes/studio3d/` protetti da **Disk-Safety Gate (15 GiB)** e consenso licenze esplicito:
+  - **MapAnything** (`facebook/map-anything-apache`, Apache-2.0, CUDA + macOS MPS) con conversione verificata OpenCV → glTF Y-up → Blender Z-up (`det = +1`).
+  - **Hunyuan3D-2.1** opzionale con esecuzione sequenziale **2-Stage** (`Shape PID A` → exit → `Paint --low-vram PID B` → exit) per restare entro 16 GiB VRAM.
+  - **UniRig** (MIT, Python 3.11 + fallback `--use-sdpa`) + **fallback Auto-Rigging nativo Blender 5.3** (15 ossa umanoide bipede o prop articolato, skin weights normalizzati, export atomico `rigged.fbx` e animazioni NLA `TPose` / `Idle_Breath`).
+- **Memoria `Sistema D+`, Vision Critic & `Regia 3D`:** contesto di progetto persistito in `Sistema D+`, revisione visiva multi-vista con limite rigoroso di `2` passaggi (`MAX_CRITIC_PASSES = 2`), pannello destro dedicato **`Regia 3D`** ed export multi-formato (`.glb`, `.blend`, `.fbx`, `.step`, `.stl`).
 
 ---
 
@@ -207,10 +224,10 @@ npm --prefix desktop run tauri build -- --no-bundle
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (42/42 test: Sistema D+, infrastruttura, sidecar auth, Prism Core, Monster Benchmark Suite, Agent E2E, Blender)
+# Suite completa Python (81 test su 16 file: Sistema D+, Prism Core, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ -v
 
-# Suite completa Frontend (37/37 test: memory, core, bench, decoder, media, nav, atlas, i18n)
+# Suite completa Frontend (40 test su 9 file: memory, core, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
 # Benchmark comparativo 65 turni (Sistemi A, B, C, D+)
@@ -235,5 +252,7 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Architettura completa, sicurezza, igiene VRAM, UI e mappa integrale dei moduli.
 - [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Motore di memoria persistente multi-architettura (`A / B / C / D+`) e KV-Cache.
-- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i 65 endpoint REST loopback e dei 35 comandi Tauri IPC.
+- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **103 endpoint REST** loopback e dei **38 comandi Tauri IPC**.
+- [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
+- [`docs/RELEASE_v0.6.0.md`](docs/RELEASE_v0.6.0.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.6.0 e cronologia versioni.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.
