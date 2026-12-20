@@ -160,6 +160,16 @@ impl MemorySidecar {
         let python_bin = env::var("PRISM_PYTHON")
             .ok()
             .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                app.path().app_local_data_dir().ok().and_then(|dir| {
+                    let cand = if cfg!(windows) {
+                        dir.join("venv").join("Scripts").join("python.exe")
+                    } else {
+                        dir.join("venv").join("bin").join("python")
+                    };
+                    cand.is_file().then(|| cand.to_string_lossy().to_string())
+                })
+            })
             .unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
 
         let mut cmd = Command::new(&python_bin);

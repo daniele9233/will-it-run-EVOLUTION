@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.1 · 20 dicembre 2026
+
+- **Modalità attivabile Elephant-Goldfish Model (EGM · Apache-2.0)**. Nuovo toggle **Goldfish EGM** (`OFF` scuro → `ON` acceso luminoso) in Chat ispirato a `google/elephant-goldfish-model`: fase **Elephant** con memoria `Sistema D+` per redigere la specifica tecnica + 1–2 passaggi **Goldfish** stateless a memoria zero sullo stesso modello (**0 MB VRAM extra**) per intercettare blind spot, edge case e rischi prima dell'esecuzione dei tool.
+- **Audit Drift Doc/Codice (`/v1/egm/drift`)**. Controllo 1-clic nel pannello Goldfish EGM per verificare allineamento versioni, rotte HTTP duplicate e copertura di `docs/API_REFERENCE.md`.
+- **Auto-discovery venv sidecar (`memory.rs`)**. Fallback automatico a `app_local_data_dir()/venv` per l'avvio del sidecar Python senza dipendere dal `PATH` globale.
+
+[Note di rilascio v0.7.1](docs/RELEASE_v0.7.1.md).
+
 ## v0.7.0 · 20 dicembre 2026
 
 - **Computer Use 2.0 Nativo (0 MB VRAM · Zero Docker/WSL2)**. Browser CDP isolato pure-Python (WebSocket RFC 6455, `Accessibility.getFullAXTree`, profilo `prism-browser`, background senza rubare il mouse), Desktop Accessibility Controller (Windows UI Automation + Win32 `PrintWindow`/`SendInput` e astrazione macOS AX), renderer **Set-of-Mark pure-Python** senza `PIL`, **11 rotte `/v1/computer/*`**, **14 tool agentici** (`browser_*`, `desktop_*`) e **2 nuovi comandi IPC Rust** (`computer_list_windows`, `computer_cursor_pos`).

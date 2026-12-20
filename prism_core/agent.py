@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from memory_engine.extractor import repair_and_parse_json
 
-from . import blender_headless, bob_engine, computer_use, sculta_engine
+from . import blender_headless, bob_engine, computer_use, egm, sculta_engine
 from .agent_stream import completion_error, read_completion
 from .cloud import CloudProviderId, CloudVault
 from .paths import default_models_dir, redact_text
@@ -63,6 +63,7 @@ class AgentRunResponse(BaseModel):
     decode_tps: float | None = None
     cost_usd: float = 0.0
     visual_review_passes: int = 0
+    egm_report: dict[str, Any] | None = None
     error: str | None = None
 
 
@@ -115,6 +116,7 @@ class _SavedAgentRun:
         self.last_preview_data_url: str | None = None
         self.last_scene_path: str | None = None
         self.visual_review_passes = 0
+        self.egm_report: dict[str, Any] | None = None
         self.created_at = time.time()
 
 
@@ -621,6 +623,7 @@ class AgentOrchestrator:
                     completion_tokens=run.completion_tokens,
                     cost_usd=round(run.cost_usd, 6),
                     visual_review_passes=run.visual_review_passes,
+                    egm_report=run.egm_report,
                 )
 
             run.messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
@@ -761,6 +764,8 @@ class AgentOrchestrator:
         enable_tools: bool = True,
         include_blender: bool = False,
         include_computer_use: bool = False,
+        enable_egm: bool = False,
+        egm_passes: int = 1,
         visual_review: bool = False,
         vision_capable: bool = False,
         trust_session: bool = False,
@@ -838,7 +843,81 @@ class AgentOrchestrator:
         if progress_id:
             run.progress = _Progress()
             run.model_spec = {**model_spec, "_progress": run.progress}
-        return self._tracked(run, lambda: self._continue_loop(run))
+
+        def _execute() -> AgentRunResponse:
+            if enable_egm and last_user.strip():
+                try:
+                    if run.progress:
+                        run.progress.update({"tool": "egm_elephant_spec"})
+                    mem_ctx = ""
+                    if self.memory_pool is not None:
+                        try:
+                            eng = self.memory_pool.get(session_id, project_key=project_key)
+                            mem_ctx = eng.retrieve(last_user, token_budget=700).formatted_prompt_block or ""
+                        except Exception:
+                            mem_ctx = ""
+                    ws_files = "\n".join(
+                        sorted(
+                            p.relative_to(ws).as_posix()
+                            for p in ws.iterdir()
+                            if not p.name.startswith(".")
+                        )[:80]
+                    )
+                    report = egm.run_egm_pipeline(
+                        lambda m: self._call_llm(run.model_spec, m, None),
+                        user_request=last_user,
+                        workspace_inventory=ws_files,
+                        memory_context=mem_ctx,
+                        passes=max(1, min(2, int(egm_passes))),
+                    )
+                    run.egm_report = report
+                    run.prompt_tokens += int(report.get("prompt_tokens") or 0)
+                    run.completion_tokens += int(report.get("completion_tokens") or 0)
+                    run.cost_usd += float(report.get("cost_usd") or 0.0)
+                    run.steps.append(
+                        AgentStepTrace(
+                            step=0,
+                            tool="egm_elephant_spec",
+                            arguments={"mode": "elephant"},
+                            risk="low",
+                            status="executed",
+                            output=str(report.get("spec_md") or "")[:3000],
+                            duration_ms=float(report.get("elephant_ms") or 0.0),
+                        )
+                    )
+                    for idx_r, rv in enumerate(report.get("reviews") or [], 1):
+                        run.steps.append(
+                            AgentStepTrace(
+                                step=0,
+                                tool="egm_goldfish_review",
+                                arguments={"pass": idx_r, "perspective": rv.get("perspective", "spec_audit")},
+                                risk="low",
+                                status="executed",
+                                output=json.dumps(rv, ensure_ascii=False)[:3000],
+                                duration_ms=float(rv.get("duration_ms") or 0.0),
+                            )
+                        )
+                    self._publish_steps(run)
+                    handoff = str(report.get("handoff_block") or "").strip()
+                    if handoff:
+                        if run.messages and run.messages[0].get("role") == "system":
+                            run.messages[0]["content"] = f"{run.messages[0]['content']}\n\n{handoff}"
+                        else:
+                            run.messages.insert(0, {"role": "system", "content": handoff})
+                except Exception as exc:
+                    run.steps.append(
+                        AgentStepTrace(
+                            step=0,
+                            tool="egm_goldfish_review",
+                            arguments={},
+                            risk="low",
+                            status="error",
+                            output=f"EGM fallback (procedo direttamente): {redact_text(str(exc))}",
+                        )
+                    )
+            return self._continue_loop(run)
+
+        return self._tracked(run, _execute)
 
     def resume_turn(
         self,

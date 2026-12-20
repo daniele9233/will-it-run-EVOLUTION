@@ -2,7 +2,7 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate:** **114 endpoint HTTP** (`12` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **40 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **115 endpoint HTTP** (`12` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0 + `1` Goldfish EGM) e **40 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -27,9 +27,9 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D & Computer Use 2.0 (102 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 & EGM (103 rotte)
 
-Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte), [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte) e [`prism_core/egm.py`](../prism_core/egm.py) (`1` rotta):
 
 ### Hardware & Benchmark Reali
 | Metodo | Endpoint | Descrizione |
@@ -144,6 +144,14 @@ Montato su `/v1/computer/*` da [`prism_core/routes.py`](../prism_core/routes.py)
 | `POST` | `/v1/computer/desktop/action` | Esegue `snapshot` UIA/AX, `focus`, `click`, `type`, `hotkey`, `screenshot`, `som`, `set_focus_lock` o `clear_focus_lock` |
 | `GET` | `/v1/computer/artifact` | Restituisce screenshot PNG / overlay Set-of-Mark (`?path=...`) tramite `core_binary` |
 | `GET` | `/v1/computer/audit` | Restituisce il registro audit redatto (`audit.jsonl`, zero password/segreti) |
+
+### Elephant-Goldfish Model (EGM · `prism_core/egm.py` · 1 rotta + modalità agente · Apache-2.0)
+
+Ispirato a `google/elephant-goldfish-model` (Apache-2.0). Integrato in `POST /v1/agent/turn` tramite `enable_egm: true` e `egm_passes: 1|2` (**0 MB VRAM extra**: riusa il modello già caricato con una fase *Elephant Spec* + revisione stateless *Goldfish* a memoria zero).
+
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `POST` | `/v1/egm/drift` | Esegue l'audit deterministico doc-vs-codice sul workspace (allineamento versioni, rotte duplicate, endpoint/IPC non documentati) |
 
 ### Bob 3D CLI (Tool Agentici · v0.6.0)
 

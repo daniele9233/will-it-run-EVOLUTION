@@ -996,6 +996,29 @@ export async function ensureLocalRuntime(
   });
 }
 
+export interface EgmDriftFinding {
+  severity: "low" | "medium" | "high";
+  kind: string;
+  detail: string;
+}
+
+export interface EgmDriftReport {
+  ok: boolean;
+  workspace?: string;
+  versions?: Record<string, string>;
+  route_count?: number;
+  duplicate_route_count?: number;
+  ipc_count?: number;
+  drift_count?: number;
+  status?: "clean" | "drift_detected";
+  findings: EgmDriftFinding[];
+  error?: string;
+}
+
+export async function runEgmDriftAudit(workspace: string): Promise<EgmDriftReport> {
+  return coreRequest<EgmDriftReport>("POST", "/v1/egm/drift", { workspace });
+}
+
 export async function runAgentTurn(req: {
   session_id: string;
   project_key: string;
@@ -1005,6 +1028,8 @@ export async function runAgentTurn(req: {
   enable_tools: boolean;
   include_blender: boolean;
   include_computer_use?: boolean;
+  enable_egm?: boolean;
+  egm_passes?: number;
   visual_review: boolean;
   vision_capable: boolean;
   trust_session?: boolean;

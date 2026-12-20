@@ -682,3 +682,13 @@ Stop browser ||| Ferma browser
 Isolated CDP browser stopped. ||| Browser CDP isolato arrestato.
 Desktop UIA snapshot ||| Snapshot Desktop UIA
 Compact Action Tree (0 VRAM) ||| Action Tree compatto (0 VRAM)
+Goldfish EGM ||| Goldfish EGM
+Elephant-Goldfish Mode: ON ||| Modalità Elephant-Goldfish: ON
+Elephant-Goldfish Mode: OFF ||| Modalità Elephant-Goldfish: OFF
+Goldfish review passes ||| Passaggi revisione Goldfish
+1 Goldfish pass (Spec Audit) ||| 1 passaggio Goldfish (Audit Specifica)
+2 Goldfish passes (Spec + Security/Edge) ||| 2 passaggi Goldfish (Specifica + Sicurezza/Edge)
+Audit Doc/Code Drift ||| Audit Drift Doc/Codice
+Drift detected: {count} findings. ||| Drift rilevato: {count} segnalazioni.
+No doc-vs-code drift detected. ||| Nessun drift doc/codice rilevato.
+Workspace aligned: {routes} routes, {ipc} IPC commands. ||| Workspace allineato: {routes} rotte, {ipc} comandi IPC.

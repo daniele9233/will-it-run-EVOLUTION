@@ -17,8 +17,8 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
    - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
    - Espone **40 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **114 endpoint HTTP** (`113` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
-   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop, Tools con Sculta, Bob e **Computer Use 2.0 CDP/UIA/SoM**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **115 endpoint HTTP** (`114` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
+   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **Goldfish EGM**, Tools con Sculta, Bob e **Computer Use 2.0 CDP/UIA/SoM**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
 
 ---
 
@@ -123,7 +123,8 @@ will-it-run-EVOLUTION/
 ├── assets/
 │   ├── prism-v0.5.1.svg                   # Copertina release v0.5.1
 │   ├── prism-v0.6.0.svg                   # Copertina release v0.6.0
-│   └── prism-v0.7.0.svg                   # Copertina release v0.7.0
+│   ├── prism-v0.7.0.svg                   # Copertina release v0.7.0
+│   └── prism-v0.7.1.svg                   # Copertina release v0.7.1
 ├── benchmark_memory.py                    # Benchmark comparativo 65 turni (A vs B vs C vs D+)
 ├── benchmark_ultra_long.py                # Stress-test contesti ultra-lunghi (Blender + Codebase)
 ├── stress_suite_d_plus.py                 # 6 Torture Suite estreme Sistema D+ (fino a 157K token)
@@ -132,10 +133,11 @@ will-it-run-EVOLUTION/
 ├── docs/
 │   ├── ARCHITECTURE.md                    # Questo documento
 │   ├── MEMORY_ENGINE.md                   # Deep-dive Sistema A / B / C / D+ e KV-Cache
-│   ├── API_REFERENCE.md                   # Riferimento completo 114 rotte HTTP + 40 comandi IPC
+│   ├── API_REFERENCE.md                   # Riferimento completo 115 rotte HTTP + 40 comandi IPC
 │   ├── RELEASE_v0.5.1.md                  # Note di rilascio v0.5.1 (Muse Glimmer, Chat, CAD3D)
 │   ├── RELEASE_v0.6.0.md                  # Note di rilascio v0.6.0 (Studio 3D M1–M4, Auto-Tune, Bob)
-│   └── RELEASE_v0.7.0.md                  # Note di rilascio v0.7.0 (Computer Use 2.0 Nativo + Build Windows)
+│   ├── RELEASE_v0.7.0.md                  # Note di rilascio v0.7.0 (Computer Use 2.0 Nativo + Build Windows)
+│   └── RELEASE_v0.7.1.md                  # Note di rilascio v0.7.1 (Modalità attivabile Goldfish EGM)
 ├── memory_engine/                         # Motore di memoria persistente multi-architettura
 │   ├── types.py                           # Modelli Pydantic v2 (ActiveTaskState, Bundle, GraphEvent)
 │   ├── storage.py                         # SQLite WAL + FTS5 + Vector BLOBs + Grafo bi-temporale
@@ -186,10 +188,11 @@ will-it-run-EVOLUTION/
 │   │   └── store.py & service.py          # Persistenza SQLite, Classifica Automatica Globale e file save/open
 │   ├── computer_use.py                    # Computer Use 2.0 Nativo (11 rotte /v1/computer/*, CDP, UIA/AX, Focus Lock, Kill-Switch)
 │   ├── computer_use_som.py                # Codec PNG & Set-of-Mark pure-Python (0 PIL, 0 MB VRAM)
-│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 102)
-│   └── tests/                             # 70 test unitari ed E2E (13 file, inclusi 6 test Computer Use 2.0 e 19 Studio 3D)
+│   ├── egm.py                             # Modalità attivabile Elephant-Goldfish (Spec + Review stateless + /v1/egm/drift)
+│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 + egm/1 = 103)
+│   └── tests/                             # 74 test unitari ed E2E (14 file, inclusi EGM, Computer Use 2.0 e Studio 3D)
 └── desktop/                               # App Desktop Tauri 2 + React 19
-    ├── package.json & pack.mjs            # Dipendenze (v0.7.0) e bundler offline
+    ├── package.json & pack.mjs            # Dipendenze (v0.7.1) e bundler offline
     ├── src/
     │   ├── App.tsx & main.tsx             # Root app, routing 15 sezioni, drag&drop universale, zoom
     │   ├── components/
@@ -212,9 +215,9 @@ will-it-run-EVOLUTION/
     │   │   ├── WorkspaceBody.tsx          # Dispatcher 15 sezioni (Studio 3D, Memoria, Benchmark unificato, Log, ecc.)
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
     │   ├── lib/                           # Client IPC, computerUse, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 43 test Vitest (10 file)
-    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 541 stringhe)
+    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 551 stringhe)
     └── src-tauri/
-        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.7.0)
+        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.7.1)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
         └── src/
             ├── main.rs                    # Entrypoint Tauri + registrazione 40 comandi IPC + shutdown

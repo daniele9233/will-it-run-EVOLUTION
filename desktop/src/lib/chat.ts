@@ -671,6 +671,20 @@ export function useChat(open: boolean) {
     setComputerUseEnabledState(next);
     try { localStorage.setItem("prism.computerUse.v2", next ? "1" : "0"); } catch { /* ignore */ }
   }
+  const [egmEnabled, setEgmEnabledState] = useState<boolean>(() => {
+    try { return localStorage.getItem("prism.egm.enabled") === "1"; } catch { return false; }
+  });
+  const [egmPasses, setEgmPassesState] = useState<1 | 2>(() => {
+    try { return localStorage.getItem("prism.egm.passes") === "2" ? 2 : 1; } catch { return 1; }
+  });
+  function setEgmEnabled(next: boolean) {
+    setEgmEnabledState(next);
+    try { localStorage.setItem("prism.egm.enabled", next ? "1" : "0"); } catch { /* ignore */ }
+  }
+  function setEgmPasses(next: 1 | 2) {
+    setEgmPassesState(next);
+    try { localStorage.setItem("prism.egm.passes", String(next)); } catch { /* ignore */ }
+  }
   const [memoryEngine, setMemoryEngineState] = useState<MemoryEngineChoice>(loadMemoryEngine);
   const [memoryTokenBudget, setMemoryTokenBudgetState] = useState<number>(() => {
     const saved = loadNumber(memoryBudgetKey, 1600);
@@ -1502,7 +1516,7 @@ export function useChat(open: boolean) {
 
       const projectContext = sources.join("\n\n").slice(0, 48000);
       const workspace = turnProject?.source.kind === "folder" ? turnProject.source.location : null;
-      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || computerUseEnabled);
+      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || computerUseEnabled || egmEnabled);
       if (useAgentPipeline) {
         handledByAgent = true;
         const startedAt = performance.now();
@@ -1558,6 +1572,8 @@ export function useChat(open: boolean) {
           enable_tools: !!workspace || computerUseEnabled,
           include_blender: includeBlender,
           include_computer_use: computerUseEnabled,
+          enable_egm: egmEnabled,
+          egm_passes: egmPasses,
           visual_review: false,
           vision_capable: visionFor(model),
           max_steps: 12,
@@ -1959,6 +1975,7 @@ export function useChat(open: boolean) {
     contextUsage, idleUnloadMinutes, setIdleUnloadMinutes, runtimeStatus, unloadModel, liveTrace,
     savedArtifacts, exportLastAsPdf, openSavedFile, revealInExplorer, runFolderPython,
     computerResults, pendingPcCommand, runComputerAction, computerUseEnabled, setComputerUseEnabled,
+    egmEnabled, setEgmEnabled, egmPasses, setEgmPasses,
     memoryEngine, setMemoryEngine, memoryTokenBudget, setMemoryTokenBudget, memoryProjectKey,
     lastMemoryBundle, liveGraphEvent, memoryInspectState, memoryBusy,
     consolidateMemory, refreshMemoryState, mutateGraphEntity,
