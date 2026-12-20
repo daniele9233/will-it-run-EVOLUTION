@@ -3,6 +3,7 @@ import { Home, LayoutGrid, PanelLeft, Upload, ZoomIn, ZoomOut } from "lucide-rea
 import { pages, sections, type Workspace } from "../lib/nav";
 import { type Lang, t } from "../lib/i18n";
 import { chatWorking, formatContextLabel, nativeChat, type LocalChatState } from "../lib/chat";
+import { AppVersion } from "./AppVersion";
 import { getHardwareLive, type LiveTelemetry } from "../lib/core";
 import { ChatSidebar } from "./ChatSidebar";
 import { PixelLogo } from "./PixelLogo";
@@ -216,6 +217,7 @@ export function Terminal(w: PanelProps) {
     <nav className="terminal-nav" ref={nav}>{pages.map(p=>
       <button key={p} aria-current={p===w.page?"page":undefined} onClick={()=>w.go(p)}>{labels[p]}</button>)}
     </nav>
+    <AppVersion/>
   </div>
  </main>
 }

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title description">
+  <title id="title">Kikkoderiso Prism v0.6.0 — Studio 3D</title>
+  <desc id="description">La scritta Prism v0.6.0 accanto a un prisma geometrico verde su griglia 3D in fondo antracite.</desc>
+  <defs>
+    <linearGradient id="face" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#d6f896"/>
+      <stop offset="1" stop-color="#5a7a48"/>
+    </linearGradient>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <path d="M30 0H0V30" fill="none" stroke="#90a683" stroke-opacity=".14"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="420" rx="28" fill="#101311"/>
+  <rect x="650" y="34" width="516" height="352" rx="16" fill="url(#grid)" stroke="#333f35"/>
+  <path d="M760 294 883 105 1020 299Z" fill="url(#face)" fill-opacity=".72"/>
+  <path d="M883 105 972 74 1108 267 1020 299Z" fill="#253b2d" stroke="#bce283" stroke-width="2"/>
+  <path d="M760 294 883 105 1020 299Z" fill="none" stroke="#e1f6b6" stroke-width="3"/>
+  <path d="m883 105 38 134 99 60m-260-5 161-55 187 28" fill="none" stroke="#e1f6b6" stroke-opacity=".64" stroke-width="1.5"/>
+  <text x="70" y="128" fill="#b9c9b2" font-family="monospace" font-size="24" letter-spacing="5">KIKKODERISO</text>
+  <text x="63" y="232" fill="#f3f4e9" font-family="monospace" font-size="108" font-weight="700">PRISM</text>
+  <text x="73" y="302" fill="#d6f896" font-family="monospace" font-size="36">v0.6.0</text>
+  <text x="73" y="344" fill="#9eb295" font-family="monospace" font-size="20" letter-spacing="2">STUDIO 3D · AUTOTUNE · RIGGING</text>
+</svg>

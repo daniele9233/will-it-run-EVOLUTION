@@ -20,6 +20,7 @@ docs/*
 !docs/MEMORY_ENGINE.md
 !docs/API_REFERENCE.md
 !docs/RELEASE_v0.5.1.md
+!docs/RELEASE_v0.6.0.md
 
 # Large local preview recordings, caches, databases & secrets
 *.mp4

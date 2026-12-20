@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { t } from "../lib/i18n";
+import { AppVersion } from "./AppVersion";
 import "./boot.css";
 
 type Pt = readonly [number, number];
@@ -653,6 +654,7 @@ export function Boot({ onDone }: { onDone: () => void }) {
           {t("Enter")}
         </button>
       </div>
+      <AppVersion/>
     </div>
   );
 }

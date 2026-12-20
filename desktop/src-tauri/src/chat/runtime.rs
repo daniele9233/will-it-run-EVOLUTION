@@ -1,9 +1,110 @@
 use std::{fs, net::TcpListener, path::{Path, PathBuf}, process::Stdio, time::Duration};
 
+use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
 pub const MODEL_ALIAS: &str = "prism-local";
 pub const DEFAULT_CTX_SIZE: u32 = 131_072;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchConfig {
+    pub gpu_layers: String,
+    pub kv_cache: String,
+    pub flash_attn: String,
+    pub ctx_size: u32,
+    pub draft_model: Option<PathBuf>,
+    pub spec_type: String,
+    pub spec_draft_n_max: u32,
+    pub from_autotune: bool,
+}
+
+impl LaunchConfig {
+    pub fn sanitize_gpu_layers(raw: &str) -> String {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if trimmed == "auto" || trimmed == "all" {
+            return trimmed;
+        }
+        if let Ok(n) = trimmed.parse::<u32>() {
+            return n.min(999).to_string();
+        }
+        "auto".to_owned()
+    }
+
+    pub fn sanitize_kv_cache(raw: &str) -> String {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "q4_0" => "q4_0".to_owned(),
+            "f16" => "f16".to_owned(),
+            _ => "q8_0".to_owned(),
+        }
+    }
+
+    pub fn sanitize_flash_attn(raw: &str) -> String {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "on" => "on".to_owned(),
+            "off" => "off".to_owned(),
+            _ => "auto".to_owned(),
+        }
+    }
+
+    pub fn sanitize_spec_type(raw: &str) -> String {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "draft-dflash" => "draft-dflash".to_owned(),
+            "draft-simple" => "draft-simple".to_owned(),
+            "draft-mtp" => "draft-mtp".to_owned(),
+            _ => "none".to_owned(),
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        self.gpu_layers = Self::sanitize_gpu_layers(&self.gpu_layers);
+        self.kv_cache = Self::sanitize_kv_cache(&self.kv_cache);
+        self.flash_attn = Self::sanitize_flash_attn(&self.flash_attn);
+        self.ctx_size = self.ctx_size.clamp(4096, 262_144);
+        self.spec_type = Self::sanitize_spec_type(&self.spec_type);
+        self.spec_draft_n_max = self.spec_draft_n_max.clamp(1, 16);
+        if self.spec_type == "none" {
+            self.draft_model = None;
+        } else if self.spec_type != "draft-mtp" && self.draft_model.is_none() {
+            self.spec_type = "none".to_owned();
+        }
+        self
+    }
+
+    pub fn summary(&self) -> String {
+        let gpu_tag = match self.gpu_layers.as_str() {
+            "auto" => "GPU auto".to_owned(),
+            "all" => "GPU 100%".to_owned(),
+            n => format!("GPU {n}L"),
+        };
+        let ctx_tag = if self.ctx_size >= 1024 {
+            format!("{}K", self.ctx_size / 1024)
+        } else {
+            self.ctx_size.to_string()
+        };
+        let mut parts = vec![
+            gpu_tag,
+            format!("KV {}", self.kv_cache),
+            format!("FA {}", self.flash_attn),
+            format!("Ctx {ctx_tag}"),
+        ];
+        if self.spec_type != "none" {
+            let label = self
+                .draft_model
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str())
+                .unwrap_or(&self.spec_type);
+            let short = if label.len() > 20 {
+                format!("{}…", &label[..18])
+            } else {
+                label.to_owned()
+            };
+            parts.push(format!("Draft {short}"));
+        }
+        parts.join(" · ")
+    }
+}
 
 #[derive(Clone)]
 pub struct Endpoint {
@@ -29,6 +130,7 @@ pub struct Runtime {
     pub requested_ctx: u32,
     pub projector: Option<PathBuf>,
     pub draft_model: Option<PathBuf>,
+    pub launch_config: LaunchConfig,
     pub actual_ctx: Option<u32>,
     pub supports_logprobs: bool,
     pub endpoint: Endpoint,
@@ -65,8 +167,9 @@ impl Runtime {
         }
     }
 
-    pub fn spawn(executable: &Path, model: PathBuf, projector: Option<&Path>, draft: Option<&Path>, ctx_size: u32) -> Result<Self, String> {
-        let ctx = ctx_size.clamp(4096, 262_144);
+    pub fn spawn(executable: &Path, model: PathBuf, projector: Option<&Path>, config: LaunchConfig) -> Result<Self, String> {
+        let cfg = config.sanitized();
+        let ctx = cfg.ctx_size;
         let port = free_port()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
         let mut command = Command::new(executable);
@@ -86,37 +189,52 @@ impl Runtime {
                 "--alias", MODEL_ALIAS,
                 "--ctx-size", &ctx.to_string(),
                 "--parallel", "1",
-                "--flash-attn", "auto",
-                "--cache-type-k", "q8_0",
-                "--cache-type-v", "q8_0",
-                "--fit", "on",
-                "--fit-ctx", &fit_min,
+                "--flash-attn", &cfg.flash_attn,
+                "--cache-type-k", &cfg.kv_cache,
+                "--cache-type-v", &cfg.kv_cache,
                 "--reasoning-budget", "512",
                 "--no-webui",
             ])
             .env("LLAMA_API_KEY", &token)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .kill_on_drop(true);
+        if cfg.gpu_layers == "auto" {
+            command.args(["--fit", "on", "--fit-ctx", &fit_min]);
+        } else {
+            command.args(["--n-gpu-layers", &cfg.gpu_layers, "--fit", "off"]);
+        }
         if let Some(projector) = projector {
             command.arg("--mmproj").arg(projector);
         }
         if super::catalog::is_muse_glimmer_15(&model) {
             command.args(["--chat-template-kwargs", r#"{"reasoning_effort":"medium"}"#]);
         }
-        if let Some(draft) = draft {
-            command.arg("--model-draft").arg(draft)
-                .args(["--spec-type", "draft-dflash", "--spec-draft-n-max", "4"]);
+        if cfg.spec_type == "draft-mtp" {
+            command.args([
+                "--spec-type", "draft-mtp",
+                "--spec-draft-n-max", &cfg.spec_draft_n_max.to_string(),
+            ]);
+        } else if let Some(draft) = cfg.draft_model.as_deref() {
+            if cfg.spec_type != "none" {
+                command.arg("--model-draft").arg(draft).args([
+                    "--spec-type", &cfg.spec_type,
+                    "--spec-draft-n-max", &cfg.spec_draft_n_max.to_string(),
+                    "--n-gpu-layers-draft", "all",
+                ]);
+            }
         }
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         let child = command.spawn().map_err(|e| format!("Cannot start llama-server: {e}"))?;
+        let draft_model = cfg.draft_model.clone();
         Ok(Self {
             model,
             served_model: MODEL_ALIAS.to_owned(),
             ctx_size: ctx,
-            requested_ctx: ctx_size,
+            requested_ctx: ctx,
             projector: projector.map(Path::to_path_buf),
-            draft_model: draft.map(Path::to_path_buf),
+            draft_model,
+            launch_config: cfg,
             actual_ctx: None,
             supports_logprobs: true,
             child,
@@ -138,6 +256,7 @@ impl Runtime {
         dflash2_pack: Option<&Path>,
         dflash2_vocab: Option<&Path>,
         ctx_size: u32,
+        from_autotune: bool,
     ) -> Result<Self, String> {
         let ctx = ctx_size.clamp(8192, 131_072);
         let port = free_port()?;
@@ -199,6 +318,16 @@ impl Runtime {
             requested_ctx: ctx_size,
             projector: None,
             draft_model: None,
+            launch_config: LaunchConfig {
+                gpu_layers: "all".to_owned(),
+                kv_cache: "q8_0".to_owned(),
+                flash_attn: "on".to_owned(),
+                ctx_size: ctx,
+                draft_model: dflash2_pack.map(Path::to_path_buf),
+                spec_type: if dflash2_pack.is_some() { "draft-dflash".to_owned() } else { "none".to_owned() },
+                spec_draft_n_max: 4,
+                from_autotune,
+            },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
             child,
@@ -215,6 +344,7 @@ impl Runtime {
         models_dir: &Path,
         cwd: &Path,
         ctx_size: u32,
+        from_autotune: bool,
     ) -> Result<Self, String> {
         // qwen4_fast IQ3_XXS with SM89 prefill patch supports up to 128K (93.7% experts in VRAM).
         let ctx = ctx_size.clamp(4096, 131_072);
@@ -253,6 +383,16 @@ impl Runtime {
             requested_ctx: ctx_size,
             projector: None,
             draft_model: None,
+            launch_config: LaunchConfig {
+                gpu_layers: "all".to_owned(),
+                kv_cache: "q8_0".to_owned(),
+                flash_attn: "on".to_owned(),
+                ctx_size: ctx,
+                draft_model: None,
+                spec_type: "none".to_owned(),
+                spec_draft_n_max: 4,
+                from_autotune,
+            },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
             child,
@@ -270,4 +410,69 @@ pub fn local_client() -> reqwest::Client {
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(300))
         .build().expect("loopback HTTP client")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_config_sanitizes_untrusted_values() {
+        let cfg = LaunchConfig {
+            gpu_layers: "all --evil".into(),
+            kv_cache: "invalid".into(),
+            flash_attn: "weird".into(),
+            ctx_size: 1024,
+            draft_model: None,
+            spec_type: "draft-simple".into(),
+            spec_draft_n_max: 99,
+            from_autotune: true,
+        }
+        .sanitized();
+        assert_eq!(cfg.gpu_layers, "auto");
+        assert_eq!(cfg.kv_cache, "q8_0");
+        assert_eq!(cfg.flash_attn, "auto");
+        assert_eq!(cfg.ctx_size, 4096);
+        assert_eq!(cfg.spec_type, "none");
+        assert_eq!(cfg.spec_draft_n_max, 16);
+    }
+
+    #[test]
+    fn launch_config_preserves_valid_autotune_combo_and_summary() {
+        let cfg = LaunchConfig {
+            gpu_layers: "36".into(),
+            kv_cache: "q4_0".into(),
+            flash_attn: "on".into(),
+            ctx_size: 32768,
+            draft_model: Some(PathBuf::from("Qwen3-0.6B.gguf")),
+            spec_type: "draft-simple".into(),
+            spec_draft_n_max: 6,
+            from_autotune: true,
+        }
+        .sanitized();
+        assert_eq!(cfg.gpu_layers, "36");
+        assert_eq!(cfg.kv_cache, "q4_0");
+        assert_eq!(cfg.flash_attn, "on");
+        assert_eq!(cfg.ctx_size, 32768);
+        assert_eq!(cfg.spec_type, "draft-simple");
+        assert_eq!(cfg.spec_draft_n_max, 6);
+        assert_eq!(cfg.summary(), "GPU 36L · KV q4_0 · FA on · Ctx 32K · Draft Qwen3-0.6B");
+    }
+
+    #[test]
+    fn launch_config_allows_native_mtp_without_external_draft_file() {
+        let cfg = LaunchConfig {
+            gpu_layers: "all".into(),
+            kv_cache: "q8_0".into(),
+            flash_attn: "on".into(),
+            ctx_size: 16384,
+            draft_model: None,
+            spec_type: "draft-mtp".into(),
+            spec_draft_n_max: 4,
+            from_autotune: true,
+        }
+        .sanitized();
+        assert_eq!(cfg.spec_type, "draft-mtp");
+        assert_eq!(cfg.summary(), "GPU 100% · KV q8_0 · FA on · Ctx 16K · Draft draft-mtp");
+    }
 }

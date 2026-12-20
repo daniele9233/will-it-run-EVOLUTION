@@ -49,6 +49,12 @@
   pointer-events: none;
 }
 
+.kk-boot .app-version {
+  position: absolute;
+  right: clamp(12px, 2.2vw, 36px);
+  bottom: 1.1em;
+}
+
 button.kk-boot-enter {
   pointer-events: auto;
   font: 400 clamp(12px, 0.92vw, 15px)/1 Consolas, "Liberation Mono", monospace;

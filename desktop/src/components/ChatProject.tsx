@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { chatError, nativeChat, type LocalChatState, type ProjectSnapshot, type ProjectSource } from "../lib/chat";
 import { validAttachment, visualKind } from "../lib/chat-attachments";
 import { t } from "../lib/i18n";
+
 interface Repository {
   full_name: string;
   private: boolean;
@@ -13,7 +14,8 @@ interface Repository {
 
 export function ChatProject({ chat }: { chat: LocalChatState }) {
   const [selected, setSelected] = useState("");
-  const [panel, setPanel] = useState<"github" | null>(null);
+  const [panel, setPanel] = useState<"github" | "blender" | null>(null);
+  const [blenderEndpoint, setBlenderEndpoint] = useState("");
   const [repositories, setRepositories] = useState<Repository[] | null>(null);
   const [repository, setRepository] = useState("");
   const [githubFilter, setGithubFilter] = useState("");
@@ -32,6 +34,8 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
   const activeRepo = visibleRepos.some(item => item.full_name === repository) ? repository : visibleRepos[0]?.full_name ?? "";
   const last = chat.messages.at(-1);
   const response = last?.role === "assistant" ? last.content : "";
+  const blenderScript = [...response.matchAll(/^[ \t]*```(?:python|py)[ \t]*\r?\n([\s\S]+?)^[ \t]*```[ \t]*$/gim)]
+    .map(match => match[1]?.trim() ?? "").find(code => /\bimport bpy\b/.test(code));
   async function perform(task: () => Promise<void>) {
     setPending(true);
     setStatus("");
@@ -115,8 +119,43 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
       }}><FolderOpen/>{t("Choose project folder")}</button>
       {nativeChat && <>
         <button type="button" disabled={busy} onClick={showGithub} aria-expanded={panel === "github"}><GitFork/>GitHub</button>
+        <button type="button" disabled={busy} aria-expanded={panel === "blender"}
+          aria-pressed={chat.blender !== null} onClick={() => setPanel(panel === "blender" ? null : "blender")}>
+          Blender MCP
+        </button>
       </>}
     </div>
+    {panel === "blender" && <div className="chat-source-controls">
+      <form onSubmit={event => {
+        event.preventDefault();
+        void perform(async () => {
+          if (chat.blender !== null) {
+            chat.setBlender(null);
+            return;
+          }
+          const endpoint = blenderEndpoint.trim();
+          await invoke("blender_scene", { endpoint: endpoint || null });
+          chat.setBlender(endpoint);
+          setPanel(null);
+        });
+      }}>
+        <input aria-label="Blender MCP URL" value={blenderEndpoint} placeholder="BlenderMCP · 127.0.0.1:9876"
+          disabled={busy || chat.blender !== null} onChange={event => setBlenderEndpoint(event.target.value)}/>
+        <button type="submit" disabled={busy}>{t(chat.blender === null ? "Connect" : "Disconnect")}</button>
+      </form>
+    </div>}
+    {nativeChat && chat.blender !== null && blenderScript && <div className="chat-blender-ready">
+      <details className="chat-blender-script">
+        <summary>Python · Blender MCP</summary>
+        <pre>{blenderScript}</pre>
+      </details>
+      <div className="chat-blender-actions">
+        <button type="button" className="chat-blender-run" disabled={busy} onClick={() => void perform(async () => {
+          const result = await invoke<string>("blender_execute", { endpoint: chat.blender || null, code: blenderScript });
+          setStatus(result ? t("Blender returned: {result}", { result }) : t("Script executed in Blender."));
+        })}><Play/>{t("Run script in Blender")}</button>
+      </div>
+    </div>}
     {panel === "github" && <div className="chat-source-controls">
       {deviceCode && <div className="chat-github-code">
         <label htmlFor="github-device-code">{t("Enter this code on GitHub in the browser")}</label>

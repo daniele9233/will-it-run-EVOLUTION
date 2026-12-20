@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from memory_engine.extractor import repair_and_parse_json
 
-from . import blender_headless, sculta_engine
+from . import blender_headless, bob_engine, sculta_engine
 from .agent_stream import completion_error, read_completion
 from .cloud import CloudProviderId, CloudVault
 from .paths import default_models_dir, redact_text
@@ -398,6 +398,26 @@ class AgentOrchestrator:
                 preview_data_url=res.preview_data_url,
             )
 
+        if name in ("bob_spec", "bob_eval"):
+            saved = preview = None
+            ok = True
+            try:
+                if name == "bob_spec":
+                    out = bob_engine.spec(run.workspace)
+                else:
+                    result = bob_engine.evaluate(str(args.get("script") or ""), run.workspace,
+                                                 render=bool(args.get("render", True)))
+                    saved = run.last_scene_path = result["scene_path"]
+                    preview = run.last_preview_data_url = result["preview_data_url"]
+                    out = json.dumps({"saved": saved, "preview": result["preview_path"], "report": result["report"]},
+                                     ensure_ascii=False)
+            except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
+                ok = False
+                out = f"ERROR: {exc}"
+            return AgentStepTrace(step=run.step_index, tool=name, arguments=args, risk="low" if name == "bob_spec" else "medium",
+                                  status="executed" if ok else "error", output=out[:6000],
+                                  duration_ms=round((time.perf_counter() - t0) * 1000, 1), saved_file=saved, preview_data_url=preview)
+
         if name == "sculta_spec":
             sp = sculta_engine.get_spec(str(args.get("topic") or ""))
             return AgentStepTrace(
@@ -742,7 +762,7 @@ class AgentOrchestrator:
             all_tools = get_openai_tool_schemas(include_blender=True, include_memory=False)
             tools = [
                 t for t in all_tools
-                if t["function"]["name"].startswith("blender_") or t["function"]["name"] == "photoreal_3d_build"
+                if t["function"]["name"].startswith(("blender_", "bob_")) or t["function"]["name"] == "photoreal_3d_build"
             ]
         else:
             tools = []

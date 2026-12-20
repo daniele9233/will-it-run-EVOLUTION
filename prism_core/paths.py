@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -68,6 +69,20 @@ def default_models_dir() -> Path:
     fallback = prism_local_dir() / "models"
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback
+
+
+def model_library_roots(primary: Path) -> tuple[Path, ...]:
+    configured = os.environ.get("PRISM_MODEL_LIBRARIES")
+    if configured:
+        try:
+            libraries = json.loads(configured)
+            if Path(libraries["primary"]).resolve() == primary.resolve():
+                additional = Path(libraries["additional"]).resolve()
+                if additional != primary.resolve() and additional.is_dir():
+                    return primary, additional
+        except (KeyError, OSError, TypeError, ValueError):
+            pass
+    return (primary,)
 
 
 def core_db_path() -> Path:

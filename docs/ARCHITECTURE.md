@@ -22,6 +22,17 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 
 ---
 
+## Percorsi aggiunti nella v0.6.0
+
+| Flusso | Componenti |
+| --- | --- |
+| Studio 3D & Viewport binario | `Studio3DWorkspace.tsx`, `PrismStudioViewport.tsx`, `lib/studio3d.ts` e `RightPanel.tsx` (`Regia 3D`). Il comando IPC `core_binary` (`memory.rs`) trasferisce `.glb` e `.png` come `ArrayBuffer` grezzo senza Base64 e coordina lo scaricamento LLM/VLM prima di operazioni GPU. |
+| Orchestratore Studio 3D & CAD 0-VRAM | `prism_core/studio3d.py` (Live `mcp-for-blender` + Headless Blender 5.3 con validatore AST, GPU Lease, Vision Critic max 2 passaggi, bridge `Sistema D+`) e `prism_core/solidcraft_engine.py` (`solidcraft-cli` pure-Rust a 0 VRAM). |
+| Runtime AI 3D isolati & Rigging | `prism_core/studio3d_runtimes.py` (`uv` isolato + Disk-Safety Gate 15 GiB + gate licenze), `prism_core/neural_3d.py` (`MapAnything` Apache-2.0 + `Hunyuan3D-2.1` 2-Stage), `prism_core/rigging_3d.py` (`UniRig` + fallback Auto-Rigging Blender 5.3 con `rigged.fbx` e NLA) e worker dedicati in `prism_core/workers/`. |
+| Model Auto-Tune & Bob 3D | `prism_core/autotune.py` (profili ottimali salvati in `model_autotune_profiles`) e `prism_core/bob_engine.py` (esecuzione CLI Bob tramite sidecar). |
+
+I dettagli operativi sono nelle [note della v0.6.0](RELEASE_v0.6.0.md) e in [`STUDIO3D_SKILL.md`](../STUDIO3D_SKILL.md).
+
 ## Percorsi aggiunti nella v0.5.1
 
 | Flusso | Componenti |

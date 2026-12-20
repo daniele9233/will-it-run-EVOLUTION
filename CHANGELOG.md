@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.0 · 20 dicembre 2026
+
+- **Studio 3D automatizzato (Milestone 1–4)**. Nuova sezione dedicata con viewport Three.js real-time a streaming binario zero-Base64 (`core_binary`), controlli minimali per utenti non esperti, pannello contestuale `Regia 3D` activity-gated e vista `PBR Live / Clay / Wireframe / Final / Split`.
+- **Pipeline 3D multi-motore**. Bridge Blender 5.3 dual-mode (`mcp-for-blender` live + headless con validatore AST), CAD parametrico 0-VRAM con `SolidCraft` (CLI + MCP), runtime AI isolati (`uv`) con Disk-Safety Gate 15 GiB e consenso licenze (`MapAnything` Apache-2.0, `Hunyuan3D-2.1` 2-Stage opzionale), Auto-Rigging `UniRig` + fallback cross-platform Blender 5.3 con `THREE.SkeletonHelper` e animazioni NLA (`TPose` / `Idle_Breath`).
+- **Memoria `Sistema D+` & Vision Critic**. Collegamento del progetto 3D con la memoria persistente, revisione visiva limitata a 2 passaggi con scaricamento automatico del VLM e export `.glb` / `.blend` / `.fbx` / `.step` / `.stl`.
+- **Model Auto-Tune & Bob 3D**. Ricerca automatica della configurazione runtime ottimale (GPU layers, KV-cache, Flash Attention, draft DFlash, anti-spill) salvata in SQLite, integrazione `Bob` CLI nel sidecar e badge versione `AppVersion`.
+
+[Note di rilascio v0.6.0 e architettura Studio 3D](docs/RELEASE_v0.6.0.md).
+
 ## v0.5.1 · 19 dicembre 2026
 
 - **Muse Glimmer 1.5 30B**. Aggiunti i profili Uncensored IQ3_S e standard Unsloth IQ3_M nel catalogo. Il runtime riconosce il draft DFlash abbinato e avvia il proiettore visivo quando servono immagini o fotogrammi.

@@ -1,6 +1,6 @@
 [package]
 name = "kikkoderiso-prism"
-version = "0.5.1"
+version = "0.6.0"
 description = "Prism desktop app"
 edition = "2021"
 

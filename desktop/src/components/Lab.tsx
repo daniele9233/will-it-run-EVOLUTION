@@ -4,6 +4,7 @@ import { chatWorking, nativeChat } from "../lib/chat";
 import { t } from "../lib/i18n";
 import { pages, sections } from "../lib/nav";
 import { ChatSidebar } from "./ChatSidebar";
+import { AppVersion } from "./AppVersion";
 import { LocalChat } from "./LocalChat";
 import { MediaStrip } from "./Media";
 import { PixelLogo } from "./PixelLogo";
@@ -89,6 +90,7 @@ export function Lab({ w, edition, stageTitle, stageStatus, children, inspector, 
       <nav className="terminal-nav" ref={nav}>
         {pages.map(p => <button key={p} aria-current={p === w.page ? "page" : undefined} onClick={() => w.go(p)}>{labels[p]}</button>)}
       </nav>
+      <AppVersion/>
     </div>
   </main>;
 }

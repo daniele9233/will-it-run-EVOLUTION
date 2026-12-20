@@ -6,7 +6,7 @@ pub mod computer;
 pub mod github;
 pub mod project;
 
-pub(crate) use self::catalog::portable_models_dir;
+pub(crate) use self::catalog::{configured_model_libraries, portable_models_dir};
 
 use std::{
     path::{Path, PathBuf},
@@ -18,7 +18,19 @@ use serde::{Deserialize, Serialize};
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tokio::{sync::Notify, time::Instant};
 
-use self::runtime::{Endpoint, Runtime, DEFAULT_CTX_SIZE};
+use self::runtime::{Endpoint, LaunchConfig, Runtime, DEFAULT_CTX_SIZE};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuneLaunchOverride {
+    pub gpu_layers: Option<String>,
+    pub kv_cache: Option<String>,
+    pub flash_attn: Option<String>,
+    pub ctx_size: Option<u32>,
+    pub draft_model: Option<String>,
+    pub spec_type: Option<String>,
+    pub spec_draft_n_max: Option<u32>,
+}
 
 pub struct ChatEngine {
     server: Mutex<Option<Runtime>>,
@@ -63,24 +75,126 @@ impl ChatEngine {
         }
     }
 
-    async fn start(&self, app: &AppHandle, model: PathBuf, projector: Option<&Path>, ctx_size: u32, events: Option<&Channel<Update>>) -> Result<(Endpoint, String, u32, bool), String> {
+    #[allow(clippy::too_many_arguments)]
+    async fn start(
+        &self,
+        app: &AppHandle,
+        library_root: &Path,
+        model_id_hint: &str,
+        model: PathBuf,
+        projector: Option<&Path>,
+        ctx_size: u32,
+        override_cfg: Option<TuneLaunchOverride>,
+        events: Option<&Channel<Update>>,
+    ) -> Result<(Endpoint, String, u32, bool), String> {
         let engine_kind = catalog::resolve_engine(&model).ok_or("model_needs_external")?;
         let model_key = model.file_stem().and_then(|s| s.to_str()).unwrap_or("local-model").to_owned();
         let file_bytes = std::fs::metadata(&model).ok().map(|m| m.len());
+        let is_trial = override_cfg.is_some();
+
+        let mut resolved_launch = if let Some(ov) = override_cfg {
+            let draft_path = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) && projector.is_none() {
+                ov.draft_model
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(|id| catalog::resolve_draft_model(library_root, id).ok())
+            } else {
+                None
+            };
+            let spec_type = ov.spec_type.unwrap_or_else(|| {
+                if draft_path.is_some() { "draft-simple".to_owned() } else { "none".to_owned() }
+            });
+            LaunchConfig {
+                gpu_layers: ov.gpu_layers.unwrap_or_else(|| "auto".to_owned()),
+                kv_cache: ov.kv_cache.unwrap_or_else(|| "q8_0".to_owned()),
+                flash_attn: ov.flash_attn.unwrap_or_else(|| "auto".to_owned()),
+                ctx_size: ov.ctx_size.unwrap_or(ctx_size),
+                draft_model: draft_path,
+                spec_type,
+                spec_draft_n_max: ov.spec_draft_n_max.unwrap_or(4),
+                from_autotune: false,
+            }
+            .sanitized()
+        } else if let Some(prof) = app
+            .state::<crate::memory::MemorySidecar>()
+            .autotune_lookup(app, model_id_hint, &model_key)
+            .await
+        {
+            let draft_path = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) && projector.is_none() {
+                prof.draft_model
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(|id| catalog::resolve_draft_model(library_root, id).ok())
+            } else {
+                None
+            };
+            LaunchConfig {
+                gpu_layers: prof.gpu_layers,
+                kv_cache: prof.kv_cache,
+                flash_attn: prof.flash_attn,
+                ctx_size: prof.ctx_size,
+                draft_model: draft_path,
+                spec_type: prof.spec_type,
+                spec_draft_n_max: prof.spec_draft_n_max,
+                from_autotune: true,
+            }
+            .sanitized()
+        } else {
+            let planned_ctx = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) {
+                app.state::<crate::memory::MemorySidecar>()
+                    .gateway_plan_ctx(&model_key, ctx_size, file_bytes)
+                    .await
+                    .unwrap_or(ctx_size)
+            } else {
+                ctx_size
+            };
+            let draft = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) && projector.is_none() {
+                catalog::dflash_draft(&model)
+            } else {
+                None
+            };
+            let spec_type = if draft.is_some() { "draft-dflash".to_owned() } else { "none".to_owned() };
+            LaunchConfig {
+                gpu_layers: "auto".to_owned(),
+                kv_cache: "q8_0".to_owned(),
+                flash_attn: "auto".to_owned(),
+                ctx_size: planned_ctx,
+                draft_model: draft,
+                spec_type,
+                spec_draft_n_max: 4,
+                from_autotune: false,
+            }
+            .sanitized()
+        };
+
+        let target_ctx = match engine_kind {
+            catalog::LocalEngine::Qwen4Fast { .. } => resolved_launch.ctx_size.clamp(4096, 131_072),
+            catalog::LocalEngine::Qwen4Strata { .. } => resolved_launch.ctx_size.clamp(8192, 131_072),
+            catalog::LocalEngine::LlamaCpp => resolved_launch.ctx_size.clamp(4096, 262_144),
+        };
+        resolved_launch.ctx_size = target_ctx;
+
         let mut previous = {
             let mut slot = self.server.lock().unwrap();
-            if let Some(running) = slot.as_mut() {
-                let same_projector = !matches!(engine_kind, catalog::LocalEngine::LlamaCpp)
-                    || running.projector.as_deref() == projector;
-                if running.ready && running.model == model && running.requested_ctx == ctx_size
-                    && same_projector && matches!(running.child.try_wait(), Ok(None)) {
-                    self.touch();
-                    return Ok((
-                        running.endpoint.clone(),
-                        running.served_model.clone(),
-                        running.actual_ctx.unwrap_or(running.ctx_size),
-                        running.supports_logprobs,
-                    ));
+            if !is_trial {
+                if let Some(running) = slot.as_mut() {
+                    let same_projector = !matches!(engine_kind, catalog::LocalEngine::LlamaCpp)
+                        || running.projector.as_deref() == projector;
+                    let same_config = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) {
+                        running.launch_config == resolved_launch
+                    } else {
+                        running.ctx_size == target_ctx
+                    };
+                    if running.ready && running.model == model && same_config
+                        && same_projector && matches!(running.child.try_wait(), Ok(None)) {
+                        self.touch();
+                        return Ok((
+                            running.endpoint.clone(),
+                            running.served_model.clone(),
+                            running.actual_ctx.unwrap_or(running.ctx_size),
+                            running.supports_logprobs,
+                        ));
+                    }
                 }
             }
             slot.take()
@@ -89,32 +203,28 @@ impl ChatEngine {
             runtime.kill_tree();
             let _ = runtime.child.wait().await;
         }
-        let planned_ctx = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) {
-            app.state::<crate::memory::MemorySidecar>()
-                .gateway_plan_ctx(&model_key, ctx_size, file_bytes)
-                .await
-                .unwrap_or(ctx_size)
-        } else {
-            ctx_size
-        };
-        let target_ctx = match engine_kind {
-            catalog::LocalEngine::Qwen4Fast { .. } => planned_ctx.clamp(4096, 131_072),
-            catalog::LocalEngine::Qwen4Strata { .. } => planned_ctx.clamp(8192, 131_072),
-            catalog::LocalEngine::LlamaCpp => planned_ctx.clamp(4096, 262_144),
-        };
-        let vram_before = catalog::nvidia_free_vram_mib();
+        let vram_before = if is_trial { None } else { catalog::nvidia_free_vram_mib() };
         if let Some(ch) = events {
             send(ch, Update::Loading)?;
         }
-        let mut fallback = None;
+        let mut fallback: Option<(PathBuf, PathBuf, LaunchConfig)> = None;
         let mut running = match engine_kind {
             catalog::LocalEngine::LlamaCpp => {
                 let executable = catalog::runtime(app).ok_or("runtime_missing")?;
-                let draft = if projector.is_none() { catalog::dflash_draft(&model) } else { None };
-                if draft.is_some() {
-                    fallback = Some((executable.clone(), model.clone()));
+                if !is_trial && (resolved_launch.from_autotune || resolved_launch.spec_type != "none") {
+                    let safe_cfg = LaunchConfig {
+                        gpu_layers: "auto".to_owned(),
+                        kv_cache: "q8_0".to_owned(),
+                        flash_attn: "auto".to_owned(),
+                        ctx_size: target_ctx.min(16_384),
+                        draft_model: None,
+                        spec_type: "none".to_owned(),
+                        spec_draft_n_max: 4,
+                        from_autotune: false,
+                    };
+                    fallback = Some((executable.clone(), model.clone(), safe_cfg));
                 }
-                Runtime::spawn(&executable, model, projector, draft.as_deref(), target_ctx)?
+                Runtime::spawn(&executable, model, projector, resolved_launch.clone())?
             }
             catalog::LocalEngine::Qwen4Strata {
                 python, control_dir, engine_exe, strata_model, ple_gguf, tokenizer_dir, dflash2_pack, dflash2_vocab,
@@ -129,9 +239,18 @@ impl ChatEngine {
                 dflash2_pack.as_deref(),
                 dflash2_vocab.as_deref(),
                 target_ctx,
+                resolved_launch.from_autotune,
             )?,
             catalog::LocalEngine::Qwen4Fast { python, serve_py, models_dir, cwd } => {
-                Runtime::spawn_qwen4_fast(model, &python, &serve_py, &models_dir, &cwd, target_ctx)?
+                Runtime::spawn_qwen4_fast(
+                    model,
+                    &python,
+                    &serve_py,
+                    &models_dir,
+                    &cwd,
+                    target_ctx,
+                    resolved_launch.from_autotune,
+                )?
             }
         };
         running.requested_ctx = ctx_size;
@@ -139,14 +258,15 @@ impl ChatEngine {
         let served_model = running.served_model.clone();
         let supports_logprobs = running.supports_logprobs;
         *self.server.lock().unwrap() = Some(running);
-        let deadline = Instant::now() + Duration::from_secs(240);
+        let timeout_secs = if is_trial { 90 } else { 240 };
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
         while Instant::now() < deadline {
             {
                 let mut slot = self.server.lock().unwrap();
                 let server = slot.as_mut().ok_or("runtime_missing")?;
                 if let Some(exit) = server.child.try_wait().map_err(|e| e.to_string())? {
-                    if let Some((executable, model)) = fallback.take() {
-                        let mut retry = Runtime::spawn(&executable, model, projector, None, target_ctx)?;
+                    if let Some((executable, model, safe_cfg)) = fallback.take() {
+                        let mut retry = Runtime::spawn(&executable, model, projector, safe_cfg)?;
                         retry.requested_ctx = ctx_size;
                         endpoint = retry.endpoint.clone();
                         *slot = Some(retry);
@@ -174,19 +294,26 @@ impl ChatEngine {
                     self.touch();
                     (server.actual_ctx.unwrap_or(target_ctx), server.child.id())
                 };
-                if let (Some(before), Some(after)) = (vram_before, catalog::nvidia_free_vram_mib()) {
-                    let delta = (before - after).max(0.0);
-                    app.state::<crate::memory::MemorySidecar>().gateway_record_load_bg(
-                        model_key,
-                        granted_ctx,
-                        delta,
-                        child_pid,
-                        file_bytes,
-                    );
+                if !is_trial {
+                    if let (Some(before), Some(after)) = (vram_before, catalog::nvidia_free_vram_mib()) {
+                        let delta = (before - after).max(0.0);
+                        app.state::<crate::memory::MemorySidecar>().gateway_record_load_bg(
+                            model_key,
+                            granted_ctx,
+                            delta,
+                            child_pid,
+                            file_bytes,
+                        );
+                    }
                 }
                 return Ok((endpoint, served_model, granted_ctx, supports_logprobs));
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let timed_out = self.server.lock().unwrap().take();
+        if let Some(mut rt) = timed_out {
+            rt.kill_tree();
+            let _ = rt.child.wait().await;
         }
         Err("runtime_timeout".into())
     }
@@ -250,6 +377,8 @@ pub struct RuntimeStatus {
     pid: Option<u32>,
     idle_seconds: u64,
     idle_unload_minutes: u64,
+    autotune_active: bool,
+    launch_summary: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -380,7 +509,7 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
     } else {
         let model = model_path.unwrap();
         let projector = catalog::projector_for_turn(&model, projector, uses_vision);
-        let loading = engine.start(app, model, projector.as_deref(), requested_ctx, Some(events));
+        let loading = engine.start(app, &root, &request.model, model, projector.as_deref(), requested_ctx, None, Some(events));
         tokio::pin!(loading);
         let (endpoint, served_model, fitted_ctx, has_logprobs) = loop {
             tokio::select! {
@@ -589,6 +718,21 @@ pub async fn chat_catalog(app: AppHandle, directory: Option<PathBuf>) -> Result<
 }
 
 #[tauri::command]
+pub async fn chat_list_drafts(
+    app: AppHandle,
+    directory: Option<PathBuf>,
+    model: String,
+) -> Result<Vec<catalog::DraftCandidateInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = catalog::model_directory(&app, directory.as_deref())?;
+        let target = catalog::resolve_model(&root, &model)?;
+        Ok(catalog::find_draft_candidates(&root, &target))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn chat_send(app: AppHandle, engine: State<'_, ChatEngine>, request: Request, events: Channel<Update>) -> Result<bool, String> {
     let images: Vec<_> = request.messages.iter().flat_map(|message| &message.images).collect();
     if images.len() > 8 || images.iter().any(|image| !image.starts_with("data:image/jpeg;base64,") || image.len() > 1_500_000) {
@@ -720,9 +864,21 @@ pub fn chat_runtime_status(engine: State<'_, ChatEngine>) -> RuntimeStatus {
         .and_then(|path| path.file_stem()).and_then(|name| name.to_str()).map(str::to_owned);
     let ctx_size = slot.as_ref().map(|s| s.actual_ctx.unwrap_or(s.ctx_size));
     let pid = slot.as_ref().and_then(|s| s.child.id());
+    let autotune_active = slot.as_ref().is_some_and(|s| s.ready && s.launch_config.from_autotune);
+    let launch_summary = slot.as_ref().filter(|s| s.ready).map(|s| s.launch_config.summary());
     let idle_seconds = engine.last_activity.lock().unwrap().elapsed().as_secs();
     let idle_unload_minutes = engine.idle_unload_secs.load(Ordering::Relaxed) / 60;
-    RuntimeStatus { loaded, model, draft_model, ctx_size, pid, idle_seconds, idle_unload_minutes }
+    RuntimeStatus {
+        loaded,
+        model,
+        draft_model,
+        ctx_size,
+        pid,
+        idle_seconds,
+        idle_unload_minutes,
+        autotune_active,
+        launch_summary,
+    }
 }
 
 #[tauri::command]
@@ -733,11 +889,12 @@ pub async fn chat_ensure_runtime(
     model: String,
     ctx_size: Option<u32>,
     vision: Option<bool>,
+    tune_config: Option<TuneLaunchOverride>,
 ) -> Result<serde_json::Value, String> {
     if engine.active.lock().unwrap().as_deref() == Some("prism-studio-3d") {
         return Err("chat_busy".into());
     }
-    ensure_runtime(app, engine, directory, model, ctx_size, vision.unwrap_or(true)).await
+    ensure_runtime_with_config(app, engine, directory, model, ctx_size, vision.unwrap_or(true), tune_config).await
 }
 
 pub(crate) async fn ensure_runtime(
@@ -748,14 +905,32 @@ pub(crate) async fn ensure_runtime(
     ctx_size: Option<u32>,
     uses_vision: bool,
 ) -> Result<serde_json::Value, String> {
+    ensure_runtime_with_config(app, engine, directory, model, ctx_size, uses_vision, None).await
+}
+
+async fn ensure_runtime_with_config(
+    app: AppHandle,
+    engine: State<'_, ChatEngine>,
+    directory: Option<String>,
+    model: String,
+    ctx_size: Option<u32>,
+    uses_vision: bool,
+    tune_config: Option<TuneLaunchOverride>,
+) -> Result<serde_json::Value, String> {
     let root = catalog::model_directory(&app, directory.as_deref().filter(|s| !s.is_empty()).map(std::path::Path::new))?;
     let model_path = catalog::resolve_model(&root, &model)?;
     let projector = catalog::projector_for_turn(&model_path, catalog::projector(&model_path), uses_vision);
     let requested = ctx_size.unwrap_or(DEFAULT_CTX_SIZE).clamp(4096, 262_144);
     let (endpoint, served_model, actual_ctx, _) = engine
-        .start(&app, model_path, projector.as_deref(), requested, None)
+        .start(&app, &root, &model, model_path, projector.as_deref(), requested, tune_config, None)
         .await?;
-    let pid = engine.server.lock().unwrap().as_ref().and_then(|s| s.child.id());
+    let (pid, autotune_active, launch_summary) = {
+        let slot = engine.server.lock().unwrap();
+        let pid = slot.as_ref().and_then(|s| s.child.id());
+        let at = slot.as_ref().is_some_and(|s| s.launch_config.from_autotune);
+        let summary = slot.as_ref().map(|s| s.launch_config.summary());
+        (pid, at, summary)
+    };
     Ok(serde_json::json!({
         "endpoint": endpoint.url,
         "token": endpoint.token,
@@ -763,6 +938,8 @@ pub(crate) async fn ensure_runtime(
         "ctxSize": actual_ctx,
         "pid": pid,
         "vision": projector.is_some(),
+        "autotuneActive": autotune_active,
+        "launchSummary": launch_summary,
     }))
 }
 

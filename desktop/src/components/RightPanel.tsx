@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { Activity, Award, Cpu, Download, Network, Power, ScanLine } from "lucide-react";
+import { Activity, Award, Box, Cpu, Download, Network, Power, ScanLine } from "lucide-react";
 
 import { modelColor, type LeaderboardRow, type PillarMeta, type ToolReadiness } from "../lib/bench";
 import { chatWorking, nativeChat, type LocalChatState } from "../lib/chat";
@@ -18,6 +18,13 @@ export interface HardwareScanActivity {
 export interface ModelsActivity {
   benchmarkingId: string | null;
   benchmarkingName: string | null;
+  tuningId: string | null;
+  tuningName: string | null;
+  tuningStep: number;
+  tuningTotal: number;
+  tuningLabel: string | null;
+  tuningBestTps: number | null;
+  tunedCount: number;
   installedCount: number;
   measuredCount: number;
   topMeasuredTps: number | null;
@@ -52,6 +59,51 @@ export interface BenchActivity {
   tools: ToolReadiness | null;
 }
 
+export interface Studio3DStepSummary {
+  id: string;
+  title: string;
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
+  triangles: number;
+  durationMs: number | null;
+}
+
+export interface Studio3DActivity {
+  running: boolean;
+  phase: string;
+  transport: "live" | "headless" | "solidcraft" | "neural";
+  engine: "blender" | "solidcraft" | "mapanything" | "hunyuan3d";
+  solidcraftAvailable: boolean;
+  solidcraftVersion: string | null;
+  mapanythingAvailable: boolean;
+  hunyuanAvailable: boolean;
+  unirigAvailable: boolean;
+  memoryConnected: boolean;
+  hasStep: boolean;
+  hasStl: boolean;
+  hasFbx: boolean;
+  hasPoses: boolean;
+  boneCount: number;
+  animationCount: number;
+  rigEngine: string | null;
+  criticPasses: number;
+  criticScore: number | null;
+  cadVolumeCm3: number | null;
+  mode: "sculpt" | "box";
+  style: string;
+  skill: string;
+  stepIndex: number;
+  totalSteps: number;
+  steps: Studio3DStepSummary[];
+  triangles: number;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  gpuLease: string;
+  blenderVersion: string | null;
+  mcpConnected: boolean;
+  renderDevice: string | null;
+  lastDurationMs: number | null;
+}
+
 export interface PanelActivityState {
   hardware: HardwareScanActivity;
   setHardware: Dispatch<SetStateAction<HardwareScanActivity>>;
@@ -61,6 +113,8 @@ export interface PanelActivityState {
   setDownloads: Dispatch<SetStateAction<DownloadsActivity>>;
   bench: BenchActivity;
   setBench: Dispatch<SetStateAction<BenchActivity>>;
+  studio3d: Studio3DActivity;
+  setStudio3d: Dispatch<SetStateAction<Studio3DActivity>>;
 }
 
 export function usePanelActivity(): PanelActivityState {
@@ -68,6 +122,13 @@ export function usePanelActivity(): PanelActivityState {
   const [models, setModels] = useState<ModelsActivity>({
     benchmarkingId: null,
     benchmarkingName: null,
+    tuningId: null,
+    tuningName: null,
+    tuningStep: 0,
+    tuningTotal: 0,
+    tuningLabel: null,
+    tuningBestTps: null,
+    tunedCount: 0,
     installedCount: 0,
     measuredCount: 0,
     topMeasuredTps: null,
@@ -99,7 +160,43 @@ export function usePanelActivity(): PanelActivityState {
     leaderboard: [],
     tools: null,
   });
-  return { hardware, setHardware, models, setModels, downloads, setDownloads, bench, setBench };
+  const [studio3d, setStudio3d] = useState<Studio3DActivity>({
+    running: false,
+    phase: "Standby",
+    transport: "headless",
+    engine: "blender",
+    solidcraftAvailable: false,
+    solidcraftVersion: null,
+    mapanythingAvailable: false,
+    hunyuanAvailable: false,
+    unirigAvailable: false,
+    memoryConnected: false,
+    hasStep: false,
+    hasStl: false,
+    hasFbx: false,
+    hasPoses: false,
+    boneCount: 0,
+    animationCount: 0,
+    rigEngine: null,
+    criticPasses: 0,
+    criticScore: null,
+    cadVolumeCm3: null,
+    mode: "box",
+    style: "cycles",
+    skill: "Asset 3D Completo",
+    stepIndex: 0,
+    totalSteps: 4,
+    steps: [],
+    triangles: 0,
+    vramUsedMb: null,
+    vramTotalMb: null,
+    gpuLease: "VRAM libera",
+    blenderVersion: null,
+    mcpConnected: false,
+    renderDevice: null,
+    lastDurationMs: null,
+  });
+  return { hardware, setHardware, models, setModels, downloads, setDownloads, bench, setBench, studio3d, setStudio3d };
 }
 
 function SidePanel({ title, status, children, name = "" }: { title: string; status?: ReactNode; children: ReactNode; name?: string }) {
@@ -944,6 +1041,159 @@ function ChatTelemetryPanel({ chat }: { chat: LocalChatState }) {
   </SidePanel>;
 }
 
+// ---------------------------------------------------------------------------
+// 5b. STUDIO 3D PIPELINE DAG CANVAS (STATIC IN STANDBY, ANIMATES ONLY WHEN running=true!)
+// ---------------------------------------------------------------------------
+function Studio3DPipelineCanvas({ running, stepIndex, totalSteps, steps, engine }: {
+  running: boolean;
+  stepIndex: number;
+  totalSteps: number;
+  steps: Studio3DStepSummary[];
+  engine: "blender" | "solidcraft" | "mapanything" | "hunyuan3d";
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const stepsRef = useRef(steps);
+  stepsRef.current = steps;
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    let raf = 0;
+    let phase = 0;
+    let last = 0;
+
+    const draw = (dt: number) => {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const w = canvas.width;
+      const h = canvas.height;
+      if (running) phase += dt * 2.2;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Subtle architectural blueprint grid
+      ctx.strokeStyle = "rgba(166, 209, 124, 0.06)";
+      ctx.lineWidth = 1;
+      for (let x = 24; x < w; x += 24) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+      }
+      for (let y = 24; y < h; y += 24) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      }
+
+      const nodes = engine === "solidcraft"
+        ? (totalSteps <= 2 ? ["CAD", "STEP/STL"] : ["CAD", "FEAT", "PBR", "CYCLES"])
+        : engine === "mapanything"
+          ? ["MAP", "CAM", "CYCLES"]
+          : engine === "hunyuan3d"
+            ? ["SHAPE", "PAINT", "PBR", "CYCLES"]
+            : ["BLOCK", "SCULPT", "PBR", "CYCLES"];
+      const count = Math.max(2, totalSteps);
+      const padX = w * 0.12;
+      const spanX = w - padX * 2;
+      const cy = h * 0.48;
+
+      // Connecting bus line
+      ctx.beginPath();
+      ctx.moveTo(padX, cy);
+      ctx.lineTo(w - padX, cy);
+      ctx.strokeStyle = "rgba(152, 147, 143, 0.28)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Active pulse traveling along pipeline bus ONLY when running
+      if (running) {
+        const pulseU = (phase * 0.35) % 1;
+        const px = padX + spanX * pulseU;
+        const grad = ctx.createLinearGradient(px - 28, cy, px + 14, cy);
+        grad.addColorStop(0, "rgba(166, 209, 124, 0)");
+        grad.addColorStop(1, "rgba(166, 209, 124, 0.9)");
+        ctx.beginPath();
+        ctx.moveTo(Math.max(padX, px - 28), cy);
+        ctx.lineTo(Math.min(w - padX, px + 10), cy);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      for (let i = 0; i < count; i++) {
+        const nx = padX + (spanX * i) / Math.max(1, count - 1);
+        const st = stepsRef.current[i]?.status ?? (i + 1 < stepIndex ? "done" : i + 1 === stepIndex && running ? "running" : "pending");
+        const color = st === "done"
+          ? "#a6d17c"
+          : st === "running"
+            ? "#c9a05f"
+            : st === "failed"
+              ? "#e09bb6"
+              : "#4b4946";
+
+        if (st === "running" && running) {
+          const halo = 14 + Math.sin(phase * 3.5) * 3;
+          ctx.beginPath();
+          ctx.arc(nx, cy, halo, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(201, 160, 95, 0.42)";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.arc(nx, cy, 9, 0, Math.PI * 2);
+        ctx.fillStyle = "#101211";
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(nx, cy, 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+
+        ctx.fillStyle = st === "pending" ? "#817d7b" : "#ebe8e3";
+        ctx.font = "600 9px Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(nodes[i] ?? `S${i + 1}`, nx, cy + 24);
+      }
+    };
+
+    const syncSize = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+        const ctx = canvas.getContext("2d");
+        if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        // Normalize logical coordinates back to CSS px on draw
+        canvas.width = Math.round(rect.width);
+        canvas.height = Math.round(rect.height);
+      }
+      draw(0);
+    };
+
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(canvas);
+
+    if (running) {
+      const loop = (now: number) => {
+        const dt = last ? Math.min(0.08, (now - last) / 1000) : 0.016;
+        last = now;
+        draw(dt);
+        raf = window.requestAnimationFrame(loop);
+      };
+      raf = window.requestAnimationFrame(loop);
+    }
+
+    return () => {
+      ro.disconnect();
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [running, stepIndex, totalSteps, engine]);
+
+  return <canvas ref={ref} className="viz-canvas" aria-hidden="true" />;
+}
+
 export function RightPanel({ workspace, chat, activity }: {
   workspace: Workspace;
   chat: LocalChatState;
@@ -981,22 +1231,39 @@ export function RightPanel({ workspace, chat, activity }: {
 
   if (workspace.page === "models") {
     const m = activity.models;
-    const active = !!m.benchmarkingId;
-    const statusText = active ? "Benchmark live…" : m.measuredCount > 0 ? `${m.measuredCount} misurati` : "Catalogo";
+    const isTuning = !!m.tuningId;
+    const active = !!m.benchmarkingId || isTuning;
+    const tunePct = isTuning && m.tuningTotal > 0 ? Math.round((m.tuningStep / m.tuningTotal) * 100) : 0;
+    const statusText = isTuning
+      ? `Auto-Tune ${m.tuningStep}/${m.tuningTotal}`
+      : m.benchmarkingId
+        ? "Benchmark live…"
+        : m.tunedCount > 0
+          ? `${m.tunedCount} ottimizzati`
+          : m.measuredCount > 0
+            ? `${m.measuredCount} misurati`
+            : "Catalogo";
     return <SidePanel title="Tensor Bench" status={statusText} name="viz-panel">
       <div className="viz-stage">
         <ModelsBenchCanvas active={active} measuredList={m.measuredList} topTps={m.topMeasuredTps}/>
         <div className={`viz-badge${active ? " active" : ""}`}>
-          <Cpu aria-hidden="true"/> {active ? `MISURAZIONE: ${m.benchmarkingName}` : m.topMeasuredTps ? `RECORD REALE · ${m.topMeasuredTps.toFixed(1)} TOK/S` : "SPETTRO QUANTIZZAZIONE"}
+          <Cpu aria-hidden="true"/> {isTuning
+            ? `AUTO-TUNE ${m.tuningStep}/${m.tuningTotal} · ${m.tuningName}`
+            : m.benchmarkingId
+              ? `MISURAZIONE: ${m.benchmarkingName}`
+              : m.topMeasuredTps
+                ? `RECORD REALE · ${m.topMeasuredTps.toFixed(1)} TOK/S`
+                : "SPETTRO QUANTIZZAZIONE"}
         </div>
       </div>
       <dl>{[
         ["Installati", `${m.installedCount} modelli`],
+        ["Auto-Tune", isTuning ? (m.tuningLabel ?? `Prova ${m.tuningStep}/${m.tuningTotal}`) : `${m.tunedCount} / ${m.installedCount} ottimizzati`],
         ["Misurati reali", `${m.measuredCount} / ${m.installedCount}`],
-        ["Record reale", m.topMeasuredTps ? `${m.topMeasuredTps.toFixed(1)} tok/s` : "Non misurato"],
-        ["Modello top", m.topMeasuredName ?? "—"],
+        ["Record reale", m.tuningBestTps && isTuning ? `${m.tuningBestTps.toFixed(1)} tok/s (live)` : m.topMeasuredTps ? `${m.topMeasuredTps.toFixed(1)} tok/s` : "Non misurato"],
         ["Ultimo TTFT", m.lastResult?.ttft_ms != null ? `${Math.round(m.lastResult.ttft_ms)} ms` : "—"],
       ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>)}</dl>
+      {isTuning && m.tuningTotal > 0 && <progress className="chat-progress" max={100} value={Math.max(6, tunePct)}/>}
     </SidePanel>;
   }
 
@@ -1044,6 +1311,73 @@ export function RightPanel({ workspace, chat, activity }: {
         ["Scope chat", `${inspect?.linked_sessions_count ?? 1} sessioni`],
         ["Reranker", onnx ? "ONNX attivo ✓" : "BM25 + RRF"],
       ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    </SidePanel>;
+  }
+
+  if (workspace.page === "studio3d") {
+    const s = activity.studio3d;
+    const statusText = s.running
+      ? `STEP ${Math.max(1, s.stepIndex)}/${s.totalSteps}`
+      : s.triangles > 0
+        ? `${s.triangles.toLocaleString()} tri`
+        : "Standby";
+    const pct = s.totalSteps > 0 ? Math.min(100, (s.stepIndex / s.totalSteps) * 100) : 0;
+    const vramText = s.vramTotalMb && s.vramTotalMb > 0 && s.vramUsedMb != null
+      ? `${(s.vramUsedMb / 1024).toFixed(1)} / ${(s.vramTotalMb / 1024).toFixed(0)} GiB`
+      : "—";
+    const bridgeText = s.mcpConnected
+      ? "MCP Live (:9876)"
+      : s.blenderVersion
+        ? `Blender ${s.blenderVersion} (Headless)`
+        : "Non rilevato";
+    const cadText = s.solidcraftAvailable
+      ? `SolidCraft ✓ (0 VRAM)${s.hasStep || s.hasStl ? " · STEP/STL" : ""}`
+      : "Non installato (fallback Box)";
+    const neuralText = [
+      s.mapanythingAvailable ? "MapAnything ✓" : "MapAnything —",
+      s.hunyuanAvailable ? "Hunyuan3D ✓" : "Hunyuan3D —",
+    ].join(" · ");
+    const engineLabel = s.engine === "solidcraft"
+      ? (s.totalSteps > 2 ? "SolidCraft → Blender" : "SolidCraft B-Rep (0 VRAM)")
+      : s.engine === "mapanything"
+        ? `MapAnything → Blender${s.hasPoses ? " (Cam ✓)" : ""}`
+        : s.engine === "hunyuan3d"
+          ? "Hunyuan3D 2-Stage → Blender"
+          : "Blender 5.3";
+    const rigText = s.boneCount > 0
+      ? `${s.boneCount} ossa · ${s.animationCount} clip${s.hasFbx ? " · FBX ✓" : ""}`
+      : s.unirigAvailable
+        ? "UniRig CUDA pronto"
+        : "Blender Auto-Rig pronto";
+    const criticText = s.criticPasses > 0
+      ? `Pass ${s.criticPasses}/2${s.criticScore != null ? ` · ${s.criticScore}/10` : ""}`
+      : "Max 2 passaggi";
+    return <SidePanel title="Regia 3D" status={statusText} name="viz-panel">
+      <div className="viz-stage">
+        <Studio3DPipelineCanvas running={s.running} stepIndex={s.stepIndex} totalSteps={s.totalSteps} steps={s.steps} engine={s.engine}/>
+        <div className={`viz-badge${s.running ? " active" : ""}`}>
+          <Box aria-hidden="true"/> {s.running
+            ? s.phase.toUpperCase()
+            : s.triangles > 0
+              ? `SCENA PRONTA · ${s.triangles.toLocaleString()} TRI`
+              : "PIPELINE 3D IN ATTESA"}
+        </div>
+      </div>
+      <dl>{[
+        ["Motore 3D", engineLabel],
+        ["CAD B-Rep", cadText],
+        ["Pack Neurali", neuralText],
+        ["Auto-Rig / Ossa", rigText],
+        ["Bridge Blender", bridgeText],
+        ["GPU Lease", s.gpuLease],
+        ["VRAM reale", vramText],
+        ["Vision Critic", criticText],
+        ["Sistema D+", s.memoryConnected ? "Collegato ✓" : "Standby"],
+        ["Triangoli reali", s.triangles > 0 ? s.triangles.toLocaleString() : "—"],
+        ...(s.cadVolumeCm3 != null ? [["Volume CAD", `${s.cadVolumeCm3.toFixed(1)} cm³`]] : []),
+        ["Render engine", s.renderDevice ?? "Cycles AgX"],
+      ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>)}</dl>
+      {s.running && <progress className="chat-progress" max={100} value={Math.max(10, pct)}/>}
     </SidePanel>;
   }
 

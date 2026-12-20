@@ -159,6 +159,91 @@ export interface ModelCard {
   measured_source?: string | null;
   measured_at?: number | null;
   measured_engine?: string | null;
+  autotune_profile?: AutoTuneProfile | null;
+}
+
+export interface DraftCandidate {
+  id: string;
+  name: string;
+  size_bytes: number;
+  architecture?: string | null;
+  spec_type: string;
+  n_max: number;
+}
+
+export interface AutoTuneCandidate {
+  id: string;
+  label: string;
+  gpu_layers: string;
+  kv_cache: "q8_0" | "q4_0" | "f16";
+  flash_attn: "auto" | "on" | "off";
+  ctx_size: number;
+  draft_model?: string | null;
+  draft_name?: string | null;
+  spec_type: string;
+  spec_draft_n_max: number;
+  is_baseline?: boolean;
+}
+
+export interface AutoTuneTrial {
+  candidate: AutoTuneCandidate;
+  ok: boolean;
+  error?: string | null;
+  measured_tps: number;
+  ttft_ms?: number | null;
+  prefill_tps?: number | null;
+  vram_used_mib?: number | null;
+  spill_mib?: number | null;
+  actual_ctx?: number | null;
+  output_tokens: number;
+  score: number;
+  winner: boolean;
+}
+
+export interface AutoTuneProfile {
+  model_id: string;
+  model_name: string;
+  engine: string;
+  gpu_layers: string;
+  kv_cache: "q8_0" | "q4_0" | "f16";
+  flash_attn: "auto" | "on" | "off";
+  ctx_size: number;
+  draft_model?: string | null;
+  draft_name?: string | null;
+  spec_type: string;
+  spec_draft_n_max: number;
+  measured_tps: number;
+  ttft_ms?: number | null;
+  prefill_tps?: number | null;
+  vram_used_mib?: number | null;
+  spill_mib?: number | null;
+  score: number;
+  baseline_tps?: number | null;
+  gain_pct?: number | null;
+  gpu_name: string;
+  trials: AutoTuneTrial[];
+  tuned_at: number;
+  summary: string;
+}
+
+export interface AutoTunePlanResponse {
+  model_id: string;
+  model_name: string;
+  engine: string;
+  gpu_name: string;
+  usable_vram_gb: number;
+  draft_candidates: DraftCandidate[];
+  candidates: AutoTuneCandidate[];
+}
+
+export interface TuneLaunchOverride {
+  gpuLayers?: string;
+  kvCache?: string;
+  flashAttn?: string;
+  ctxSize?: number;
+  draftModel?: string | null;
+  specType?: string;
+  specDraftNMax?: number;
 }
 
 export interface MeasuredBenchmark {
@@ -414,6 +499,8 @@ export interface EnsuredRuntime {
   ctxSize: number;
   pid: number | null;
   vision: boolean;
+  autotuneActive?: boolean;
+  launchSummary?: string | null;
 }
 
 export async function coreRequest<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
@@ -525,6 +612,138 @@ export async function runLiveBenchmark(req: {
     engine: req.engine ?? "llama.cpp",
     target_pid: req.target_pid ?? null,
     max_tokens: req.max_tokens ?? 64,
+  });
+}
+
+// --- 1c. Model Auto-Tune (Measure Real Configs & Save Winning Profile in SQLite) ---
+export async function listDraftCandidates(directory: string | undefined, model: string): Promise<DraftCandidate[]> {
+  if (!isTauri()) return [];
+  try {
+    const raw = await invoke<Array<{
+      id: string;
+      name: string;
+      sizeBytes: number;
+      architecture?: string | null;
+      specType: string;
+      nMax: number;
+    }>>("chat_list_drafts", {
+      directory: directory || null,
+      model,
+    });
+    return (raw ?? []).map(d => ({
+      id: d.id,
+      name: d.name,
+      size_bytes: d.sizeBytes,
+      architecture: d.architecture ?? null,
+      spec_type: d.specType,
+      n_max: d.nMax,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function listAutoTuneProfiles(): Promise<AutoTuneProfile[]> {
+  if (!isTauri()) return [];
+  try {
+    const res = await coreRequest<{ profiles: AutoTuneProfile[] }>("GET", "/v1/autotune/profiles");
+    return res.profiles ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getAutoTuneProfile(opts: {
+  model_id?: string;
+  model_key?: string;
+  model_name?: string;
+}): Promise<AutoTuneProfile | null> {
+  if (!isTauri()) return null;
+  try {
+    const res = await coreRequest<{ profile: AutoTuneProfile | null }>(
+      "GET",
+      `/v1/autotune/profile${qs({
+        model_id: opts.model_id,
+        model_key: opts.model_key,
+        model_name: opts.model_name,
+      })}`,
+    );
+    return res.profile ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteAutoTuneProfile(opts: {
+  model_id?: string;
+  model_key?: string;
+  model_name?: string;
+}): Promise<{ ok: boolean; deleted: boolean }> {
+  return coreRequest<{ ok: boolean; deleted: boolean }>(
+    "DELETE",
+    `/v1/autotune/profile${qs({
+      model_id: opts.model_id,
+      model_key: opts.model_key,
+      model_name: opts.model_name,
+    })}`,
+  );
+}
+
+export async function planAutoTune(req: {
+  model_id: string;
+  model_name: string;
+  engine?: string;
+  size_bytes?: number | null;
+  layers?: number | null;
+  max_context?: number | null;
+  draft_candidates?: DraftCandidate[];
+  preferred_draft_id?: string | null;
+}): Promise<AutoTunePlanResponse> {
+  return coreRequest<AutoTunePlanResponse>("POST", "/v1/autotune/plan", {
+    model_id: req.model_id,
+    model_name: req.model_name,
+    engine: req.engine ?? "llama.cpp",
+    size_bytes: req.size_bytes ?? null,
+    layers: req.layers ?? null,
+    max_context: req.max_context ?? null,
+    draft_candidates: req.draft_candidates ?? [],
+    preferred_draft_id: req.preferred_draft_id ?? null,
+  });
+}
+
+export async function measureAutoTuneTrial(req: {
+  endpoint: string;
+  token?: string;
+  served_model: string;
+  candidate: AutoTuneCandidate;
+  actual_ctx?: number | null;
+  target_pid?: number | null;
+  max_tokens?: number;
+}): Promise<AutoTuneTrial> {
+  return coreRequest<AutoTuneTrial>("POST", "/v1/autotune/measure", {
+    endpoint: req.endpoint,
+    token: req.token ?? "",
+    served_model: req.served_model,
+    candidate: req.candidate,
+    actual_ctx: req.actual_ctx ?? null,
+    target_pid: req.target_pid ?? null,
+    max_tokens: req.max_tokens ?? 56,
+  });
+}
+
+export async function commitAutoTune(req: {
+  model_id: string;
+  model_name: string;
+  engine?: string;
+  trials: AutoTuneTrial[];
+  gpu_name?: string;
+}): Promise<AutoTuneProfile> {
+  return coreRequest<AutoTuneProfile>("POST", "/v1/autotune/commit", {
+    model_id: req.model_id,
+    model_name: req.model_name,
+    engine: req.engine ?? "llama.cpp",
+    trials: req.trials,
+    gpu_name: req.gpu_name ?? "",
   });
 }
 
@@ -758,13 +977,20 @@ export async function openScultaOutput(sessionId = "default", workspace = "", re
 }
 
 // --- 8. Agentic Tool Loop + Local Runtime Ensure ---
-export async function ensureLocalRuntime(directory: string | undefined, model: string, ctxSize: number, vision = true): Promise<EnsuredRuntime> {
+export async function ensureLocalRuntime(
+  directory: string | undefined,
+  model: string,
+  ctxSize: number,
+  vision = true,
+  tuneConfig?: TuneLaunchOverride | null,
+): Promise<EnsuredRuntime> {
   if (!isTauri()) throw new Error("Prism Desktop required");
   return invoke<EnsuredRuntime>("chat_ensure_runtime", {
     directory: directory || null,
     model,
     ctxSize,
     vision,
+    tuneConfig: tuneConfig ?? null,
   });
 }
 

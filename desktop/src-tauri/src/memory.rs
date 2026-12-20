@@ -7,7 +7,19 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize;
 use serde_json::{json, Value};
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SavedAutoTuneProfile {
+    pub gpu_layers: String,
+    pub kv_cache: String,
+    pub flash_attn: String,
+    pub ctx_size: u32,
+    pub draft_model: Option<String>,
+    pub spec_type: String,
+    pub spec_draft_n_max: u32,
+}
 use tauri::{AppHandle, Manager, State};
 use tokio::{
     process::{Child, Command},
@@ -181,8 +193,13 @@ impl MemorySidecar {
                 cmd.env("PRISM_RESOURCE_DIR", resource_dir);
             }
         }
+        let model_libraries = crate::chat::configured_model_libraries();
+        if let Some(libraries) = &model_libraries {
+            cmd.env("PRISM_MODEL_LIBRARIES", serde_json::to_string(libraries).map_err(|e| e.to_string())?);
+        }
         if env::var_os("PRISM_MODELS_DIR").is_none() {
-            if let Some(models) = crate::chat::portable_models_dir() {
+            let primary = model_libraries.map(|libraries| libraries.primary).or_else(crate::chat::portable_models_dir);
+            if let Some(models) = primary {
                 cmd.env("PRISM_MODELS_DIR", models);
             }
         }
@@ -324,7 +341,7 @@ impl MemorySidecar {
             "DELETE" => self.client.delete(&full),
             _ => return Err("unsupported_method".into()),
         };
-        let timeout = if clean.starts_with("/v1/cad3d/") { 810 } else { 300 };
+        let timeout = if clean.starts_with("/v1/cad3d/") || clean.starts_with("/v1/studio3d/") { 810 } else { 300 };
         let resp = req
             .bearer_auth(&token)
             .timeout(Duration::from_secs(timeout))
@@ -337,6 +354,30 @@ impl MemorySidecar {
             return Err(format!("Core HTTP {status}: {txt}"));
         }
         resp.json::<Value>().await.map_err(|e| e.to_string())
+    }
+
+    pub async fn request_bytes(&self, app: &AppHandle, path: &str) -> Result<Vec<u8>, String> {
+        let clean = path.trim();
+        if !clean.starts_with("/v1/studio3d/") || clean.contains("..") {
+            return Err("invalid_binary_core_path".into());
+        }
+        let (url, token) = self.ensure_running(app).await?;
+        let full = format!("{url}{clean}");
+        let resp = self
+            .client
+            .get(&full)
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("Core HTTP {status}: {txt}"));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        Ok(bytes.to_vec())
     }
 
     pub async fn gateway_plan_ctx(
@@ -367,6 +408,38 @@ impl MemorySidecar {
         }
         let data: Value = resp.json().await.ok()?;
         data.get("recommended_ctx").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
+    }
+
+    pub async fn autotune_lookup(
+        &self,
+        app: &AppHandle,
+        model_id: &str,
+        model_key: &str,
+    ) -> Option<SavedAutoTuneProfile> {
+        let (url, token) = self.ensure_running(app).await.ok()?;
+        let mut parsed = reqwest::Url::parse(&format!("{url}/v1/autotune/profile")).ok()?;
+        {
+            let mut pairs = parsed.query_pairs_mut();
+            pairs.append_pair("model_id", model_id);
+            pairs.append_pair("model_key", model_key);
+        }
+        let resp = self
+            .client
+            .get(parsed)
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let data: Value = resp.json().await.ok()?;
+        let prof = data.get("profile")?;
+        if prof.is_null() {
+            return None;
+        }
+        serde_json::from_value::<SavedAutoTuneProfile>(prof.clone()).ok()
     }
 
     pub fn gateway_record_load_bg(
@@ -596,5 +669,85 @@ pub async fn core_request(
         lease.unload().await;
         return state.request_json(&app, &method, &path, body).await;
     }
+    if method.eq_ignore_ascii_case("POST") && clean == "/v1/studio3d/plan" {
+        let mut payload = body.ok_or("studio3d_body_required")?;
+        let model = payload
+            .as_object_mut()
+            .and_then(|fields| fields.remove("model_id"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.trim().is_empty());
+        let directory = payload
+            .as_object_mut()
+            .and_then(|fields| fields.remove("models_dir"))
+            .and_then(|v| v.as_str().map(str::to_owned));
+        if let Some(model_id) = model {
+            let engine = app.state::<crate::chat::ChatEngine>();
+            let lease = crate::chat::StudioExecution::acquire(&engine)?;
+            let result = async {
+                let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model_id, Some(16384), true).await?;
+                payload["runtime"] = runtime;
+                state.request_json(&app, &method, &path, Some(payload)).await
+            }.await;
+            lease.unload().await;
+            return result;
+        }
+        return state.request_json(&app, &method, &path, Some(payload)).await;
+    }
+    if method.eq_ignore_ascii_case("POST")
+        && clean.starts_with("/v1/studio3d/projects/")
+        && clean.ends_with("/critique")
+    {
+        let mut payload = body.ok_or("studio3d_critique_body_required")?;
+        let model = payload
+            .as_object_mut()
+            .and_then(|fields| fields.remove("model_id"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("studio3d_vision_model_required")?;
+        let directory = payload
+            .as_object_mut()
+            .and_then(|fields| fields.remove("models_dir"))
+            .and_then(|v| v.as_str().map(str::to_owned));
+        let engine = app.state::<crate::chat::ChatEngine>();
+        let lease = crate::chat::StudioExecution::acquire(&engine)?;
+        let result = async {
+            let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model, Some(16384), true).await?;
+            payload["runtime"] = runtime;
+            state.request_json(&app, &method, &path, Some(payload)).await
+        }.await;
+        // Guaranteed VRAM release before Blender applies the critique patch!
+        lease.unload().await;
+        return result;
+    }
+    if method.eq_ignore_ascii_case("POST")
+        && (clean == "/v1/studio3d/run"
+            || (clean.starts_with("/v1/studio3d/projects/")
+                && (clean.ends_with("/render") || clean.ends_with("/apply_patch"))))
+    {
+        // Pure SolidCraft B-Rep CAD runs (`uses_gpu: false`) use 0 VRAM and do NOT unload the local LLM!
+        let uses_gpu = clean.ends_with("/render")
+            || clean.ends_with("/apply_patch")
+            || body
+                .as_ref()
+                .and_then(|v| v.get("uses_gpu"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+        if uses_gpu {
+            let engine = app.state::<crate::chat::ChatEngine>();
+            let lease = crate::chat::StudioExecution::acquire(&engine)?;
+            lease.unload().await;
+        }
+        return state.request_json(&app, &method, &path, body).await;
+    }
     state.request_json(&app, &method, &path, body).await
+}
+
+#[tauri::command]
+pub async fn core_binary(
+    app: AppHandle,
+    state: State<'_, MemorySidecar>,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = state.request_bytes(&app, &path).await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }

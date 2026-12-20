@@ -560,3 +560,94 @@ Preparing {tool}. ||| Preparazione di {tool}.
 Measuring decode speed… ||| Misurazione della velocità…
 Resize the message field ||| Ridimensiona il campo del messaggio
 Tell me what to build with these skills. ||| Scrivi cosa vuoi creare con queste skill.
+
+3D Animation ||| Animazione 3D
+Anime ||| Anime
+Auto ||| Auto
+Auto (Live MCP if open, else Headless) ||| Auto (Live MCP se aperto, altrimenti Headless)
+Automated 3D Pipeline · MVP ||| Pipeline 3D automatizzata · MVP
+Blender bridge ||| Bridge Blender
+Blender not detected ||| Blender non rilevato
+Blender required ||| Blender richiesto
+Blockout ||| Blockout
+Box Modeling ||| Box Modeling
+Build 3D scene ||| Costruisci scena 3D
+Building… ||| Costruzione in corso…
+Center camera ||| Centra vista
+Clay ||| Clay
+Compare 3D viewport and final render ||| Confronta viewport 3D e render finale
+Describe the 3D object or scene ||| Descrivi l'oggetto o la scena 3D
+Describe what you want to build in 3D (e.g. 'Minimalist espresso machine in brushed aluminum' or 'Organic marble sculpture')… ||| Descrivi cosa vuoi creare in 3D (es. 'Macchina espresso minimalista in alluminio spazzolato' o 'Scultura organica in marmo')…
+Describe your subject above and launch Studio 3D to watch every modeling, material and lighting step live. ||| Descrivi il soggetto qui sopra e avvia Studio 3D per seguire dal vivo modellazione, materiali e illuminazione passo dopo passo.
+Desktop runtime required ||| Richiesto runtime desktop
+Director brain ||| Regia / Modello AI
+Error ||| Errore
+Final render ||| Render finale
+Headless Zero-Setup (background) ||| Headless Zero-Setup (in background)
+Inspect generated pipeline steps (advanced) ||| Ispeziona gli step generati della pipeline (avanzato)
+Instant procedural blueprint · 0 VRAM ||| Blueprint procedurale istantaneo · 0 VRAM
+Lighting & Render ||| Luci e Render
+Live mcp-for-blender (:9876) ||| Live mcp-for-blender (:9876)
+Low-Poly ||| Low-Poly
+Modeling mode ||| Modalità di modellazione
+Modeling style ||| Stile di modellazione
+Organic Sculpting ||| Sculpting Organico
+PBR Live ||| PBR Live
+PBR Materials ||| Materiali PBR
+Pending ||| In attesa
+Photorealistic ||| Fotorealistico
+Pipeline & skill ||| Pipeline e skill
+Pipeline timeline ||| Timeline della pipeline
+Planning 3D pipeline with local model ||| Pianificazione pipeline 3D con modello locale
+Preparing procedural 3D pipeline ||| Preparazione pipeline 3D procedurale
+Pull from Blender Live ||| Sincronizza da Blender Live
+Real-time 3D viewport ready ||| Viewport 3D real-time pronto
+Refresh Blender bridge status ||| Aggiorna stato bridge Blender
+Releasing VRAM and launching Blender ||| Rilascio VRAM e avvio Blender
+Render from this view ||| Render da questa vista
+Rendering Cycles from current camera ||| Rendering Cycles dalla camera corrente
+Sculpt / Detail ||| Sculpt / Dettagli
+Split compare ||| Confronto diviso
+Studio 3D ||| Studio 3D
+Syncing live Blender scene ||| Sincronizzazione scena Blender Live
+Technical CAD ||| CAD Tecnico
+Turntable ||| Rotazione
+Viewport shading ||| Modalità viewport
+Wireframe ||| Wireframe
+Running SolidCraft B-Rep (0 VRAM) ||| Esecuzione SolidCraft B-Rep (0 VRAM)
+SolidCraft B-Rep · Optional ||| SolidCraft B-Rep · Opzionale
+Automated 3D Pipeline · Blender + SolidCraft B-Rep ||| Pipeline 3D automatizzata · Blender + SolidCraft B-Rep
+Geometry engine ||| Motore geometria
+Auto (SolidCraft B-Rep for CAD, else Blender) ||| Auto (SolidCraft B-Rep per CAD, altrimenti Blender)
+Blender 5.3 (Sculpt & Box Modeling) ||| Blender 5.3 (Sculpt & Box Modeling)
+SolidCraft B-Rep (0 VRAM · STEP/STL) ||| SolidCraft B-Rep (0 VRAM · STEP/STL)
+SolidCraft B-Rep (not installed) ||| SolidCraft B-Rep (non installato)
+CAD Look-Dev ||| Look-Dev CAD
+Blender Cycles handoff: ON ||| Handoff Blender Cycles: ON
+Pure SolidCraft · 0 VRAM only ||| Solo SolidCraft · 0 VRAM
+Export .step ||| Esporta .step
+Export .stl ||| Esporta .stl
+Releasing VRAM and launching pipeline ||| Rilascio VRAM e avvio pipeline
+Reference photos (1..N) ||| Foto di riferimento (1..N)
+MapAnything · Metric Photo 3D (Apache-2.0) ||| MapAnything · Ricostruzione Metrica (Apache-2.0)
+MapAnything (not installed) ||| MapAnything (non installato)
+Hunyuan3D-2.1 · 2-Stage Neural PBR (CUDA) ||| Hunyuan3D-2.1 · Neurale PBR 2-Stage (CUDA)
+Hunyuan3D-2.1 (optional pack) ||| Hunyuan3D-2.1 (pack opzionale)
+Isolated AI Runtimes (uv · 15 GiB Disk-Safety Gate) ||| Runtime AI Isolati (uv · Disk-Safety Gate 15 GiB)
+free ||| liberi
+I understand the license terms (optional user-installed pack) ||| Ho compreso i termini di licenza (pack opzionale installato dall'utente)
+Remove isolated runtime ||| Rimuovi runtime isolato
+Install isolated runtime ||| Installa runtime isolato
+Coming in Milestone 4 ||| In arrivo nella Milestone 4
+Vision Critic review ||| Revisione Vision Critic
+Applying Vision Critic fix ||| Applicazione correzione Vision Critic
+Rigging & Memory ||| Rigging e Memoria
+Auto-Rig + FBX ||| Auto-Rig + FBX
+Sistema D+ Memory ||| Memoria Sistema D+
+Toggle skeleton bone overlay ||| Mostra/nascondi scheletro e ossa
+Skeleton ||| Scheletro
+Animation clip ||| Clip animazione
+Pause pose ||| Pausa posa
+Play pose ||| Avvia posa
+Vision Critic refine ||| Rifinisci con Vision Critic
+Export .fbx ||| Esporta .fbx

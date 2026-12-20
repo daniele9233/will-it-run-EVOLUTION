@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -24,14 +25,20 @@ import {
 
 import { CONTEXT_SIZES, formatContextLabel, nativeChat } from "../lib/chat";
 import {
+  commitAutoTune,
+  deleteAutoTuneProfile,
   deleteCloudKey,
   downloadAction,
   ensureLocalRuntime,
   formatEta,
   getCloudStatus,
   inspectModelFiles,
+  listAutoTuneProfiles,
   listDownloads,
+  listDraftCandidates,
   listMeasuredBenchmarks,
+  measureAutoTuneTrial,
+  planAutoTune,
   planDownload,
   runLiveBenchmark,
   saveCloudKey,
@@ -40,6 +47,8 @@ import {
   startDownload,
   testCloudKey,
   verdictBadgeClass,
+  type AutoTuneProfile,
+  type AutoTuneTrial,
   type CloudProviderId,
   type CloudProviderStatus,
   type DiskPlan,
@@ -55,6 +64,100 @@ import type { PanelProps } from "./Terminal";
 function Switch({ label, options, active, select }: { label: string; options: string[]; active: number; select: (n: number) => void }) {
   return <div className="switch" role="group" aria-label={label}>{options.map((name, i) =>
     <button key={name} type="button" onClick={() => select(i)} aria-pressed={i === active}>{name}</button>)}</div>;
+}
+
+function normTuneKey(value: string): string {
+  return value.replace(/\\/g, "/").trim().toLowerCase();
+}
+
+function indexTuneProfiles(profiles: AutoTuneProfile[]): Record<string, AutoTuneProfile> {
+  const map: Record<string, AutoTuneProfile> = {};
+  for (const p of profiles) {
+    const idKey = normTuneKey(p.model_id);
+    map[idKey] = p;
+    const stem = idKey.split("/").pop()?.replace(/\.gguf$/i, "") ?? "";
+    if (stem && !map[stem]) map[stem] = p;
+    const nameKey = normTuneKey(p.model_name);
+    if (nameKey && !map[nameKey]) map[nameKey] = p;
+  }
+  return map;
+}
+
+function lookupTuneProfile(
+  map: Record<string, AutoTuneProfile>,
+  opts: { id?: string | null; name: string; installedPath?: string | null; fallback?: AutoTuneProfile | null },
+): AutoTuneProfile | null {
+  if (opts.id) {
+    const k = normTuneKey(opts.id);
+    if (map[k]) return map[k]!;
+    const stem = k.split("/").pop()?.replace(/\.gguf$/i, "") ?? "";
+    if (stem && map[stem]) return map[stem]!;
+  }
+  const n = normTuneKey(opts.name);
+  if (map[n]) return map[n]!;
+  if (opts.installedPath) {
+    const stem = normTuneKey(opts.installedPath).split("/").pop()?.replace(/\.gguf$/i, "") ?? "";
+    if (stem && map[stem]) return map[stem]!;
+  }
+  return opts.fallback ?? null;
+}
+
+function shortTrialError(err: unknown): string {
+  const txt = String(err || "Errore").replace(/^Error:\s*/i, "").trim();
+  if (/timeout/i.test(txt)) return "Timeout avvio";
+  if (/stopped while loading/i.test(txt)) return "Avvio fallito (VRAM/flag)";
+  return txt.length > 48 ? `${txt.slice(0, 45)}…` : txt;
+}
+
+function AutoTuneTrialsTable({ trials }: { trials: AutoTuneTrial[] }) {
+  if (!trials.length) return null;
+  return <div className="autotune-table-wrap">
+    <table className="autotune-table">
+      <thead>
+        <tr>
+          <th>Configurazione</th>
+          <th>GPU</th>
+          <th>KV</th>
+          <th>FA</th>
+          <th>Ctx</th>
+          <th>Draft</th>
+          <th>tok/s</th>
+          <th>TTFT</th>
+          <th>Esito</th>
+        </tr>
+      </thead>
+      <tbody>
+        {trials.map((tr, idx) => {
+          const c = tr.candidate;
+          const gpuLabel = c.gpu_layers === "auto" ? "auto" : c.gpu_layers === "all" ? "100%" : `${c.gpu_layers}L`;
+          const draftLabel = c.spec_type && c.spec_type !== "none"
+            ? (c.draft_name || c.spec_type)
+            : "—";
+          return <tr key={`${c.id}-${idx}`} className={tr.winner ? "autotune-winner" : !tr.ok ? "autotune-failed" : undefined}>
+            <td title={c.label}>{c.label}</td>
+            <td>{gpuLabel}</td>
+            <td>{c.kv_cache}</td>
+            <td>{c.flash_attn}</td>
+            <td>{formatContextLabel(tr.actual_ctx ?? c.ctx_size)}</td>
+            <td title={draftLabel}>{draftLabel.length > 16 ? `${draftLabel.slice(0, 14)}…` : draftLabel}</td>
+            <td>{tr.ok ? <b>{tr.measured_tps.toFixed(1)}</b> : "—"}</td>
+            <td>{tr.ok && tr.ttft_ms != null ? `${Math.round(tr.ttft_ms)}ms` : "—"}</td>
+            <td>
+              {tr.winner ? (
+                <span className="green">★ Vincente</span>
+              ) : tr.ok ? (
+                tr.spill_mib != null && tr.spill_mib >= 300
+                  ? <span className="pink">Spill {Math.round(tr.spill_mib)} MiB</span>
+                  : <span className="muted">OK ({tr.score.toFixed(0)})</span>
+              ) : (
+                <span className="pink" title={tr.error ?? undefined}>{tr.error || "Fallita"}</span>
+              )}
+            </td>
+          </tr>;
+        })}
+      </tbody>
+    </table>
+  </div>;
 }
 
 function findCatalogModel<T extends { id: string; name: string; recommendedBackend?: string; needsExternal?: boolean }>(
@@ -86,9 +189,17 @@ export function HardwarePanel(w: PanelProps) {
   const [ctxSize, setCtxSize] = useState(32768);
   const [error, setError] = useState("");
   const [measuringName, setMeasuringName] = useState<string | null>(null);
+  const [tuneMap, setTuneMap] = useState<Record<string, AutoTuneProfile>>({});
+  const [tuningName, setTuningName] = useState<string | null>(null);
+  const [tuningProgress, setTuningProgress] = useState<string>("");
   const { hardware, setHardware } = w.activity;
   const result = hardware.result;
   const scanning = hardware.scanning;
+
+  useEffect(() => {
+    if (!nativeChat) return;
+    void listAutoTuneProfiles().then(list => setTuneMap(indexTuneProfiles(list)));
+  }, [result]);
 
   async function runHardwareScan() {
     if (!nativeChat || scanning) return;
@@ -161,6 +272,98 @@ export function HardwarePanel(w: PanelProps) {
     }
   }
 
+  async function optimizeRecommended(rec: HardwareRecommendation) {
+    if (!nativeChat || measuringName || tuningName) return;
+    const local = findCatalogModel(w.chat.catalog?.models, {
+      id: rec.installed_id,
+      name: rec.name,
+      backendHint: rec.best_engine.toLowerCase().includes("qwen4_fast") ? "qwen4_fast" : null,
+    });
+    if (!local) {
+      setError(`Modello '${rec.name}' non trovato nel catalogo locale.`);
+      return;
+    }
+    setError("");
+    setTuningName(rec.name);
+    setTuningProgress("Pianificazione combinazioni…");
+    try {
+      const dir = w.chat.catalog?.directory;
+      const engine = local.recommendedBackend || "llama.cpp";
+      const drafts = engine === "llama.cpp" ? await listDraftCandidates(dir, local.id) : [];
+      const plan = await planAutoTune({
+        model_id: rec.installed_id || local.id,
+        model_name: rec.name,
+        engine,
+        size_bytes: local.size,
+        layers: local.layers ?? null,
+        max_context: local.maxContext ?? null,
+        draft_candidates: drafts,
+      });
+      const trials: AutoTuneTrial[] = [];
+      for (let i = 0; i < plan.candidates.length; i++) {
+        const cand = plan.candidates[i]!;
+        setTuningProgress(`Prova ${i + 1}/${plan.candidates.length}: ${cand.label}`);
+        try {
+          const rt = await ensureLocalRuntime(dir, local.id, cand.ctx_size, false, {
+            gpuLayers: cand.gpu_layers,
+            kvCache: cand.kv_cache,
+            flashAttn: cand.flash_attn,
+            ctxSize: cand.ctx_size,
+            draftModel: cand.draft_model ?? null,
+            specType: cand.spec_type,
+            specDraftNMax: cand.spec_draft_n_max,
+          });
+          const measured = await measureAutoTuneTrial({
+            endpoint: rt.endpoint,
+            token: rt.token,
+            served_model: rt.model,
+            candidate: cand,
+            actual_ctx: rt.ctxSize,
+            target_pid: rt.pid,
+            max_tokens: 56,
+          });
+          trials.push(measured);
+        } catch (trialErr) {
+          trials.push({
+            candidate: cand,
+            ok: false,
+            error: shortTrialError(trialErr),
+            measured_tps: 0,
+            output_tokens: 0,
+            score: 0,
+            winner: false,
+          });
+        }
+      }
+      if (!trials.some(t => t.ok)) {
+        throw new Error("Nessuna configurazione avviata con successo su questo hardware.");
+      }
+      await commitAutoTune({
+        model_id: rec.installed_id || local.id,
+        model_name: rec.name,
+        engine: plan.engine,
+        trials,
+        gpu_name: plan.gpu_name,
+      });
+      const [refreshed, profiles] = await Promise.all([
+        scanHardwareRecommendations({
+          ctx_size: ctxSize,
+          models_dir: dir || "",
+          force_scan: false,
+        }),
+        listAutoTuneProfiles(),
+      ]);
+      setTuneMap(indexTuneProfiles(profiles));
+      setHardware({ scanning: false, progress: 100, result: refreshed });
+    } catch (e) {
+      setError(`Errore Auto-Tune '${rec.name}': ${String(e)}`);
+    } finally {
+      setTuningName(null);
+      setTuningProgress("");
+      await w.chat.unloadModel();
+    }
+  }
+
   function openRecommendedInChat(rec: HardwareRecommendation) {
     const match = findCatalogModel(w.chat.catalog?.models, {
       id: rec.installed_id,
@@ -216,8 +419,10 @@ export function HardwarePanel(w: PanelProps) {
 
       <h3>Migliori modelli consigliati ({result.recommendations.length})</h3>
       <div className="core-cards">
-        {result.recommendations.map(rec => (
-          <div key={`${rec.rank}-${rec.name}`} className={`core-card hw-rec-card${rec.rank === 1 ? " top-pick" : ""}`}>
+        {result.recommendations.map(rec => {
+          const tuned = rec.installed ? lookupTuneProfile(tuneMap, { id: rec.installed_id, name: rec.name }) : null;
+          const isThisTuning = tuningName === rec.name;
+          return <div key={`${rec.rank}-${rec.name}`} className={`core-card hw-rec-card${rec.rank === 1 ? " top-pick" : ""}`}>
             <div className="core-card-head">
               <div className="core-card-title">
                 <strong>
@@ -237,6 +442,7 @@ export function HardwarePanel(w: PanelProps) {
                   <span className="core-pill fit-good">~{rec.tokens_per_sec.toFixed(1)} tok/s attesi</span>
                 )}
                 {rec.installed && <span className="core-pill fit-good">Installato</span>}
+                {tuned && <span className="core-pill fit-perfect">Auto-Tune ✓</span>}
               </div>
             </div>
 
@@ -247,13 +453,28 @@ export function HardwarePanel(w: PanelProps) {
             </div>
 
             <p className="core-subline">{rec.engine_note}</p>
+            {tuned && !isThisTuning && (
+              <p className="core-subline autotune-inline-note">
+                <SlidersHorizontal aria-hidden="true"/> Config Auto-Tune salvata: <b>{tuned.summary}</b>
+                {tuned.ttft_ms != null ? ` · TTFT ${Math.round(tuned.ttft_ms)} ms` : ""}
+              </p>
+            )}
+            {isThisTuning && (
+              <p className="core-subline autotune-inline-note active">
+                <SlidersHorizontal className="spin" aria-hidden="true"/> {tuningProgress}
+              </p>
+            )}
 
             <div className="core-card-actions">
               {rec.installed ? <>
                 <button type="button" className="core-btn green" onClick={() => openRecommendedInChat(rec)}>
                   Usa in Chat <ArrowUpRight/>
                 </button>
-                <button type="button" className="core-btn" disabled={!!measuringName} onClick={() => void measureRecommended(rec)}>
+                <button type="button" className="core-btn autotune-btn" disabled={!!measuringName || !!tuningName} onClick={() => void optimizeRecommended(rec)}>
+                  <SlidersHorizontal className={isThisTuning ? "spin" : undefined}/>
+                  {isThisTuning ? "Ottimizzazione…" : tuned ? "Ri-ottimizza" : "Ottimizza"}
+                </button>
+                <button type="button" className="core-btn" disabled={!!measuringName || !!tuningName} onClick={() => void measureRecommended(rec)}>
                   <GaugeIcon className={measuringName === rec.name ? "spin" : undefined}/>
                   {measuringName === rec.name ? "Misurazione reale…" : rec.measured ? "Ricalcola tok/s" : "Misura tok/s reali"}
                 </button>
@@ -263,8 +484,8 @@ export function HardwarePanel(w: PanelProps) {
                 </button>
               )}
             </div>
-          </div>
-        ))}
+          </div>;
+        })}
       </div>
     </>}
   </div>;
@@ -282,21 +503,34 @@ export function ModelsPanel(w: PanelProps) {
   const [ctxSize, setCtxSize] = useState(16384);
   const [models, setModels] = useState<ModelCard[]>([]);
   const [measuredMap, setMeasuredMap] = useState<Record<string, MeasuredBenchmark>>({});
+  const [tuneMap, setTuneMap] = useState<Record<string, AutoTuneProfile>>({});
   const [budgetSummary, setBudgetSummary] = useState("");
   const [qwen4Fast, setQwen4Fast] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [expandedRepo, setExpandedRepo] = useState<string | null>(null);
+  const [expandedTuneId, setExpandedTuneId] = useState<string | null>(null);
   const [repoFiles, setRepoFiles] = useState<Record<string, ModelFileEntry[]>>({});
   const [loadingRepo, setLoadingRepo] = useState<string | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [diskGate, setDiskGate] = useState<{ file: ModelFileEntry; repo: string; plan: DiskPlan } | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [tuningState, setTuningState] = useState<{
+    modelId: string;
+    modelName: string;
+    step: number;
+    total: number;
+    currentLabel: string;
+    gpuName: string;
+    draftCount: number;
+    trials: AutoTuneTrial[];
+  } | null>(null);
   const cancelBatchRef = useRef(false);
+  const cancelTuneRef = useRef(false);
 
   const { models: modelsAct, setModels: setModelsAct } = w.activity;
 
-  const syncActivityStats = useCallback((cards: ModelCard[], benches: MeasuredBenchmark[]) => {
+  const syncActivityStats = useCallback((cards: ModelCard[], benches: MeasuredBenchmark[], tunes?: AutoTuneProfile[]) => {
     const installedCards = cards.filter(c => c.installed);
     const map: Record<string, MeasuredBenchmark> = {};
     for (const b of benches) {
@@ -305,7 +539,14 @@ export function ModelsPanel(w: PanelProps) {
     }
     setMeasuredMap(map);
 
+    let activeTuneMap = tuneMap;
+    if (tunes) {
+      activeTuneMap = indexTuneProfiles(tunes);
+      setTuneMap(activeTuneMap);
+    }
+
     let measuredCount = 0;
+    let tunedCount = 0;
     let topTps: number | null = null;
     let topName: string | null = null;
     for (const c of installedCards) {
@@ -318,15 +559,20 @@ export function ModelsPanel(w: PanelProps) {
           topName = c.name;
         }
       }
+      if (lookupTuneProfile(activeTuneMap, { id: c.id, name: c.name, installedPath: c.installed_path, fallback: c.autotune_profile })) {
+        tunedCount++;
+      }
     }
     setModelsAct(prev => ({
       ...prev,
       installedCount: installedCards.length,
       measuredCount,
+      tunedCount,
       topMeasuredTps: topTps,
       topMeasuredName: topName,
       measuredList: benches,
     }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setModelsAct]);
 
   const runSearch = useCallback(async (q: string) => {
@@ -334,7 +580,7 @@ export function ModelsPanel(w: PanelProps) {
     setLoading(true);
     setError("");
     try {
-      const [res, benches] = await Promise.all([
+      const [res, benches, tunes] = await Promise.all([
         searchModels({
           query: q,
           scope: scopes[scopeIdx]!,
@@ -345,11 +591,12 @@ export function ModelsPanel(w: PanelProps) {
           modelsDir: w.chat.catalog?.directory || "",
         }),
         listMeasuredBenchmarks(),
+        listAutoTuneProfiles(),
       ]);
       setModels(res.models);
       setBudgetSummary(res.budget?.summary || "");
       setQwen4Fast(!!res.qwen4_fast_available);
-      syncActivityStats(res.models, benches);
+      syncActivityStats(res.models, benches, tunes);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -366,10 +613,12 @@ export function ModelsPanel(w: PanelProps) {
   function findRealSpeed(card: ModelCard): { tps: number; ttftMs: number | null; source: string } | null {
     const rec = measuredMap[card.id.toLowerCase()] ?? measuredMap[card.name.toLowerCase()];
     if (rec && rec.measured_tps > 0) {
-      return { tps: rec.measured_tps, ttftMs: rec.ttft_ms, source: rec.source === "benchmark" ? "Benchmark" : "Chat" };
+      const src = rec.source === "autotune" ? "Auto-Tune" : rec.source === "benchmark" ? "Benchmark" : "Chat";
+      return { tps: rec.measured_tps, ttftMs: rec.ttft_ms, source: src };
     }
     if (card.measured_tps != null && card.measured_tps > 0) {
-      return { tps: card.measured_tps, ttftMs: card.measured_ttft_ms ?? null, source: card.measured_source === "benchmark" ? "Benchmark" : "Chat" };
+      const src = card.measured_source === "autotune" ? "Auto-Tune" : card.measured_source === "benchmark" ? "Benchmark" : "Chat";
+      return { tps: card.measured_tps, ttftMs: card.measured_ttft_ms ?? null, source: src };
     }
     const local = findCatalogModel(w.chat.catalog?.models, {
       id: card.id,
@@ -434,8 +683,185 @@ export function ModelsPanel(w: PanelProps) {
     }
   }
 
+  async function autoTuneModel(card: ModelCard) {
+    if (!nativeChat || !card.installed || !!modelsAct.benchmarkingId || !!modelsAct.tuningId) return;
+    const local = findCatalogModel(w.chat.catalog?.models, {
+      id: card.id,
+      name: card.name,
+      installedPath: card.installed_path,
+      backendHint: card.backend_hint,
+    });
+    if (!local) {
+      setError(`Modello '${card.name}' non trovato nella cartella runtime corrente.`);
+      return;
+    }
+    if (local.needsExternal) {
+      setError(`'${card.name}' richiede un server esterno connesso e non supporta Auto-Tune locale.`);
+      return;
+    }
+    setError("");
+    cancelTuneRef.current = false;
+    const dir = w.chat.catalog?.directory;
+    const engine = card.backend_hint || local.recommendedBackend || "llama.cpp";
+    setTuningState({
+      modelId: card.id,
+      modelName: card.name,
+      step: 0,
+      total: 1,
+      currentLabel: "Analisi hardware e combinazioni ottimali…",
+      gpuName: "",
+      draftCount: 0,
+      trials: [],
+    });
+    setModelsAct(prev => ({
+      ...prev,
+      tuningId: card.id,
+      tuningName: card.name,
+      tuningStep: 0,
+      tuningTotal: 1,
+      tuningLabel: "Pianificazione…",
+      tuningBestTps: null,
+    }));
+
+    try {
+      const drafts = engine === "llama.cpp" ? await listDraftCandidates(dir, local.id) : [];
+      const plan = await planAutoTune({
+        model_id: card.id,
+        model_name: card.name,
+        engine,
+        size_bytes: local.size,
+        layers: local.layers ?? null,
+        max_context: local.maxContext ?? null,
+        draft_candidates: drafts,
+      });
+      const total = plan.candidates.length;
+      const completed: AutoTuneTrial[] = [];
+      let bestLiveTps: number | null = null;
+
+      setTuningState({
+        modelId: card.id,
+        modelName: card.name,
+        step: 0,
+        total,
+        currentLabel: plan.candidates[0]?.label ?? "Avvio…",
+        gpuName: plan.gpu_name,
+        draftCount: plan.draft_candidates.length,
+        trials: [],
+      });
+      setModelsAct(prev => ({ ...prev, tuningTotal: total }));
+
+      for (let i = 0; i < total; i++) {
+        if (cancelTuneRef.current) break;
+        const cand = plan.candidates[i]!;
+        setTuningState(prev => prev ? {
+          ...prev,
+          step: i + 1,
+          currentLabel: cand.label,
+        } : prev);
+        setModelsAct(prev => ({
+          ...prev,
+          tuningStep: i + 1,
+          tuningLabel: cand.label,
+        }));
+
+        let trial: AutoTuneTrial;
+        try {
+          const rt = await ensureLocalRuntime(dir, local.id, cand.ctx_size, false, {
+            gpuLayers: cand.gpu_layers,
+            kvCache: cand.kv_cache,
+            flashAttn: cand.flash_attn,
+            ctxSize: cand.ctx_size,
+            draftModel: cand.draft_model ?? null,
+            specType: cand.spec_type,
+            specDraftNMax: cand.spec_draft_n_max,
+          });
+          if (cancelTuneRef.current) break;
+          trial = await measureAutoTuneTrial({
+            endpoint: rt.endpoint,
+            token: rt.token,
+            served_model: rt.model,
+            candidate: cand,
+            actual_ctx: rt.ctxSize,
+            target_pid: rt.pid,
+            max_tokens: 56,
+          });
+          if (trial.ok && (bestLiveTps == null || trial.measured_tps > bestLiveTps)) {
+            bestLiveTps = trial.measured_tps;
+          }
+        } catch (trialErr) {
+          trial = {
+            candidate: cand,
+            ok: false,
+            error: shortTrialError(trialErr),
+            measured_tps: 0,
+            output_tokens: 0,
+            score: 0,
+            winner: false,
+          };
+        }
+        completed.push(trial);
+        setTuningState(prev => prev ? { ...prev, trials: [...completed] } : prev);
+        setModelsAct(prev => ({
+          ...prev,
+          tuningBestTps: bestLiveTps,
+        }));
+      }
+
+      if (completed.some(t => t.ok)) {
+        const saved = await commitAutoTune({
+          model_id: card.id,
+          model_name: card.name,
+          engine: plan.engine,
+          trials: completed,
+          gpu_name: plan.gpu_name,
+        });
+        const [allBenches, allTunes] = await Promise.all([
+          listMeasuredBenchmarks(),
+          listAutoTuneProfiles(),
+        ]);
+        const benchMatch = allBenches.find(b => b.model_id.toLowerCase() === saved.model_id.toLowerCase()) ?? null;
+        setModelsAct(prev => ({ ...prev, lastResult: benchMatch ?? prev.lastResult }));
+        syncActivityStats(models, allBenches, allTunes);
+        setExpandedTuneId(card.id);
+      } else if (!cancelTuneRef.current) {
+        setError(`Auto-Tune su '${card.name}' non ha completato alcuna configurazione valida.`);
+      }
+    } catch (e) {
+      setError(`Errore Auto-Tune '${card.name}': ${String(e)}`);
+    } finally {
+      setTuningState(null);
+      setModelsAct(prev => ({
+        ...prev,
+        tuningId: null,
+        tuningName: null,
+        tuningStep: 0,
+        tuningTotal: 0,
+        tuningLabel: null,
+        tuningBestTps: null,
+      }));
+      // ALWAYS free GPU VRAM completely when Auto-Tune finishes, fails, or is cancelled!
+      await w.chat.unloadModel();
+    }
+  }
+
+  async function resetAutoTune(card: ModelCard) {
+    if (!nativeChat) return;
+    setError("");
+    try {
+      await deleteAutoTuneProfile({ model_id: card.id, model_name: card.name });
+      const [allBenches, allTunes] = await Promise.all([
+        listMeasuredBenchmarks(),
+        listAutoTuneProfiles(),
+      ]);
+      syncActivityStats(models, allBenches, allTunes);
+      if (expandedTuneId === card.id) setExpandedTuneId(null);
+    } catch (e) {
+      setError(`Impossibile ripristinare Auto-Tune: ${String(e)}`);
+    }
+  }
+
   async function benchmarkAllInstalled() {
-    if (batchRunning || !!modelsAct.benchmarkingId) return;
+    if (batchRunning || !!modelsAct.benchmarkingId || !!modelsAct.tuningId) return;
     const targets = models.filter(m => m.installed && !findRealSpeed(m));
     const list = targets.length ? targets : models.filter(m => m.installed);
     if (!list.length) return;
@@ -527,7 +953,7 @@ export function ModelsPanel(w: PanelProps) {
 
   const taskOptions = ["all", "coding", "vision", "reasoning", "fast"];
   const alignOptions: Array<"all" | "standard" | "uncensored"> = ["all", "standard", "uncensored"];
-  const isBenchBusy = !!modelsAct.benchmarkingId;
+  const isBenchBusy = !!modelsAct.benchmarkingId || !!modelsAct.tuningId;
 
   return <div className="terminal-list core-panel">
     <div className="core-toolbar">
@@ -613,8 +1039,13 @@ export function ModelsPanel(w: PanelProps) {
         const isOpen = expandedRepo === card.repo;
         const files = repoFiles[card.repo] ?? card.files;
         const realSpeed = card.installed ? findRealSpeed(card) : null;
+        const tuned = card.installed
+          ? lookupTuneProfile(tuneMap, { id: card.id, name: card.name, installedPath: card.installed_path, fallback: card.autotune_profile })
+          : null;
         const isThisBenching = modelsAct.benchmarkingId === card.id;
-        return <div key={card.id} className="core-card">
+        const isThisTuning = tuningState?.modelId === card.id;
+        const tuneExpanded = expandedTuneId === card.id;
+        return <div key={card.id} className={`core-card${tuned ? " autotune-card" : ""}`}>
           <div className="core-card-head">
             <div className="core-card-title">
               <strong>{card.name}</strong>
@@ -625,6 +1056,11 @@ export function ModelsPanel(w: PanelProps) {
                 {card.fit.verdict} · {card.fit.score}
               </span>
               {card.installed && <span className="core-pill fit-perfect">Installato</span>}
+              {tuned && (
+                <span className="core-pill fit-perfect" title={`Configurazione vincente salvata in SQLite: ${tuned.summary}`}>
+                  Auto-Tune ✓{tuned.gain_pct != null && tuned.gain_pct > 0.5 ? ` +${tuned.gain_pct.toFixed(0)}%` : ""}
+                </span>
+              )}
               {card.vision && <span className="core-pill">Vision</span>}
               {card.reasoning && <span className="core-pill">Reasoning</span>}
               {card.alignment === "uncensored" && <span className="core-pill fit-tight">Uncensored</span>}
@@ -649,11 +1085,73 @@ export function ModelsPanel(w: PanelProps) {
             )}
           </div>
 
+          {isThisTuning && tuningState && (
+            <div className="autotune-box autotune-live">
+              <div className="autotune-head">
+                <div>
+                  <strong><SlidersHorizontal className="spin" aria-hidden="true"/> Auto-Tune: &ldquo;la configurazione migliore per il tuo PC, misurata&rdquo;</strong>
+                  <p className="muted">
+                    Prova {tuningState.step}/{tuningState.total}: <b>{tuningState.currentLabel}</b>
+                    {tuningState.draftCount > 0 ? ` · ${tuningState.draftCount} draft compatibili` : ""}
+                  </p>
+                </div>
+                <button type="button" className="core-btn" onClick={() => { cancelTuneRef.current = true; }}>
+                  <Square/> Ferma
+                </button>
+              </div>
+              <progress className="chat-progress" max={Math.max(1, tuningState.total)} value={Math.max(0.15, tuningState.step)}/>
+              <AutoTuneTrialsTable trials={tuningState.trials}/>
+            </div>
+          )}
+
+          {tuned && !isThisTuning && (
+            <div className="autotune-box">
+              <div className="autotune-summary-row">
+                <span className="autotune-summary">
+                  <SlidersHorizontal aria-hidden="true"/>
+                  <span>Config salvata: <b className="green">{tuned.summary}</b></span>
+                  <span className="muted">
+                    · {tuned.measured_tps.toFixed(1)} tok/s
+                    {tuned.ttft_ms != null ? ` · TTFT ${Math.round(tuned.ttft_ms)} ms` : ""}
+                    {tuned.vram_used_mib != null ? ` · ${(tuned.vram_used_mib / 1024).toFixed(1)} GiB VRAM` : ""}
+                  </span>
+                </span>
+                <div className="autotune-mini-actions">
+                  {tuned.trials.length > 0 && (
+                    <button type="button" className="core-btn" onClick={() => setExpandedTuneId(tuneExpanded ? null : card.id)}>
+                      {tuneExpanded ? <ChevronDown/> : <ChevronRight/>} Prove ({tuned.trials.length})
+                    </button>
+                  )}
+                  <button type="button" className="core-btn" disabled={isBenchBusy} title="Ripristina caricamento predefinito" onClick={() => void resetAutoTune(card)}>
+                    <RotateCcw/> Ripristina
+                  </button>
+                </div>
+              </div>
+              {tuneExpanded && <AutoTuneTrialsTable trials={tuned.trials}/>}
+            </div>
+          )}
+
           <div className="core-card-actions">
             {card.installed ? <>
               <button type="button" className="core-btn green" onClick={() => openInstalledInChat(card)}>
                 Usa in Chat <ArrowUpRight/>
               </button>
+              {isThisTuning ? (
+                <button type="button" className="core-btn" onClick={() => { cancelTuneRef.current = true; }}>
+                  <Square/> Ferma Auto-Tune
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="core-btn autotune-btn"
+                  disabled={isBenchBusy}
+                  title="Prova combinazioni reali (GPU layers, KV q8_0/q4_0, Flash Attention, contesto, draft) e salva la vincente in SQLite"
+                  onClick={() => void autoTuneModel(card)}
+                >
+                  <SlidersHorizontal/>
+                  {tuned ? "Ri-ottimizza" : "Ottimizza"}
+                </button>
+              )}
               <button type="button" className="core-btn" disabled={isBenchBusy} onClick={() => void benchmarkOneModel(card)}>
                 <GaugeIcon className={isThisBenching ? "spin" : undefined}/>
                 {isThisBenching ? "Misurazione reale in corso…" : realSpeed ? "Ricalcola tok/s" : "Misura tok/s reali"}

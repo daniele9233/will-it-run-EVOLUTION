@@ -9,6 +9,7 @@ import { BenchmarkSuitePanel } from "./BenchmarkSuitePanel";
 import { CloudSettings, DownloadsPanel, HardwarePanel, ModelsPanel } from "./CorePanels";
 import { MediaStrip } from "./Media";
 import { LocalChat } from "./LocalChat";
+import { Studio3DWorkspace } from "./Studio3DWorkspace";
 
 function shortProject(session: ChatSession): string {
   if (session.folder) return session.folder;
@@ -242,5 +243,6 @@ function Library(w:PanelProps){
 }
 export function WorkspaceBody(w:PanelProps){
   if (w.page === "chat") return <LocalChat {...w}/>;
+  if (w.page === "studio3d") return <Studio3DWorkspace {...w}/>;
   return ["images","videos","clone"].includes(w.page)?<Prompt {...w}/>:<Library {...w}/>
 }

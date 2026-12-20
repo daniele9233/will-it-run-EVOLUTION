@@ -94,7 +94,12 @@ function ChatRuntime({ chat }: { chat: LocalChatState }) {
         </label>
       </div>
       {chat.runtimeStatus.loaded && <div className="chat-source-select">
-        <span className="chat-path">{t("Loaded in VRAM")}: {chat.runtimeStatus.model} · {formatContextLabel(chat.runtimeStatus.ctxSize ?? chat.contextSize)}</span>
+        <span className="chat-path">
+          {t("Loaded in VRAM")}: {chat.runtimeStatus.model} · {formatContextLabel(chat.runtimeStatus.ctxSize ?? chat.contextSize)}
+          {chat.runtimeStatus.autotuneActive && chat.runtimeStatus.launchSummary && (
+            <> · <b className="green">Auto-Tune ✓ ({chat.runtimeStatus.launchSummary})</b></>
+          )}
+        </span>
         <button type="button" disabled={busy} onClick={() => void chat.unloadModel()}><Power/>{t("Unload VRAM")}</button>
       </div>}
       {chat.external ? <div className="chat-source-select">

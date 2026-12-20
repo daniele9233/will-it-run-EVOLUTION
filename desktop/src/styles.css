@@ -27,6 +27,7 @@ i,b,em,strong {font-style:normal}
 .pink {color:var(--pink)}
 .green {color:var(--green)}
 .muted {color:var(--muted)}
+.app-version {flex:none;color:var(--muted);font:500 .78em/1.2 var(--mono);white-space:nowrap}
 .palette {background:#100f0e;color:var(--ink);border:1px solid var(--line);border-radius:8px;width:min(34rem,94vw);padding:0;box-shadow:0 12px 64px #000b;font:1.04rem/1.35 var(--mono)}
 .palette::backdrop {background:#030303bd;backdrop-filter:blur(4px)}
 .palette>div {display:flex;flex-direction:column;max-height:85dvh}

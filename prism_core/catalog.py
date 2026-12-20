@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .fit import FitResult, analyze_fit, parse_params_b, parse_quant
 from .hardware import HardwareService, ResourceBudget
-from .paths import default_models_dir
+from .paths import default_models_dir, model_library_roots
 
 HF_API = "https://huggingface.co/api"
 
@@ -71,16 +71,6 @@ _SEED_MODELS: tuple[dict[str, Any], ...] = (
         "tasks": ["coding", "reasoning", "general", "vision", "uncensored"],
         "max_context": 1048576,
         "quant": "IQ3_S",
-    },
-    {
-        "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
-        "name": "Muse Glimmer 1.5 30B",
-        "params_b": 29.6,
-        "vision": True,
-        "reasoning": True,
-        "tasks": ["coding", "reasoning", "general", "vision"],
-        "max_context": 1048576,
-        "quant": "IQ3_M",
     },
     {
         "repo": "Qwen/Qwen3-14B-GGUF",
@@ -385,7 +375,8 @@ class CatalogService:
             )
 
         # 2. Local GGUF files under Prism's models directory
-        if root.is_dir():
+        gguf_ids: set[str] = set()
+        for root in model_library_roots(root):
             mmproj_dirs: set[Path] = set()
             ggufs: list[Path] = []
             for dirpath, dirnames, filenames in os.walk(root):
@@ -413,6 +404,10 @@ class CatalogService:
                 if sz < 50 * 1024 * 1024:
                     continue
                 rel = p.relative_to(root).as_posix()
+                key = os.path.normcase(rel)
+                if key in gguf_ids:
+                    continue
+                gguf_ids.add(key)
                 parts = rel.split("/")
                 publisher = parts[0] if len(parts) >= 2 else "local"
                 repo = "/".join(parts[:2]) if len(parts) >= 3 else f"{publisher}/{p.stem}"

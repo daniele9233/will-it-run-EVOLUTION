@@ -10,8 +10,16 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import blender_headless, cad3d, sculta_engine
+from . import blender_headless, cad3d, sculta_engine, studio3d
 from .agent import AgentOrchestrator
+from .autotune import (
+    AutoTuneCandidate,
+    AutoTuneStore,
+    AutoTuneTrial,
+    DraftCandidate,
+    measure_autotune_trial,
+    plan_autotune_candidates,
+)
 from .bench_suite import (
     BenchCompareReq,
     BenchExecuteReq,
@@ -194,6 +202,35 @@ class BenchmarkRunReq(BaseModel):
     max_tokens: int = 64
 
 
+class AutoTunePlanReq(BaseModel):
+    model_id: str
+    model_name: str
+    engine: str = "llama.cpp"
+    size_bytes: int | None = None
+    layers: int | None = None
+    max_context: int | None = None
+    draft_candidates: list[DraftCandidate] = Field(default_factory=list)
+    preferred_draft_id: str | None = None
+
+
+class AutoTuneMeasureReq(BaseModel):
+    endpoint: str
+    token: str = ""
+    served_model: str
+    candidate: AutoTuneCandidate
+    actual_ctx: int | None = None
+    target_pid: int | None = None
+    max_tokens: int = 56
+
+
+class AutoTuneCommitReq(BaseModel):
+    model_id: str
+    model_name: str
+    engine: str = "llama.cpp"
+    trials: list[AutoTuneTrial]
+    gpu_name: str = ""
+
+
 class BenchExportSaveReq(BaseModel):
     fmt: ExportFormat = "html"
     path: str | None = None
@@ -218,6 +255,7 @@ class PrismCoreServices:
         self.downloads = DownloadManager(db_path=self.db_path)
         self.gateway = SmartVramGateway(self.hardware, db_path=self.db_path)
         self.benchmarks = BenchmarkStore(db_path=self.db_path)
+        self.autotune = AutoTuneStore(db_path=self.db_path)
         self.approvals = ApprovalManager()
         self.cloud = CloudVault()
         self.agent = AgentOrchestrator(approvals=self.approvals, cloud_vault=self.cloud, memory_pool=memory_pool)
@@ -232,6 +270,7 @@ class PrismCoreServices:
         self.downloads.close()
         self.gateway.close()
         self.benchmarks.close()
+        self.autotune.close()
         self.bench_suite.close()
 
 
@@ -292,6 +331,68 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     # --- 2. Fit Engine & Live Hugging Face Model Explorer ---
     @router.post("/v1/models/fit")
     def models_fit(req: FitRequest) -> dict[str, Any]:
@@ -331,6 +432,7 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             models_dir=mdir,
         )
         bmap = services.benchmarks.lookup_map()
+        tmap = services.autotune.lookup_map()
         for item in res.get("models", []):
             inst_stem = Path(str(item.get("installed_path") or "")).stem.lower() if item.get("installed_path") else ""
             is_q4 = str(item.get("backend_hint") or "") == "qwen4_fast"
@@ -340,11 +442,18 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
                 or (bmap.get(inst_stem) if inst_stem else None)
                 or (bmap.get("qwen4_fast") if is_q4 else None)
             )
+            tuned = (
+                tmap.get(str(item.get("id") or "").replace("\\", "/").lower())
+                or tmap.get(str(item.get("name") or "").replace("\\", "/").lower())
+                or (tmap.get(inst_stem) if inst_stem else None)
+                or (tmap.get("qwen4_fast") if is_q4 else None)
+            )
             item["measured_tps"] = meas.measured_tps if meas else None
             item["measured_ttft_ms"] = meas.ttft_ms if meas else None
             item["measured_source"] = meas.source if meas else None
             item["measured_at"] = meas.measured_at if meas else None
             item["measured_engine"] = meas.engine if meas else None
+            item["autotune_profile"] = tuned.model_dump() if tuned else None
         return res
 
     @router.get("/v1/models/files")
@@ -352,6 +461,68 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         try:
             files = services.catalog.inspect_repo_files(repo, ctx_size=ctx_size)
             return {"repo": repo, "files": [f.model_dump() for f in files]}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -596,6 +767,68 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     # --- 10. Unified Monster Benchmark Suite (Arena + Speed + Agents + OS + Long-Ctx + 3D + Three.js) ---
     @router.get("/v1/bench/overview")
     def bench_overview(seed: int = 42, ctx_size: int = 16384) -> dict[str, Any]:
@@ -617,6 +850,68 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.get("/v1/bench/sessions/{session_id}")
     def bench_get_session(session_id: str) -> dict[str, Any]:
         try:
@@ -633,10 +928,134 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/v1/bench/sessions/{session_id}/vote")
     def bench_vote(session_id: str, req: BenchVoteReq) -> dict[str, Any]:
         try:
             return services.bench_suite.vote(session_id, req)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -658,6 +1077,68 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.get("/v1/bench/sessions/{session_id}/duel")
     def bench_duel(session_id: str, model_a: str, model_b: str) -> dict[str, Any]:
         try:
@@ -665,10 +1146,134 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.get("/v1/bench/sessions/{session_id}/quants")
     def bench_quants(session_id: str, reference: str = "") -> dict[str, Any]:
         try:
             return services.bench_suite.quant_analysis(session_id, reference_key=reference or None)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -683,6 +1288,68 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
     def bench_open_blender(session_id: str, model_key: str, task_id: str) -> dict[str, Any]:
         try:
             return services.bench_suite.open_blender_artifact(session_id, model_key, task_id)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -702,10 +1369,134 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/v1/bench/save_text")
     def bench_save_text(req: BenchSaveTextReq) -> dict[str, Any]:
         try:
             return services.bench_suite.save_text_file(filename=req.filename, content=req.content, target_path=req.path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -716,6 +1507,69 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # --- 1c. Model Auto-Tune (Measure Real Configs & Persist Winning Launch Profile) ---
+    @router.get("/v1/autotune/profiles")
+    def autotune_profiles() -> dict[str, Any]:
+        return {"profiles": [p.model_dump() for p in services.autotune.list_all()]}
+
+    @router.get("/v1/autotune/profile")
+    def autotune_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        prof = services.autotune.lookup(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"profile": prof.model_dump() if prof else None}
+
+    @router.delete("/v1/autotune/profile")
+    def autotune_delete_profile(model_id: str = "", model_key: str = "", model_name: str = "") -> dict[str, Any]:
+        deleted = services.autotune.delete(model_id=model_id, model_key=model_key, model_name=model_name)
+        return {"ok": True, "deleted": deleted}
+
+    @router.post("/v1/autotune/plan")
+    def autotune_plan(req: AutoTunePlanReq) -> dict[str, Any]:
+        return plan_autotune_candidates(
+            hardware=services.hardware,
+            model_id=req.model_id,
+            model_name=req.model_name,
+            engine=req.engine,
+            size_bytes=req.size_bytes,
+            layers=req.layers,
+            max_context=req.max_context,
+            draft_candidates=req.draft_candidates,
+            preferred_draft_id=req.preferred_draft_id,
+        ).model_dump()
+
+    @router.post("/v1/autotune/measure")
+    def autotune_measure(req: AutoTuneMeasureReq) -> dict[str, Any]:
+        try:
+            trial = measure_autotune_trial(
+                endpoint=req.endpoint,
+                token=req.token,
+                served_model=req.served_model,
+                candidate=req.candidate,
+                actual_ctx=req.actual_ctx,
+                target_pid=req.target_pid,
+                max_tokens=req.max_tokens,
+                hardware=services.hardware,
+            )
+            return trial.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/autotune/commit")
+    def autotune_commit(req: AutoTuneCommitReq) -> dict[str, Any]:
+        try:
+            gpu_name = req.gpu_name.strip() or (services.hardware.detect().budget.primary_gpu_name or "")
+            saved = services.autotune.commit_trials(
+                model_id=req.model_id,
+                model_name=req.model_name,
+                engine=req.engine,
+                trials=req.trials,
+                gpu_name=gpu_name,
+                benchmarks=services.benchmarks,
+            )
+            return saved.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     cad3d.mount(router)
+    studio3d.mount(router, hardware=services.hardware, memory_pool=memory_pool)
     app.include_router(router)
     return services

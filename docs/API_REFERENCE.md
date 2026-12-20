@@ -89,7 +89,32 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py):
 | `POST` | `/v1/sculta/eval` | Valuta codice `Sculta-Pipe` (`--no-fs`, `--critique`), esporta `.glb` e renderizza preview PNG (`quad/iso/front/top`) |
 | `POST` | `/v1/sculta/open` | Apre il file `.glb` generato o lo seleziona in Explorer / Finder |
 
-### Prism Studio 3D
+### Studio 3D Automatizzato (`/v1/studio3d/*` · v0.6.0)
+
+Definiti in [`prism_core/studio3d.py`](../prism_core/studio3d.py) e montati da [`prism_core/routes.py`](../prism_core/routes.py):
+
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` | `/v1/studio3d/status` | Rileva Blender 5.x, bridge `mcp-for-blender` live, `solidcraft-cli`, GPU e stato runtime isolati |
+| `GET` / `POST` | `/v1/studio3d/projects` | Elenca o crea un progetto 3D con workspace atomico su `app_local_data_dir()/studio3d/projects/<id>` |
+| `GET` / `DELETE` | `/v1/studio3d/projects/{id}` | Recupera stato, artefatti, rig, animazioni e log del progetto, oppure lo elimina |
+| `POST` | `/v1/studio3d/plan` / `/v1/studio3d/run` | Pianifica o esegue la pipeline 3D selezionata (Sculpting, Box Modeling, CAD SolidCraft 0-VRAM, Neurale, Auto-Rigging) |
+| `POST` | `/v1/studio3d/cad/build` | Costruzione parametrica SolidCraft a 0 GiB VRAM con handoff `.glb` / `.step` / `.stl` |
+| `POST` | `/v1/studio3d/projects/{id}/render` | Esegue render Cycles/EEVEE e produce anteprima finale + multi-vista |
+| `POST` | `/v1/studio3d/projects/{id}/rig` | Esegue Auto-Rigging (UniRig o fallback Blender 5.3) con export `rigged.fbx` e clip NLA |
+| `POST` | `/v1/studio3d/projects/{id}/critique` & `.../apply_patch` | Vision Critic multi-vista (`MAX_CRITIC_PASSES = 2`) con scaricamento automatico del VLM e patch mirata |
+| `GET` | `/v1/studio3d/projects/{id}/artifact/{kind}` | Restituisce artefatti binari (`.glb`, `.png`) tramite `core_binary` senza codifica Base64 |
+| `POST` | `/v1/studio3d/projects/{id}/export` & `.../open` | Esporta o apre `.glb`, `.blend`, `.fbx`, `.step`, `.stl` |
+| `GET` / `POST` | `/v1/studio3d/runtimes/*` | Stato, installazione isolata `uv` (con Disk-Safety Gate 15 GiB e consenso licenza) e rimozione dei runtime AI 3D |
+
+### Model Auto-Tune & Bob 3D (v0.6.0)
+
+| Metodo | Endpoint | Descrizione |
+| :--- | :--- | :--- |
+| `GET` / `POST` | `/v1/autotune/*` | Esegue prove reali hardware (GPU layers, KV-cache, Flash Attention, draft DFlash) e persiste il profilo ottimale |
+| `GET` / `POST` | `/v1/bob/*` | Specifica e valutazione script `Bob` 3D tramite sidecar autenticato |
+
+### Prism Studio 3D (CAD3D · v0.5.1)
 
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
@@ -178,4 +203,4 @@ Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs
 | **Toolkit Progetto** | `project_snapshot`, `project_read`, `project_write`, `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
 | **GitHub CLI** | `github_login`, `github_cancel_login`, `github_repositories` |
 | **Blender MCP Live** | `blender_scene`, `blender_execute` |
-| **Memory Engine & Core Proxy** | `memory_status`, `memory_ingest`, `memory_retrieve`, `memory_hot_swap`, `memory_consolidate`, `memory_inspect`, `memory_graph_state`, `memory_graph_mutate`, `memory_reflect`, `core_request` |
+| **Memory Engine & Core Proxy** | `memory_status`, `memory_ingest`, `memory_retrieve`, `memory_hot_swap`, `memory_consolidate`, `memory_inspect`, `memory_graph_state`, `memory_graph_mutate`, `memory_reflect`, `core_request`, `core_binary` |

@@ -105,11 +105,14 @@ def classify_tool(
     t = tool.strip().lower()
     args = arguments or {}
 
-    if t in ("list_dir", "read_file", "blender_scene_info", "memory_recall", "sculta_spec"):
+    if t in ("list_dir", "read_file", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
         return ToolClassification(tool=t, risk="low", reason="Lettura in sola consultazione.", requires_approval=False)
 
     if t == "sculta_eval":
         return ToolClassification(tool=t, risk="low", reason="Modellazione 3D sandboxed Sculta (--no-fs) + preview PNG e export GLB.", requires_approval=False)
+
+    if t == "bob_eval":
+        return ToolClassification(tool=t, risk="medium", reason="Esegue lo script di modellazione nel runtime Bob e salva un GLB nel progetto.", requires_approval=False)
 
     if t == "photoreal_3d_build":
         return ToolClassification(tool=t, risk="low", reason="Generazione B-Rep con l'interfaccia geometrica di Prism Studio.", requires_approval=False)
@@ -346,6 +349,29 @@ def get_openai_tool_schemas(*, include_blender: bool = False, include_memory: bo
                                 "render_preview": {"type": "boolean", "description": "Render preview PNG after execution (default true)."},
                             },
                             "required": ["code"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "bob_spec",
+                        "description": "Read the Bob modeling language reference before generating a Bob 3D scene.",
+                        "parameters": {"type": "object", "properties": {}, "required": []},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "bob_eval",
+                        "description": "Run a Bob script, check solid geometry, export the complete scene as GLB and optionally render a PNG preview.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "script": {"type": "string", "description": "Complete Bob .pipe script."},
+                                "render": {"type": "boolean", "description": "Render a PNG preview (default true)."},
+                            },
+                            "required": ["script"],
                         },
                     },
                 },

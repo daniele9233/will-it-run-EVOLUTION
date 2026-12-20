@@ -45,9 +45,9 @@ export function App() {
   const chat = useChat(!boot);
   const media = useMedia((dropped) => {
     if (boot) return false;
-    // On Images / Video tabs, let pure photo/video drops go to MediaStrip;
+    // On Images / Video / Studio 3D tabs, let pure photo/video drops stay in-section;
     // route ANY other file (PDF, DOCX, code, text, ZIP, etc.) or any drop on Chat/Home/LLM straight to Chat.
-    if ((page === "images" || page === "videos") && dropped.every(file => !!mediaKind(file))) {
+    if ((page === "images" || page === "videos" || page === "studio3d") && dropped.every(file => !!mediaKind(file))) {
       return false;
     }
     chat.attach(dropped);

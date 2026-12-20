@@ -149,10 +149,13 @@ export interface ChatMetrics {
 export interface RuntimeStatus {
   loaded: boolean;
   model: string | null;
+  draftModel?: string | null;
   ctxSize: number | null;
   pid?: number | null;
   idleSeconds: number;
   idleUnloadMinutes: number;
+  autotuneActive?: boolean;
+  launchSummary?: string | null;
 }
 
 export interface TokenCandidate {
@@ -1336,7 +1339,8 @@ export function useChat(open: boolean) {
       && /^\s*[.!?]?\s*$/.test(message.slice(skillLink.index + skillLink[0].length));
     const createsProject = /\b(?:crea(?:re)?|genera(?:re)?|realizza(?:re)?|sviluppa(?:re)?|costruisci|build|create|generate|implementa)\b/i.test(message)
       && /\b(?:browser|app|gioco|game|sito|website|file|progetto|script|pagina|html|blender)\b/i.test(message);
-    const includeBlender = /\bblender\b|\.blend\b/i.test(message) && (createsProject || !!messages.at(-1)?.scenePath);
+    const wantsBob = /\bbob 3d\b|\b(?:usa|use|con|with)\s+bob\b|\.pipe\b/i.test(message);
+    const includeBlender = wantsBob || (blender === null && /\bblender\b|\.blend\b/i.test(message) && (createsProject || !!messages.at(-1)?.scenePath));
     let turnProject = project;
 
     let answer = "";
@@ -1414,7 +1418,7 @@ export function useChat(open: boolean) {
         setProject(turnProject);
         projectInventory = describeProject(turnProject);
       }
-      if (blender !== null) {
+      if (blender !== null && !wantsBob) {
         const scene = await invoke<string>("blender_scene", { endpoint: blender || null }).catch(failure => {
           setBlender(null);
           throw failure;
@@ -1517,7 +1521,11 @@ export function useChat(open: boolean) {
           };
         }
         const agentMessages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
-        const sysExtras = [projectInventory, memoryPinned].filter(Boolean).join("\n\n");
+        const liveBlender = blender !== null && !wantsBob
+          ? "Blender MCP is connected. For edits to the live scene, give one complete fenced python script beginning with import bpy. Prism lets the user review and run the script in the connected scene. Do not run project Python or claim the scene changed until Blender confirms it."
+          : "";
+        const bobMode = wantsBob ? "For this 3D task, read the Bob language with bob_spec, then build the scene with bob_eval." : "";
+        const sysExtras = [projectInventory, memoryPinned, liveBlender, bobMode].filter(Boolean).join("\n\n");
         if (sysExtras) {
           agentMessages.push({ role: "system", content: sysExtras });
         }

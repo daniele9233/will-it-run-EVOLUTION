@@ -1,0 +1,603 @@
+.studio3d-root {
+  display: grid;
+  gap: 0.9rem;
+  align-content: start;
+  padding: 0.25rem 0;
+}
+
+.studio3d-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px dashed var(--line);
+}
+
+.studio3d-title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.studio3d-title strong {
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+}
+
+.studio3d-title span {
+  font: 500 0.78rem/1.2 var(--mono);
+  color: var(--muted);
+}
+
+.studio3d-bridge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.34rem 0.65rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: #131312;
+  font: 500 0.76rem/1.2 var(--mono);
+  color: var(--second);
+}
+
+.studio3d-bridge-pill[data-live="true"] {
+  border-color: rgba(166, 209, 124, 0.7);
+  background: rgba(166, 209, 124, 0.14);
+  color: var(--green);
+}
+
+.studio3d-bridge-pill[data-ready="true"][data-live="false"] {
+  border-color: rgba(201, 160, 95, 0.55);
+  background: rgba(201, 160, 95, 0.1);
+  color: var(--amber);
+}
+
+.studio3d-bridge-pill[data-ready="false"] {
+  border-color: rgba(224, 155, 182, 0.55);
+  background: rgba(224, 155, 182, 0.1);
+  color: var(--pink);
+}
+
+.studio3d-dot {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.studio3d-prompt-box {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #111110;
+}
+
+.studio3d-prompt-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.65rem;
+  align-items: start;
+}
+
+.studio3d-prompt-box textarea {
+  width: 100%;
+  min-height: 3.8rem;
+  resize: vertical;
+  padding: 0.55rem 0.7rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: #0a0a0a;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.studio3d-prompt-box textarea:focus {
+  outline: none;
+  border-color: var(--green);
+}
+
+.studio3d-ref-card {
+  display: grid;
+  place-items: center;
+  gap: 0.25rem;
+  min-width: 7.4rem;
+  min-height: 3.8rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  background: #0d0d0c;
+  color: var(--muted);
+  font-size: 0.76rem;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+}
+
+.studio3d-ref-card:hover {
+  border-color: var(--green);
+  color: var(--ink);
+}
+
+.studio3d-ref-card img {
+  width: 6.4rem;
+  height: 3.4rem;
+  object-fit: cover;
+  border-radius: 3px;
+}
+
+.studio3d-ref-clear {
+  position: absolute;
+  top: 0.2rem;
+  right: 0.2rem;
+  padding: 0.15rem 0.3rem;
+  border-radius: 3px;
+  background: rgba(10, 10, 10, 0.85);
+  border: 1px solid var(--line);
+  color: var(--pink);
+  font-size: 0.72rem;
+}
+
+.studio3d-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.65rem;
+}
+
+.studio3d-field {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.studio3d-field-label {
+  font: 600 0.72rem/1.2 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.studio3d-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.studio3d-pill {
+  padding: 0.36rem 0.62rem;
+  border-radius: 4px;
+  border: 1px solid #2a2a28;
+  background: #141413;
+  color: var(--muted);
+  font-size: 0.8rem;
+  transition: background 0.14s, border-color 0.14s, color 0.14s, box-shadow 0.14s;
+}
+
+.studio3d-pill:hover:not(:disabled) {
+  border-color: #4b4946;
+  color: var(--ink);
+}
+
+.studio3d-pill[aria-pressed="true"] {
+  border-color: var(--green);
+  background: rgba(166, 209, 124, 0.2);
+  color: #f3ffe7;
+  box-shadow: 0 0 0 1px rgba(166, 209, 124, 0.25) inset;
+}
+
+.studio3d-select {
+  width: 100%;
+  padding: 0.38rem 0.55rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: #0d0d0c;
+  color: var(--ink);
+  font-size: 0.82rem;
+}
+
+/* Unmistakable OFF (dark/dim) -> ON (brightly lit) Skill Cards */
+.studio3d-skills-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.2rem), 1fr));
+  gap: 0.45rem;
+}
+
+.studio3d-skill-card {
+  display: grid;
+  gap: 0.22rem;
+  text-align: left;
+  align-items: start;
+  justify-content: start;
+  white-space: normal;
+  padding: 0.55rem 0.68rem;
+  border-radius: 5px;
+  border: 1px solid #242422;
+  background: #0d0d0c;
+  color: #7d7a76;
+  opacity: 0.78;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s, box-shadow 0.15s;
+}
+
+.studio3d-skill-card:hover:not(:disabled) {
+  opacity: 0.95;
+  border-color: #464440;
+  color: var(--second);
+}
+
+.studio3d-skill-card[data-active="true"] {
+  opacity: 1;
+  border-color: var(--green);
+  background: linear-gradient(180deg, rgba(166, 209, 124, 0.22) 0%, rgba(166, 209, 124, 0.08) 100%);
+  color: #f6ffed;
+  box-shadow: 0 0 18px rgba(166, 209, 124, 0.16), 0 0 0 1px rgba(166, 209, 124, 0.35) inset;
+}
+
+.studio3d-skill-card strong {
+  font-size: 0.82rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 0.35rem;
+}
+
+.studio3d-skill-card small {
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: inherit;
+  opacity: 0.84;
+}
+
+.studio3d-skill-badge {
+  font: 600 0.64rem/1 var(--mono);
+  padding: 0.14rem 0.32rem;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  text-transform: uppercase;
+}
+
+/* Central Real-Time Viewport Stage */
+.studio3d-stage-card {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0c0e0d;
+  overflow: hidden;
+}
+
+.studio3d-stage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+  background: #121413;
+}
+
+.studio3d-viewport-wrap {
+  position: relative;
+  height: clamp(19rem, 48vh, 34rem);
+  background: #0d100f;
+}
+
+.prism-studio-viewport-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.studio3d-viewport-wrap .prism-studio-viewport {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.prism-studio-render-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0b0c0c;
+  pointer-events: none;
+}
+
+.prism-studio-split-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--green);
+  box-shadow: 0 0 8px rgba(166, 209, 124, 0.8);
+  pointer-events: none;
+}
+
+.prism-studio-split-slider {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+}
+
+.prism-studio-viewport-fallback {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--pink);
+}
+
+.studio3d-empty-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  text-align: center;
+  padding: 1.2rem;
+}
+
+.studio3d-empty-box {
+  display: grid;
+  gap: 0.35rem;
+  max-width: 24rem;
+  padding: 0.85rem 1.1rem;
+  border-radius: 6px;
+  border: 1px dashed #2e3431;
+  background: rgba(13, 16, 15, 0.82);
+  color: var(--muted);
+}
+
+.studio3d-empty-box strong {
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+
+.studio3d-hud {
+  position: absolute;
+  left: 0.65rem;
+  bottom: 0.65rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  pointer-events: none;
+}
+
+.studio3d-hud span {
+  padding: 0.22rem 0.5rem;
+  border-radius: 4px;
+  background: rgba(10, 12, 11, 0.84);
+  border: 1px solid rgba(166, 209, 124, 0.24);
+  font: 500 0.72rem/1.2 var(--mono);
+  color: var(--second);
+}
+
+/* Step-by-Step Timeline Scrubber */
+.studio3d-timeline {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  border-top: 1px solid var(--line);
+  background: #101211;
+}
+
+.studio3d-step-btn {
+  display: grid;
+  gap: 0.16rem;
+  text-align: left;
+  align-items: start;
+  justify-content: start;
+  white-space: normal;
+  padding: 0.42rem 0.55rem;
+  border-radius: 4px;
+  border: 1px solid #252725;
+  background: #141615;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.studio3d-step-btn[data-status="running"] {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: rgba(201, 160, 95, 0.12);
+}
+
+.studio3d-step-btn[data-status="done"] {
+  border-color: rgba(166, 209, 124, 0.35);
+  color: var(--second);
+}
+
+.studio3d-step-btn[aria-pressed="true"] {
+  border-color: var(--green);
+  background: rgba(166, 209, 124, 0.2);
+  color: #f3ffe7;
+}
+
+.studio3d-step-btn[data-status="failed"] {
+  border-color: var(--pink);
+  color: var(--pink);
+}
+
+.studio3d-step-btn small {
+  font: 500 0.68rem/1.1 var(--mono);
+  opacity: 0.8;
+}
+
+/* Action Bar */
+.studio3d-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.48rem;
+}
+
+.studio3d-btn {
+  padding: 0.48rem 0.85rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: #171817;
+  color: var(--ink);
+  font-size: 0.82rem;
+}
+
+.studio3d-btn:hover:not(:disabled) {
+  border-color: #5b5954;
+  background: #212321;
+}
+
+.studio3d-btn.primary {
+  border-color: var(--green);
+  background: rgba(166, 209, 124, 0.22);
+  color: #f3ffe7;
+  font-weight: 600;
+}
+
+.studio3d-btn.primary:hover:not(:disabled) {
+  background: rgba(166, 209, 124, 0.32);
+}
+
+.studio3d-btn.danger {
+  border-color: var(--pink);
+  background: rgba(224, 155, 182, 0.16);
+  color: var(--pink);
+}
+
+.studio3d-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: #121312;
+  font: 500 0.78rem/1.3 var(--mono);
+  color: var(--second);
+}
+
+.studio3d-alert {
+  padding: 0.55rem 0.75rem;
+  border-radius: 4px;
+  border: 1px solid rgba(224, 155, 182, 0.5);
+  background: rgba(224, 155, 182, 0.08);
+  color: var(--pink);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+}
+
+.studio3d-inspector {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #10100f;
+  padding: 0.45rem 0.7rem;
+}
+
+.studio3d-inspector summary {
+  cursor: pointer;
+  font: 500 0.78rem/1.3 var(--mono);
+  color: var(--muted);
+}
+
+.studio3d-inspector pre {
+  margin-top: 0.55rem;
+  padding: 0.6rem;
+  border-radius: 4px;
+  background: #090909;
+  border: 1px solid #222;
+  overflow: auto;
+  max-height: 16rem;
+  font: 400 0.74rem/1.4 var(--mono);
+  color: var(--second);
+}
+
+@media (max-width: 720px) {
+  .studio3d-prompt-row {
+    grid-template-columns: 1fr;
+  }
+  .studio3d-timeline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.studio3d-refs-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.studio3d-ref-thumb {
+  position: relative;
+  width: 3.4rem;
+  height: 2.5rem;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+
+.studio3d-ref-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.studio3d-runtimes-grid {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.6rem;
+}
+
+.studio3d-runtime-card {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.6rem 0.72rem;
+  border-radius: 5px;
+  border: 1px solid #262826;
+  background: #0d0e0d;
+}
+
+.studio3d-runtime-card[data-installed="true"] {
+  border-color: rgba(166, 209, 124, 0.55);
+  background: rgba(166, 209, 124, 0.06);
+}
+
+.studio3d-runtime-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.studio3d-runtime-meta {
+  font: 500 0.72rem/1.35 var(--mono);
+  color: var(--muted);
+}
+
+.studio3d-license-note {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--amber);
+  padding: 0.38rem 0.52rem;
+  border-radius: 4px;
+  border: 1px solid rgba(201, 160, 95, 0.35);
+  background: rgba(201, 160, 95, 0.08);
+}
+
+.studio3d-consent-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.76rem;
+  color: var(--second);
+  cursor: pointer;
+}

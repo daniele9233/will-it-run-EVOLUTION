@@ -1,5 +1,5 @@
-use serde::Serialize;
-use std::{env, fs, io::Read, path::{Path, PathBuf}};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, env, fs, io::Read, path::{Path, PathBuf}};
 use tauri::{AppHandle, Manager};
 
 const SERVER: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
@@ -159,6 +159,9 @@ pub fn model_directory(app: &AppHandle, directory: Option<&Path>) -> Result<Path
     if let Some(path) = env::var_os("PRISM_MODELS_DIR") {
         return model_directory(app, Some(Path::new(&path)));
     }
+    if let Some(libraries) = configured_model_libraries() {
+        return Ok(libraries.primary);
+    }
     if let Some(path) = portable_models_dir() {
         return Ok(path);
     }
@@ -177,6 +180,32 @@ fn portable_root() -> Option<PathBuf> {
 
 pub(crate) fn portable_models_dir() -> Option<PathBuf> {
     portable_root().map(|root| root.join("models"))
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ModelLibraries {
+    pub(crate) primary: PathBuf,
+    additional: PathBuf,
+}
+
+pub(crate) fn configured_model_libraries() -> Option<ModelLibraries> {
+    let exe = env::current_exe().ok()?;
+    let root = exe.parent()?;
+    let data = fs::read(root.join("model-libraries.json")).ok()?;
+    let config: ModelLibraries = serde_json::from_slice(&data).ok()?;
+    let primary = root.join(config.primary);
+    let additional = root.join(config.additional);
+    primary.is_dir().then_some(ModelLibraries { primary, additional })
+}
+
+fn model_roots(directory: &Path) -> impl Iterator<Item = PathBuf> {
+    let additional = configured_model_libraries().and_then(|libraries| {
+        let selected = directory.canonicalize().ok()?;
+        let linked = libraries.additional.canonicalize().ok()?;
+        (libraries.primary.canonicalize().ok()? == selected && linked != selected && linked.is_dir())
+            .then_some(libraries.additional)
+    });
+    std::iter::once(directory.to_path_buf()).chain(additional)
 }
 
 pub fn runtime(app: &AppHandle) -> Option<PathBuf> {
@@ -315,12 +344,146 @@ pub fn resolve_model(directory: &Path, id: &str) -> Result<PathBuf, String> {
     if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
         return Err("invalid_model".into());
     }
-    let root = directory.canonicalize().map_err(|_| "invalid_directory")?;
-    let model = root.join(relative).canonicalize().map_err(|_| "invalid_model")?;
-    if model.starts_with(&root) && model.is_file() && is_model(&model) {
-        return Ok(model);
+    for root in model_roots(directory) {
+        let Ok(root) = root.canonicalize() else { continue };
+        let Ok(model) = root.join(relative).canonicalize() else { continue };
+        if model.starts_with(&root) && model.is_file() && is_model(&model) {
+            return Ok(model);
+        }
     }
     Err("invalid_model".into())
+}
+
+pub fn resolve_draft_model(directory: &Path, id: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(id);
+    if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return Err("invalid_draft_model".into());
+    }
+    for root in model_roots(directory) {
+        let Ok(root) = root.canonicalize() else { continue };
+        let Ok(draft) = root.join(relative).canonicalize() else { continue };
+        let is_gguf = draft.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+        let stem = draft.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if draft.starts_with(&root) && draft.is_file() && is_gguf && !stem.contains("mmproj") && !stem.ends_with("-lora") {
+            return Ok(draft);
+        }
+    }
+    Err("invalid_draft_model".into())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftCandidateInfo {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub architecture: Option<String>,
+    pub spec_type: String,
+    pub n_max: u32,
+}
+
+pub fn find_draft_candidates(directory: &Path, target_model: &Path) -> Vec<DraftCandidateInfo> {
+    let target_canon = target_model.canonicalize().unwrap_or_else(|_| target_model.to_path_buf());
+    let target_size = fs::metadata(&target_canon).map(|m| m.len()).unwrap_or(0);
+    let target_meta = read_gguf_meta(&target_canon);
+    let target_arch = target_meta.architecture.as_deref().map(str::to_ascii_lowercase);
+    let target_parent = target_canon.parent().map(Path::to_path_buf);
+
+    let mut out: Vec<DraftCandidateInfo> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    // 1. Exact paired dflash-* draft model if present
+    if let Some(dflash) = dflash_draft(&target_canon) {
+        if let Ok(canon) = dflash.canonicalize() {
+            if seen.insert(canon.clone()) {
+                for root in model_roots(directory) {
+                    let Ok(rc) = root.canonicalize() else { continue };
+                    if let Ok(rel) = canon.strip_prefix(&rc) {
+                        if let (Some(id), Some(name)) = (rel.to_str(), canon.file_stem().and_then(|s| s.to_str())) {
+                            let size_bytes = fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+                            out.push(DraftCandidateInfo {
+                                id: id.to_owned(),
+                                name: name.to_owned(),
+                                size_bytes,
+                                architecture: Some("dflash".to_owned()),
+                                spec_type: "draft-dflash".to_owned(),
+                                n_max: 4,
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Scan model libraries for sibling *-draft*.gguf or smaller same-architecture GGUF models
+    let max_draft_bytes: u64 = (4_500_u64 * 1024 * 1024).min(if target_size > 0 { (target_size * 38) / 100 } else { 4_500_u64 * 1024 * 1024 });
+    for root in model_roots(directory) {
+        let Ok(root_canon) = root.canonicalize() else { continue };
+        let mut pending = vec![root_canon.clone()];
+        while let Some(folder) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&folder) else { continue };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                let path = entry.path();
+                let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if kind.is_dir() && !fname.starts_with('.') {
+                    pending.push(path);
+                    continue;
+                }
+                if !kind.is_file() || !fname.ends_with(".gguf") || fname.contains("mmproj") || fname.ends_with("-lora.gguf") {
+                    continue;
+                }
+                let Ok(canon) = path.canonicalize() else { continue };
+                if canon == target_canon || !seen.insert(canon.clone()) {
+                    continue;
+                }
+                let Ok(meta_fs) = fs::metadata(&canon) else { continue };
+                let size_bytes = meta_fs.len();
+                let stem = canon.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+                let stem_low = stem.to_ascii_lowercase();
+                if let Some((head, total)) = stem_low.rsplit_once("-of-") {
+                    if total.len() == 5 && total.bytes().all(|c| c.is_ascii_digit()) && !head.ends_with("-00001") {
+                        continue;
+                    }
+                }
+                let is_sibling_draft = target_parent.as_deref() == canon.parent()
+                    && (stem_low.contains("-draft") || stem_low.starts_with("dflash-"));
+                let gguf = read_gguf_meta(&canon);
+                if gguf.needs_external {
+                    continue;
+                }
+                let arch_low = gguf.architecture.as_deref().map(str::to_ascii_lowercase);
+                let is_dflash = arch_low.as_deref() == Some("dflash");
+                let same_arch_small = target_arch.is_some()
+                    && arch_low == target_arch
+                    && size_bytes > 0
+                    && size_bytes <= max_draft_bytes;
+                if !is_sibling_draft && !same_arch_small {
+                    continue;
+                }
+                let Ok(rel) = canon.strip_prefix(&root_canon) else { continue };
+                let Some(id) = rel.to_str() else { continue };
+                out.push(DraftCandidateInfo {
+                    id: id.to_owned(),
+                    name: stem,
+                    size_bytes,
+                    architecture: gguf.architecture,
+                    spec_type: if is_dflash { "draft-dflash".to_owned() } else { "draft-simple".to_owned() },
+                    n_max: if is_dflash { 4 } else { 6 },
+                });
+            }
+        }
+    }
+
+    out.sort_by(|a, b| {
+        let a_pri = if a.spec_type == "draft-dflash" { 0 } else { 1 };
+        let b_pri = if b.spec_type == "draft-dflash" { 0 } else { 1 };
+        a_pri.cmp(&b_pri).then_with(|| a.size_bytes.cmp(&b.size_bytes))
+    });
+    out.truncate(8);
+    out
 }
 
 pub fn dflash_draft(model: &Path) -> Option<PathBuf> {
@@ -512,8 +675,23 @@ pub fn needs_external(model: &Path) -> bool {
 pub fn scan(app: &AppHandle, directory: Option<&Path>) -> Result<Catalog, String> {
     let root = model_directory(app, directory)?;
     let mut models = Vec::new();
+    let mut ids = HashSet::new();
+    for library in model_roots(&root) {
+        for model in scan_library(&library)? {
+            let key = if cfg!(windows) { model.id.to_lowercase() } else { model.id.clone() };
+            if ids.insert(key) {
+                models.push(model);
+            }
+        }
+    }
+    models.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.id.cmp(&b.id)));
+    Ok(Catalog { directory: root, runtime: runtime(app), models, gpu: nvidia_gpu(), backends: detect_backends(app) })
+}
+
+fn scan_library(root: &Path) -> Result<Vec<Model>, String> {
+    let mut models = Vec::new();
     if root.is_dir() {
-        let mut pending = vec![root.clone()];
+        let mut pending = vec![root.to_path_buf()];
         while let Some(folder) = pending.pop() {
             let entries = match fs::read_dir(&folder) {
                 Ok(entries) => entries,
@@ -609,8 +787,7 @@ pub fn scan(app: &AppHandle, directory: Option<&Path>) -> Result<Catalog, String
             pending.extend(child_dirs);
         }
     }
-    models.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.id.cmp(&b.id)));
-    Ok(Catalog { directory: root, runtime: runtime(app), models, gpu: nvidia_gpu(), backends: detect_backends(app) })
+    Ok(models)
 }
 
 fn nvidia_gpu() -> Option<String> {

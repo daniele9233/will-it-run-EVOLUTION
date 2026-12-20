@@ -60,6 +60,7 @@ fn main() {
             app_set_zoom,
             app_take_bench_autorun,
             chat::chat_catalog,
+            chat::chat_list_drafts,
             chat::chat_send,
             chat::chat_stop,
             chat::chat_unload,
@@ -92,7 +93,8 @@ fn main() {
             memory::memory_graph_state,
             memory::memory_graph_mutate,
             memory::memory_reflect,
-            memory::core_request
+            memory::core_request,
+            memory::core_binary
         ])
         .build(tauri::generate_context!())
         .expect("Could not start kikkoderiso Prism")

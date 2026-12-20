@@ -24,6 +24,8 @@
 .system-bar,.console-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gap)}
 .console-grid {grid-template-columns:minmax(0,1.82fr) minmax(0,1fr);animation:startup .34s both}
 .console-grid.with-sidebar {grid-template-columns:clamp(245px,20vw,310px) minmax(0,1.62fr) minmax(240px,.86fr)}
+.terminal-chat .console-grid {grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.terminal-chat .console-grid.with-sidebar {grid-template-columns:clamp(185px,19vw,285px) minmax(0,2fr) minmax(0,1fr)}
 .sidebar-panel {display:flex;flex-direction:column;padding:1.3em .75em .8em}
 .panel-status-inline {display:inline-flex;align-items:center;gap:.7em}
 .panel-status-inline button {color:var(--green);font-size:.95em}
@@ -112,6 +114,11 @@
 .signal-panel dt {width:10em;display:flex;align-items:baseline}
 .signal-panel dt:after {content:"";flex:1;margin:0 .74em;background:repeating-linear-gradient(90deg,#272624 0 2px,transparent 2px .6em);height:1px}
 .signal-panel dd {color:var(--second);text-transform:none}
+.chat-signal .reading {column-gap:.6em}
+.chat-signal .led {flex:0 1 53%;min-width:0}
+.chat-signal .reading>div {min-width:0;overflow-wrap:anywhere}
+.chat-signal dt {width:auto;flex:1;min-width:0;overflow-wrap:anywhere}
+.chat-signal dd {flex:none}
 .phasebar {background:linear-gradient(to right,var(--amber) 56%,#7ba85a 56%);margin:2.6vh 0 .42em;height:.54em;flex:none}
 .signal-key {color:var(--dim);display:flex;gap:2.2em}
 .ctx-meter {margin-top:1.1em;display:grid;gap:.35em;font-size:.86em;color:var(--dim)}
@@ -251,7 +258,29 @@
 .core-mini-select select {background:#151411;border:1px solid var(--line);padding:.18em .42em;color:var(--green)}
 .core-btn {display:inline-flex;align-items:center;gap:.35em;padding:.28em .58em;border:1px solid var(--line);border-radius:2px;color:var(--second);background:#141311;font-size:.9em}
 .core-btn.green {color:var(--green);border-color:#90c96155;background:#90c96114}
+.core-btn.autotune-btn {color:#e5fad0;border-color:#63d29766;background:#63d29718}
+.core-btn.autotune-btn:hover:not(:disabled) {background:#63d2972c;border-color:#63d297}
 .core-btn:disabled {opacity:.42;cursor:not-allowed}
+.autotune-card {border-color:#3a4b34}
+.autotune-box {display:grid;gap:.45em;padding:.52em .65em;border:1px solid #303c2c;background:#10140f;border-radius:2px;font-size:.86em}
+.autotune-box.autotune-live {border-color:#63d29777;background:#101712}
+.autotune-head {display:flex;align-items:flex-start;justify-content:space-between;gap:.6em;flex-wrap:wrap}
+.autotune-head strong {display:inline-flex;align-items:center;gap:.4em;color:var(--ink)}
+.autotune-head p {margin:.2em 0 0;font-size:.92em}
+.autotune-summary-row {display:flex;align-items:center;justify-content:space-between;gap:.6em;flex-wrap:wrap}
+.autotune-summary {display:inline-flex;align-items:center;flex-wrap:wrap;gap:.4em;color:var(--second)}
+.autotune-summary svg {flex:none;color:#63d297}
+.autotune-mini-actions {display:inline-flex;align-items:center;gap:.38em;flex-wrap:wrap}
+.autotune-inline-note {display:inline-flex;align-items:center;gap:.38em;color:var(--second)}
+.autotune-inline-note svg {flex:none;color:#63d297}
+.autotune-inline-note.active {color:var(--green)}
+.autotune-table-wrap {overflow-x:auto;margin-top:.15em}
+.autotune-table {width:100%;border-collapse:collapse;font-size:.88em}
+.autotune-table th,.autotune-table td {text-align:left;padding:.26em .42em;border-bottom:1px solid #242622;white-space:nowrap}
+.autotune-table th {color:var(--muted);font-weight:500;font-size:.86em;letter-spacing:.03em}
+.autotune-table tr.autotune-winner {background:#90c96116}
+.autotune-table tr.autotune-winner td {color:var(--ink)}
+.autotune-table tr.autotune-failed td {opacity:.68}
 .core-budget-banner {display:grid;gap:.3em;padding:.62em .78em;border:1px solid #3c4635;background:#121510;border-radius:2px}
 .core-budget-banner strong {display:inline-flex;align-items:center;gap:.4em;color:var(--ink)}
 .core-budget-banner p {margin:0;font-size:.9em}
@@ -312,7 +341,7 @@
 @keyframes spin {to{transform:rotate(360deg)}}
 .spin {animation:spin 1s linear infinite}
 @media(min-height:950px) and (max-width:1500px){
-  .terminal {font-size:calc(1.21rem * var(--ui-zoom, 1))}
+  .terminal {font-size:1.21rem}
 }
 @media(max-height:760px) and (min-width:901px){
   .terminal {padding-top:2.6vh;gap:3.1vh;padding-bottom:1em;font-size:calc(clamp(12px,.9vw,15px) * var(--ui-zoom, 1))}

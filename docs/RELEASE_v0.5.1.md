@@ -10,6 +10,8 @@ L'asset `KikkoderisoPrism.exe` è la build desktop portatile x64. Su un'installa
 
 Per riprodurre il profilo Muse su NVIDIA, estrai i due archivi Windows CUDA 13.5 di [llama.cpp b13494](https://github.com/ggml-org/llama.cpp/releases/tag/b13494), inclusi i file CUDA di supporto, nella directory `runtime/` accanto all'eseguibile. In `models/Muse-Glimmer-1.5-30B/` vanno il GGUF principale, il draft facoltativo e il proiettore per la visione. Conserva almeno 15 GiB liberi sul disco oltre allo spazio dei file scaricati.
 
+Se i pesi si trovano già in due librerie, puoi collegarle con `model-libraries.json` accanto all'eseguibile. Usa i campi `primary` per la libreria principale e `additional` per quella aggiuntiva. Entrambi accettano percorsi assoluti o relativi alla cartella dell'eseguibile. Chat e Modelli leggono entrambe le cartelle quando è attiva la libreria principale. I download hanno come destinazione predefinita la libreria principale.
+
 ## Profili Muse
 
 | Profilo | Quantizzazione | Uso |
