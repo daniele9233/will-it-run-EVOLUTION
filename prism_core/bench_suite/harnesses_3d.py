@@ -451,8 +451,14 @@ def run_blender_benchmark(
     script_path = attempt_dir / "model_script.py"
     script_path.write_text(code, encoding="utf-8")
 
-    # Strip any read_factory_settings calls defensively if a model disobeyed
+    # Strip any read_factory_settings calls defensively if a model disobeyed, and
+    # normalize Blender 4.x `'BLENDER_EEVEE_NEXT'` -> `'BLENDER_EEVEE'` on Blender 5.x+
     safe_code = re.sub(r"bpy\.ops\.wm\.read_factory_settings\([^)]*\)", "pass  # skipped by harness", code)
+    bl_ver = blender_headless.blender_version(exe) or ""
+    if bl_ver.startswith("5."):
+        safe_code = safe_code.replace("'BLENDER_EEVEE_NEXT'", "'BLENDER_EEVEE'").replace(
+            '"BLENDER_EEVEE_NEXT"', '"BLENDER_EEVEE"'
+        )
 
     wrapped = (
         _BLENDER_BENCH_WRAPPER.replace("__ALLOWED_DIR__", repr(str(attempt_dir)))

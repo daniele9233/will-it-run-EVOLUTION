@@ -181,9 +181,10 @@ will-it-run-EVOLUTION/
 │   ├── skills/                            # Skill integrate 3D/Blender (architectural-facade, cycles, anime, animation, low-poly)
 │   ├── workspace_skills.py                # Discovery e importazione di SKILL.md (locale e GitHub)
 │   ├── cloud.py                           # Cloud Key Vault cifrato DPAPI + proxy chat cloud
-│   ├── bench_suite/                       # Monster Benchmark Suite unificata (8 pilastri, 26 task, 3D)
-│   │   ├── models.py & tasks.py           # Schemi Pydantic e banca deterministica 26 task con seed
-│   │   ├── runners.py & harnesses_3d.py   # Sandbox Python/Node/SQLite, Blender 3-viste, Three.js, UI Grounding
+│   ├── bench_suite/                       # Monster Benchmark Suite v2.0 (8 pilastri, 32 task Easy->Extreme, 3D + Chrome CDP)
+│   │   ├── models.py & tasks.py           # Schemi Pydantic e banca deterministica 32 task progressivi con seed
+│   │   ├── runners.py & harnesses_3d.py   # Sandbox Python/Node/SQLite, Blender 5.3 3-viste, Three.js, UI Grounding, CDP Security
+│   │   ├── harnesses_web.py               # Verificatore live headless Chrome CDP per siti web interattivi & animazioni Canvas
 │   │   ├── scoring.py                     # Scoring equo, Bootstrap IC95, McNemar+Holm, export HTML/MD/CSV/JSON
 │   │   └── store.py & service.py          # Persistenza SQLite, Classifica Automatica Globale e file save/open
 │   ├── computer_use.py                    # Computer Use 2.0 Nativo (11 rotte /v1/computer/*, CDP, UIA/AX, Focus Lock, Kill-Switch)

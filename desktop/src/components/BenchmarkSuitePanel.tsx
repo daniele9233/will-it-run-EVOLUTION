@@ -138,11 +138,13 @@ function GalleryArtifactCard({
   const [artifact, setArtifact] = useState<BenchArtifactPayload | null>(null);
   const [loadingArt, setLoadingArt] = useState(false);
   const [angle, setAngle] = useState<"hero" | "top" | "wire">("hero");
+  const [animFrame, setAnimFrame] = useState<"frame1" | "frame0">("frame1");
 
   const hasRichArt = !!cell && cell.status !== "pending" && (
-    taskKind === "blender_3d" || taskKind === "threejs" || taskKind === "ui_grounding" ||
-    taskKind === "tool_agent" || taskKind === "tool_schema" || taskKind === "tool_injection" ||
-    taskKind === "os_workflow" || taskKind === "gui_wizard"
+    taskKind === "blender_3d" || taskKind === "threejs" || taskKind === "web_cdp" || taskKind === "web_anim_cdp" ||
+    taskKind === "ui_grounding" || taskKind === "tool_agent" || taskKind === "tool_schema" ||
+    taskKind === "tool_injection" || taskKind === "os_workflow" || taskKind === "gui_wizard" ||
+    taskKind === "cu_cdp_security"
   );
 
   useEffect(() => {
@@ -240,6 +242,54 @@ function GalleryArtifactCard({
             <ThreeBenchPreview bundle={artifact.scene_bundle} stats={artifact.stats} height={240} />
           ) : (
             <div className="bench-render-frame"><div className="bench-render-empty">{cell.summary || "Scena Three.js non valida"}</div></div>
+          )}
+          {artifact?.html && (
+            <div className="core-card-actions">
+              <button
+                type="button"
+                className="core-btn green"
+                onClick={() => onSaveThreeHtml(`${modelKey.replace(/[^a-zA-Z0-9_-]+/g, "_")}_${taskId}.html`, artifact.html!)}
+              >
+                <Download /> Esporta HTML interattivo
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* WEB CDP — LIVE CHROME SCREENSHOTS (WEBSITE & PROCEDURAL CODE ANIMATION) */}
+      {(taskKind === "web_cdp" || taskKind === "web_anim_cdp") && (
+        <>
+          {taskKind === "web_anim_cdp" && (artifact?.frame0_url || artifact?.frame1_url) && (
+            <div className="bench-angle-tabs">
+              <button type="button" aria-pressed={animFrame === "frame0"} onClick={() => setAnimFrame("frame0")}>Frame T=0s</button>
+              <button type="button" aria-pressed={animFrame === "frame1"} onClick={() => setAnimFrame("frame1")}>Frame T+0.55s</button>
+            </div>
+          )}
+          <div className="bench-render-frame">
+            {loadingArt ? (
+              <div className="bench-render-empty">Caricamento anteprima Chrome CDP…</div>
+            ) : (() => {
+              const imgUrl = taskKind === "web_anim_cdp"
+                ? (animFrame === "frame0" ? artifact?.frame0_url : artifact?.frame1_url) ?? artifact?.screen_url
+                : artifact?.screen_url;
+              return imgUrl ? (
+                <img
+                  src={imgUrl}
+                  alt={`${displayName} Chrome CDP`}
+                  onClick={() => onZoom(imgUrl, `${displayName} · ${taskId}`)}
+                />
+              ) : (
+                <div className="bench-render-empty">{cell.summary || "Nessuno screenshot Chrome CDP"}</div>
+              );
+            })()}
+          </div>
+          {artifact?.stats && (
+            <div className="core-meta">
+              {artifact.stats.motion_pct != null && <span>Moto <b>{String(artifact.stats.motion_pct)}%</b></span>}
+              {artifact.stats.contrast != null && <span>Contrasto σ <b>{String(artifact.stats.contrast)}</b></span>}
+              {artifact.stats.js_errors != null && <span>Errori JS <b>{String(artifact.stats.js_errors)}</b></span>}
+            </div>
           )}
           {artifact?.html && (
             <div className="core-card-actions">
@@ -1052,6 +1102,11 @@ export function BenchmarkSuitePanel(w: PanelProps) {
               <span className={`bench-tool-chip ${overview.tools.threejs.available ? "ok" : "warn"}`}>
                 <Layers /> Three.js + Node {overview.tools.threejs.available ? "Pronto" : "Assente"}
               </span>
+              {overview.tools.chrome_cdp && (
+                <span className={`bench-tool-chip ${overview.tools.chrome_cdp.available ? "ok" : "warn"}`}>
+                  <Eye /> Chrome CDP {overview.tools.chrome_cdp.available ? "Pronto" : "Assente"}
+                </span>
+              )}
               <span className="bench-tool-chip ok">
                 <Code2 /> Python {overview.tools.python.version} + SQLite
               </span>
@@ -1147,8 +1202,8 @@ export function BenchmarkSuitePanel(w: PanelProps) {
                   setSelectedPillars(["blender_3d", "threejs"]);
                 }}
               >
-                <strong>Solo 3D · Blender + Three.js (7 task)</strong>
-                <small>Tutte le 4 sfide Blender (ingranaggi, scala, giroscopio, pinza) + 3 scene Three.js WebGL interattive.</small>
+                <strong>Solo 3D & Web/Anim · Blender + Three.js + Chrome (10 task)</strong>
+                <small>5 sfide Blender 3D + 3 scene Three.js WebGL + Sito Web interattivo e Animazione procedurale live in Chrome CDP.</small>
               </button>
             </div>
 

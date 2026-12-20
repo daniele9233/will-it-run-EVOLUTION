@@ -55,6 +55,7 @@
 .bench-diff.extreme {color:var(--pink);border:1px solid #e09bb655}
 .bench-diff.hard {color:var(--amber);border:1px solid #f2c14e55}
 .bench-diff.medium {color:var(--green);border:1px solid #90c96155}
+.bench-diff.easy {color:#5bc0eb;border:1px solid #5bc0eb55}
 
 .bench-params-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.55em;align-items:end}
 .bench-field {display:grid;gap:.24em;font-size:.84em;color:var(--muted)}

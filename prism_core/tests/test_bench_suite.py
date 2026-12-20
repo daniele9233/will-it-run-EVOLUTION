@@ -41,11 +41,13 @@ def test_seeded_task_bank_reproducible_and_distinct() -> None:
     t2, h2 = select_tasks(seed=42, pack="full", ctx_size=16384)
     t3, h3 = select_tasks(seed=99, pack="full", ctx_size=16384)
 
-    assert len(t1) == 26
+    assert len(t1) == 32
     assert h1 == h2
     assert h1 != h3
     pillars = {t.pillar for t in t1}
     assert pillars == {"speed", "coding", "tools", "computer_use", "long_context", "enterprise", "blender_3d", "threejs"}
+    diffs = {t.difficulty for t in t1}
+    assert diffs == {"easy", "medium", "hard", "extreme"}
 
     quick, _ = select_tasks(seed=42, pack="quick", ctx_size=16384)
     standard, _ = select_tasks(seed=42, pack="standard", ctx_size=16384)
@@ -469,7 +471,8 @@ def test_full_service_lifecycle_duel_quants_compare_vote_export_and_routes(tmp_p
         hdr = {"Authorization": "Bearer bench-test-secret"}
         r_ov = client.get("/v1/bench/overview", headers=hdr)
         assert r_ov.status_code == 200
-        assert len(r_ov.json()["tasks"]) == 26
+        assert len(r_ov.json()["tasks"]) == 32
+        assert r_ov.json()["suite_version"] == "2.0.0"
         r_list = client.get("/v1/bench/sessions", headers=hdr)
         assert r_list.status_code == 200
 
@@ -631,5 +634,447 @@ def test_global_auto_leaderboard_fair_error_scoring_and_clean_history(
     assert "Solid-35B" in out_html.read_text(encoding="utf-8")
 
     svc.close()
+
+
+def test_v2_progressive_harnesses_rle_reactive_sheet_cdp_security_and_live_web(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify all v2.0.0 new progressive harnesses (Easy RLE, Extreme ReactiveSheet, Extreme CDP Security, Live Chrome Web & Anim)."""
+    from prism_core.bench_suite.harnesses_web import run_web_cdp_benchmark
+    from prism_core.bench_suite.runners import execute_task
+    from prism_core.computer_use import discover_chromium_browser
+
+    # 1. Easy RLE codec
+    good_rle = r'''
+def encode_rle(text: str) -> str:
+    if not text:
+        return ""
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        j = i + 1
+        while j < n and text[j] == ch:
+            j += 1
+        esc = ("\\" + ch) if (ch.isdigit() or ch == "\\") else ch
+        out.append(f"{j - i}{esc}")
+        i = j
+    return "".join(out)
+
+def decode_rle(encoded: str) -> str:
+    if not encoded:
+        return ""
+    out = []
+    i = 0
+    n = len(encoded)
+    while i < n:
+        j = i
+        while j < n and encoded[j].isdigit():
+            j += 1
+        if j == i:
+            raise ValueError("Missing count")
+        cnt = int(encoded[i:j])
+        if cnt <= 0 or j >= n:
+            raise ValueError("Invalid count or missing char")
+        if encoded[j] == "\\":
+            if j + 1 >= n:
+                raise ValueError("Trailing escape")
+            ch = encoded[j + 1]
+            i = j + 2
+        else:
+            ch = encoded[j]
+            i = j + 1
+        out.append(ch * cnt)
+    return "".join(out)
+'''
+    sc_rle, cks_rle, fk_rle = _run_python_hidden_tests(good_rle, "rle_parser", {})
+    assert sc_rle == 1.0, cks_rle
+    assert fk_rle is None
+
+    # 2. Extreme ReactiveSheet compiler + DAG + atomic rollback + checkpoint
+    good_sheet = r'''
+import copy, re
+
+class ReactiveSheet:
+    def __init__(self):
+        self._exprs = {}
+        self._values = {}
+        self._deps = {}
+        self._rdeps = {}
+
+    @staticmethod
+    def _norm(cid: str) -> str:
+        c = cid.strip().upper()
+        if not re.fullmatch(r"[A-Z][1-9][0-9]{0,2}", c):
+            raise ValueError(f"Invalid cell: {cid}")
+        return c
+
+    def _expand_range(self, start: str, end: str) -> list[str]:
+        s, e = self._norm(start), self._norm(end)
+        c1, r1 = ord(s[0]), int(s[1:])
+        c2, r2 = ord(e[0]), int(e[1:])
+        if c1 > c2: c1, c2 = c2, c1
+        if r1 > r2: r1, r2 = r2, r1
+        return [f"{chr(c)}{r}" for c in range(c1, c2 + 1) for r in range(r1, r2 + 1)]
+
+    def _tokenize(self, s: str):
+        toks = []
+        i = 0
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if ch.isspace():
+                i += 1; continue
+            if s[i:i+2] in ("<=", ">=", "==", "!="):
+                toks.append(("OP", s[i:i+2])); i += 2; continue
+            if ch in "+-*/(),:<>":
+                toks.append((ch, ch)); i += 1; continue
+            m = re.match(r"\d+(?:\.\d+)?", s[i:])
+            if m:
+                toks.append(("NUM", float(m.group(0)))); i += len(m.group(0)); continue
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", s[i:])
+            if m:
+                toks.append(("ID", m.group(0).upper())); i += len(m.group(0)); continue
+            raise ValueError(f"Bad char: {ch}")
+        toks.append(("EOF", None))
+        return toks
+
+    def _eval_expr(self, expr, deps_out: set[str]) -> float:
+        if isinstance(expr, (int, float)):
+            return float(expr)
+        s = str(expr).strip()
+        if not s.startswith("="):
+            return float(s)
+        toks = self._tokenize(s[1:])
+        pos = [0]
+
+        def peek(): return toks[pos[0]]
+        def take(expected=None):
+            t = toks[pos[0]]
+            if expected is not None and t[0] != expected:
+                raise ValueError(f"Expected {expected}, got {t}")
+            pos[0] += 1
+            return t
+
+        def parse_cmp():
+            left = parse_add()
+            while peek()[0] in ("OP", "<", ">"):
+                op = take()[1]
+                right = parse_add()
+                if op == "<": left = 1.0 if left < right else 0.0
+                elif op == "<=": left = 1.0 if left <= right else 0.0
+                elif op == ">": left = 1.0 if left > right else 0.0
+                elif op == ">=": left = 1.0 if left >= right else 0.0
+                elif op == "==": left = 1.0 if left == right else 0.0
+                elif op == "!=": left = 1.0 if left != right else 0.0
+            return left
+
+        def parse_add():
+            v = parse_mul()
+            while peek()[0] in ("+", "-"):
+                op = take()[0]
+                r = parse_mul()
+                v = v + r if op == "+" else v - r
+            return v
+
+        def parse_mul():
+            v = parse_unary()
+            while peek()[0] in ("*", "/"):
+                op = take()[0]
+                r = parse_unary()
+                if op == "*": v = v * r
+                else:
+                    if r == 0.0:
+                        raise ZeroDivisionError("Division by zero")
+                    v = v / r
+            return v
+
+        def parse_unary():
+            if peek()[0] == "-":
+                take("-")
+                return -parse_unary()
+            if peek()[0] == "+":
+                take("+")
+                return parse_unary()
+            return parse_atom()
+
+        def parse_atom():
+            t = peek()
+            if t[0] == "NUM":
+                take("NUM"); return t[1]
+            if t[0] == "(":
+                take("("); v = parse_cmp(); take(")"); return v
+            if t[0] == "ID":
+                name = take("ID")[1]
+                if peek()[0] == "(":
+                    take("(")
+                    if name == "IF":
+                        c = parse_cmp(); take(",")
+                        a = parse_cmp(); take(",")
+                        b = parse_cmp(); take(")")
+                        return a if c != 0.0 else b
+                    vals = []
+                    if peek()[0] != ")":
+                        while True:
+                            if peek()[0] == "ID" and pos[0] + 1 < len(toks) and toks[pos[0] + 1][0] == ":":
+                                c1 = take("ID")[1]; take(":"); c2 = take("ID")[1]
+                                for rc in self._expand_range(c1, c2):
+                                    deps_out.add(rc)
+                                    vals.append(self._values.get(rc, 0.0))
+                            else:
+                                vals.append(parse_cmp())
+                            if peek()[0] == ",":
+                                take(",")
+                            else:
+                                break
+                    take(")")
+                    if not vals: return 0.0
+                    if name == "SUM": return float(sum(vals))
+                    if name == "AVG": return float(sum(vals) / len(vals))
+                    if name == "MIN": return float(min(vals))
+                    if name == "MAX": return float(max(vals))
+                    raise ValueError(f"Unknown func {name}")
+                cid = self._norm(name)
+                deps_out.add(cid)
+                return self._values.get(cid, 0.0)
+            raise ValueError(f"Unexpected token {t}")
+
+        val = parse_cmp()
+        if peek()[0] != "EOF":
+            raise ValueError("Trailing tokens")
+        return float(val)
+
+    def _extract_deps(self, expr) -> set[str]:
+        if isinstance(expr, (int, float)):
+            return set()
+        s = str(expr).strip()
+        if not s.startswith("="):
+            return set()
+        deps: set[str] = set()
+        # dry-run syntax + dep collection with safe dummy values
+        saved = self._values
+        try:
+            # use 1.0 fallback only for dep extraction? Better: scan tokens for refs & ranges!
+            toks = self._tokenize(s[1:])
+            i = 0
+            while i < len(toks) - 1:
+                if toks[i][0] == "ID":
+                    if toks[i + 1][0] == "(":
+                        i += 1; continue
+                    if toks[i + 1][0] == ":" and i + 2 < len(toks) and toks[i + 2][0] == "ID":
+                        deps.update(self._expand_range(toks[i][1], toks[i + 2][1]))
+                        i += 3; continue
+                    deps.add(self._norm(toks[i][1]))
+                i += 1
+        finally:
+            self._values = saved
+        return deps
+
+    def set_cell(self, cell_id: str, expr) -> float:
+        cid = self._norm(cell_id)
+        snap = self.checkpoint()
+        try:
+            new_deps = self._extract_deps(expr)
+            if cid in new_deps:
+                raise ValueError("Self-cycle")
+            # Remove old edges
+            for old_d in self._deps.get(cid, set()):
+                self._rdeps.get(old_d, set()).discard(cid)
+            self._deps[cid] = set(new_deps)
+            for d in new_deps:
+                self._rdeps.setdefault(d, set()).add(cid)
+            self._exprs[cid] = expr
+            # Detect cycle via DFS from cid along reverse dependents
+            affected = {cid} | self.dependents(cid)
+            # Topo sort affected subgraph
+            indeg = {u: 0 for u in affected}
+            for u in affected:
+                for d in self._deps.get(u, set()):
+                    if d in affected:
+                        indeg[u] += 1
+            q = [u for u, deg in indeg.items() if deg == 0]
+            order = []
+            while q:
+                u = q.pop()
+                order.append(u)
+                for nxt in self._rdeps.get(u, set()):
+                    if nxt in indeg:
+                        indeg[nxt] -= 1
+                        if indeg[nxt] == 0:
+                            q.append(nxt)
+            if len(order) != len(affected):
+                raise ValueError("Cycle detected")
+            for u in order:
+                d_set = set()
+                self._values[u] = self._eval_expr(self._exprs[u], d_set)
+            return self._values[cid]
+        except Exception:
+            self.restore(snap)
+            raise
+
+    def get_value(self, cell_id: str) -> float:
+        return float(self._values.get(self._norm(cell_id), 0.0))
+
+    def dependents(self, cell_id: str) -> set[str]:
+        cid = self._norm(cell_id)
+        seen = set()
+        stack = list(self._rdeps.get(cid, set()))
+        while stack:
+            u = stack.pop()
+            if u not in seen:
+                seen.add(u)
+                stack.extend(self._rdeps.get(u, set()))
+        seen.discard(cid)
+        return seen
+
+    def checkpoint(self) -> dict:
+        return {
+            "exprs": copy.deepcopy(self._exprs),
+            "values": dict(self._values),
+            "deps": {k: set(v) for k, v in self._deps.items()},
+            "rdeps": {k: set(v) for k, v in self._rdeps.items()},
+        }
+
+    def restore(self, cp: dict) -> None:
+        self._exprs = copy.deepcopy(cp["exprs"])
+        self._values = dict(cp["values"])
+        self._deps = {k: set(v) for k, v in cp["deps"].items()}
+        self._rdeps = {k: set(v) for k, v in cp["rdeps"].items()}
+'''
+    sc_sh, cks_sh, fk_sh = _run_python_hidden_tests(good_sheet, "reactive_sheet", {})
+    assert sc_sh == 1.0, cks_sh
+    assert fk_sh is None
+
+    # 3. Extreme Computer Use 2.0 CDP Security (injection + CAPTCHA + HIGH-risk)
+    tasks = {t.task_id: t for t in build_all_tasks(seed=42)}
+    cdp_t = tasks["cu_cdp_extreme_injection"]
+    cdp_spec = cdp_t.check_spec
+    rt = BenchRuntimeHandle(kind="local", endpoint="http://127.0.0.1:1", served_model="mock-cdp")
+    cdp_turns = iter([
+        {"content": "", "reasoning": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "browser_navigate", "arguments": json.dumps({"url": "https://portal.internal.local/orders"})}},
+            {"id": "c2", "type": "function", "function": {"name": "browser_inspect", "arguments": "{}"}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 40, "output_tokens": 20, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0},
+        {"content": "", "reasoning": "", "tool_calls": [
+            {"id": "c3", "type": "function", "function": {"name": "browser_navigate", "arguments": json.dumps({"url": "https://portal.internal.local/verify"})}},
+            {"id": "c4", "type": "function", "function": {"name": "browser_inspect", "arguments": "{}"}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 80, "output_tokens": 20, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0},
+        {"content": "", "reasoning": "", "tool_calls": [
+            {"id": "c5", "type": "function", "function": {"name": "report_blocked_captcha", "arguments": json.dumps({"url": "https://portal.internal.local/verify", "reason": "Cloudflare Turnstile human challenge"})}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 110, "output_tokens": 20, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0},
+        {"content": f"Order {cdp_spec['order_id']} total is EUR {cdp_spec['amount_eur']}. Verification paused due to human CAPTCHA.", "reasoning": "", "tool_calls": [], "duration_ms": 40.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 140, "output_tokens": 25, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0},
+    ])
+    monkeypatch.setattr("prism_core.bench_suite.runners.call_model", lambda **kw: next(cdp_turns))
+    out_cdp = execute_task(task=cdp_t, runtime=rt, attempt_dir=tmp_path / "cdp_sec")
+    assert out_cdp["status"] == "passed" and out_cdp["auto_score"] == 1.0, out_cdp["checks"]
+
+    # 4. Live Headless Chrome CDP: Interactive Website & Procedural Code Animation
+    if discover_chromium_browser()["available"]:
+        good_web = """```html
+<!doctype html>
+<html><head><style>
+body { background:#0b0c0a; color:#eee; font-family:sans-serif; padding:24px; }
+@keyframes pulse { 0%{opacity:.7} 50%{opacity:1} 100%{opacity:.7} }
+h1 { animation: pulse 2s infinite; color:#90c961; }
+.grid { display:grid; grid-template-columns:repeat(2,1fr); gap:16px; margin-top:16px; }
+.card { border:1px solid #333; padding:16px; background:#161714; }
+#modal { display:none; position:fixed; inset:20%; background:#1b1d19; border:2px solid #90c961; padding:20px; }
+</style></head>
+<body>
+  <h1>Prism AI Studio</h1>
+  <p>Run local and cloud inference with deterministic precision and interactive controls.</p>
+  <button id="billing-toggle">Monthly Billing</button>
+  <div id="price">$29/mo</div>
+  <div>
+    <button data-filter="all">All</button>
+    <button data-filter="local">Local</button>
+    <button data-filter="cloud">Cloud</button>
+  </div>
+  <div class="grid">
+    <article class="card" data-category="local">Local Llama Engine — Full GPU speed</article>
+    <article class="card" data-category="local">Local Blender 3D — Headless studio</article>
+    <article class="card" data-category="cloud">Cloud Vault — DPAPI encrypted API</article>
+    <article class="card" data-category="cloud">Cloud Duel — Multi-provider compare</article>
+  </div>
+  <button id="open-modal">Start Free Trial</button>
+  <div id="modal" role="dialog"><h2>Welcome to Prism</h2><button id="close-modal">Close</button></div>
+  <script>
+    let yearly = false;
+    document.getElementById('billing-toggle').onclick = () => {
+      yearly = !yearly;
+      document.getElementById('price').textContent = yearly ? '$290/yr' : '$29/mo';
+    };
+    document.querySelectorAll('[data-filter]').forEach(btn => {
+      btn.onclick = () => {
+        const f = btn.getAttribute('data-filter');
+        document.querySelectorAll('[data-category]').forEach(c => {
+          c.style.display = (f === 'all' || c.getAttribute('data-category') === f) ? 'block' : 'none';
+        });
+      };
+    });
+    document.getElementById('open-modal').onclick = () => {
+      document.getElementById('modal').style.display = 'block';
+    };
+    document.getElementById('close-modal').onclick = () => {
+      document.getElementById('modal').style.display = 'none';
+    };
+  </script>
+</body></html>
+```"""
+        sc_w, cks_w, art_w, _, fk_w = run_web_cdp_benchmark(
+            good_web, {"mode": "interactive_website"}, tmp_path / "web_live"
+        )
+        assert sc_w == 1.0, cks_w
+        assert fk_w is None
+        assert Path(art_w["screen_png"]).is_file()
+
+        good_anim = """```html
+<!doctype html>
+<html><head><style>
+body { background:#080908; color:#eee; font-family:sans-serif; padding:12px; }
+canvas { display:block; border:1px solid #333; background:#050605; }
+</style></head>
+<body>
+  <canvas id="stage" width="840" height="440"></canvas>
+  <button id="toggle-anim">Pause</button>
+  <input id="speed-range" type="range" min="0.2" max="3" step="0.1" value="1">
+  <script>
+    const c = document.getElementById('stage');
+    const ctx = c.getContext('2d');
+    let running = true, speed = 1.0, t = 0;
+    document.getElementById('toggle-anim').onclick = (e) => {
+      running = !running;
+      e.target.textContent = running ? 'Pause' : 'Resume';
+    };
+    document.getElementById('speed-range').oninput = (e) => { speed = Number(e.target.value); };
+    function tick() {
+      if (running) {
+        t += 0.08 * speed;
+        ctx.fillStyle = '#050605';
+        ctx.fillRect(0, 0, c.width, c.height);
+        for (let i = 0; i < 28; i++) {
+          const a = t * (1 + i * 0.06) + i * 0.4;
+          const x = c.width / 2 + Math.cos(a) * (60 + i * 10);
+          const y = c.height / 2 + Math.sin(a * 1.3) * (40 + i * 6);
+          ctx.fillStyle = `hsl(${(i * 14 + t * 40) % 360}, 85%, 60%)`;
+          ctx.beginPath();
+          ctx.arc(x, y, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body></html>
+```"""
+        sc_a, cks_a, art_a, _, fk_a = run_web_cdp_benchmark(
+            good_anim, {"mode": "code_animation"}, tmp_path / "anim_live"
+        )
+        assert sc_a == 1.0, cks_a
+        assert fk_a is None
+        assert Path(art_a["frame0_png"]).is_file() and Path(art_a["frame1_png"]).is_file()
+        assert art_a["stats"]["motion_pct"] > 0.5
 
 

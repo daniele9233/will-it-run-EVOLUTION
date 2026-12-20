@@ -49,7 +49,7 @@ flowchart TB
 
     subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (115 Endpoint HTTP)"]
         Mem["memory_engine/ · Sistema A / B / C / D+ (12 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection"]
-        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite (8 Pilastri / 26 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Goldfish EGM\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
+        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite v2.0 (8 Pilastri / 32 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Goldfish EGM\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
     end
 
     UI <-->|"Tauri IPC"| Rust

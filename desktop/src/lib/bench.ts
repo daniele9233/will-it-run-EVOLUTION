@@ -40,7 +40,7 @@ export interface BenchTaskSummary {
   pillar: PillarId;
   title_it: string;
   title_en: string;
-  difficulty: "medium" | "hard" | "extreme";
+  difficulty: "easy" | "medium" | "hard" | "extreme";
   kind: string;
   in_quick: boolean;
   in_standard: boolean;
@@ -55,6 +55,7 @@ export interface ToolReadiness {
   blender: { available: boolean; executable: string | null; version: string | null };
   node: { available: boolean; executable: string | null };
   threejs: { available: boolean; bundle: string | null };
+  chrome_cdp?: { available: boolean; executable: string | null };
   python: { available: boolean; version: string };
   hardware: { gpu_name: string | null; usable_vram_gb: number };
 }
@@ -290,7 +291,8 @@ export interface ThreeSceneBundle {
 }
 
 export interface BenchArtifactPayload {
-  kind: "blender_3d" | "threejs" | "ui_grounding" | "agent_timeline" | "none";
+  kind: "blender_3d" | "threejs" | "web_cdp" | "ui_grounding" | "agent_timeline" | "none";
+  mode?: "interactive_website" | "code_animation";
   stats?: Record<string, unknown>;
   hero_url?: string | null;
   top_url?: string | null;
@@ -302,6 +304,8 @@ export interface BenchArtifactPayload {
   html?: string;
   html_path?: string;
   screen_url?: string | null;
+  frame0_url?: string | null;
+  frame1_url?: string | null;
   canvas_w?: number;
   canvas_h?: number;
   expected_bbox?: number[] | null;

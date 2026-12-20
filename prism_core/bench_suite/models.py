@@ -112,12 +112,12 @@ PILLAR_INFO: dict[PillarId, dict[str, str]] = {
     },
     "threejs": {
         "id": "threejs",
-        "label_it": "Three.js",
-        "label_en": "Three.js",
-        "short_it": "WEBGL",
-        "short_en": "WEBGL",
-        "desc_it": "Scene 3D WebGL interattive verificate in Node.js con preview live orbitabile in Galleria",
-        "desc_en": "Interactive WebGL 3D scenes verified in Node.js with live orbitable preview in Gallery",
+        "label_it": "Three.js & Web/Anim",
+        "label_en": "Three.js & Web/Anim",
+        "short_it": "WEB3D",
+        "short_en": "WEB3D",
+        "desc_it": "Scene 3D WebGL Three.js (Node.js) + siti web interattivi e animazioni procedurali da codice verificate in Chrome CDP",
+        "desc_en": "Interactive Three.js WebGL scenes (Node.js) + interactive websites and code-driven animations verified live in Chrome CDP",
     },
 }
 
@@ -138,10 +138,10 @@ PACK_INFO: dict[PackId, dict[str, Any]] = {
     },
     "full": {
         "id": "full",
-        "label_it": "Mostro Completo (26 task)",
-        "label_en": "Full Monster (26 tasks)",
-        "desc_it": "Tutte le 26 prove incluse le 4 sfide Blender 3D, le 3 Three.js WebGL, SQL, Agenti, OS e Contesto Lungo.",
-        "desc_en": "All 26 challenges including all 4 Blender 3D builds, 3 Three.js scenes, SQL, Agents, OS, and Long Context.",
+        "label_it": "Mostro Completo (32 task)",
+        "label_en": "Full Monster (32 tasks)",
+        "desc_it": "Tutte le 32 prove progressive (Easy → Super-Complesso): Coding/Compiler, Computer Use CDP, 5 Blender 3D, 3 Three.js, Siti Web e Animazioni live in Chrome CDP, Agenti e Contesto Lungo.",
+        "desc_en": "All 32 progressive challenges (Easy -> Super-Complex): Coding/Compiler, Computer Use CDP, 5 Blender 3D, 3 Three.js, Live Chrome CDP Websites & Code Animations, Agents, and Long Context.",
     },
     "custom": {
         "id": "custom",
@@ -185,7 +185,7 @@ class BenchTaskDef(BaseModel):
     pillar: PillarId
     title_it: str
     title_en: str
-    difficulty: Literal["medium", "hard", "extreme"] = "hard"
+    difficulty: Literal["easy", "medium", "hard", "extreme"] = "hard"
     kind: Literal[
         "speed_burst",
         "code_python",
@@ -197,6 +197,7 @@ class BenchTaskDef(BaseModel):
         "os_workflow",
         "ui_grounding",
         "gui_wizard",
+        "cu_cdp_security",
         "long_needle",
         "long_supersede",
         "long_bug_hunt",
@@ -206,6 +207,8 @@ class BenchTaskDef(BaseModel):
         "formal_logic",
         "blender_3d",
         "threejs",
+        "web_cdp",
+        "web_anim_cdp",
     ]
     in_quick: bool = False
     in_standard: bool = False

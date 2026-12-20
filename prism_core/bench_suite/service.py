@@ -33,7 +33,7 @@ from .scoring import build_duel, build_quant_analysis, build_report, compute_eff
 from .store import BenchStore
 from .tasks import build_all_tasks, select_tasks
 
-SUITE_VERSION = "1.0.0"
+SUITE_VERSION = "2.0.0"
 
 
 class BenchSuiteService:
@@ -67,10 +67,14 @@ class BenchSuiteService:
                 vram_gb = prof.budget.usable_vram_gb
             except Exception:
                 pass
+        from ..computer_use import discover_chromium_browser
+
+        chrome_info = discover_chromium_browser()
         return {
             "blender": {"available": bl_exe is not None, "executable": str(bl_exe) if bl_exe else None, "version": bl_ver},
             "node": {"available": node_exe is not None, "executable": str(node_exe) if node_exe else None},
             "threejs": {"available": (node_exe is not None and three_cjs is not None), "bundle": str(three_cjs) if three_cjs else None},
+            "chrome_cdp": {"available": bool(chrome_info.get("available")), "executable": chrome_info.get("path")},
             "python": {"available": True, "version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"},
             "hardware": {"gpu_name": gpu_name, "usable_vram_gb": round(vram_gb, 1)},
         }
@@ -343,6 +347,15 @@ class BenchSuiteService:
             out["predicted_bbox"] = art.get("predicted_bbox")
             out["click_xy"] = art.get("click_xy")
             out["iou"] = art.get("iou")
+        elif art.get("kind") == "web_cdp":
+            out["screen_url"] = read_png_url(art.get("screen_png"))
+            out["frame0_url"] = read_png_url(art.get("frame0_png"))
+            out["frame1_url"] = read_png_url(art.get("frame1_png"))
+            out["mode"] = art.get("mode", "interactive_website")
+            hp = Path(art["html_path"]) if art.get("html_path") else None
+            if hp and hp.is_file():
+                out["html"] = hp.read_text(encoding="utf-8")
+                out["html_path"] = str(hp)
         elif art.get("kind") == "agent_timeline":
             out["steps"] = art.get("steps", [])
             out["final_config"] = art.get("final_config")
