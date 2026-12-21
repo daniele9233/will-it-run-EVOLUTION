@@ -26,12 +26,26 @@ type LabProps = {
 export function Lab({ w, edition, stageTitle, stageStatus, children, inspector, controls, withChat = false }: LabProps) {
   const [sideMode, setSideMode] = useState<"chat" | "inspector">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("prism.chat.sidebarWidth"));
+      if (Number.isFinite(saved) && saved >= 195 && saved <= 580) return Math.round(saved);
+    } catch { /* ignore */ }
+    return 275;
+  });
+  const dragRef = useRef<{ startX: number; startW: number } | null>(null);
   const nav = useRef<HTMLElement>(null);
   const labels = sections();
   const running = withChat ? chatWorking(w.chat.phase) : w.playing;
   const engineLabel = nativeChat && w.chat.runtimeReady
     ? (w.chat.external ? (w.chat.external.backend ?? t("Local API")) : w.chat.backend)
     : t("Offline");
+
+  function updateSidebarWidth(next: number) {
+    const clamped = Math.round(Math.min(580, Math.max(195, next)));
+    setSidebarWidth(clamped);
+    try { localStorage.setItem("prism.chat.sidebarWidth", String(clamped)); } catch { /* ignore */ }
+  }
 
   useEffect(() => {
     const el = nav.current?.querySelector<HTMLElement>("[aria-current]");
@@ -51,14 +65,40 @@ export function Lab({ w, edition, stageTitle, stageStatus, children, inspector, 
         <button onClick={w.menu} title="Ctrl K"><LayoutGrid/>{t("Sections")}</button>
       </div>
     </header>
-    <div className={`stage-grid${withChat && sidebarOpen ? " with-sidebar" : ""}`}>
-      {withChat && sidebarOpen && <section className="panel sidebar-panel">
-        <div className="legend">
-          <h2>{t("Projects")}</h2><i/>
-          <span><button type="button" title={t("Hide sidebar")} onClick={() => setSidebarOpen(false)}><PanelLeft/></button></span>
-        </div>
-        <ChatSidebar chat={w.chat} onSelect={() => setSideMode("chat")}/>
-      </section>}
+    <div
+      className={`stage-grid${withChat && sidebarOpen ? " with-sidebar" : ""}`}
+      style={withChat && sidebarOpen ? ({ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties) : undefined}
+    >
+      {withChat && sidebarOpen && <>
+        <section className="panel sidebar-panel">
+          <div className="legend">
+            <h2>{t("Projects")}</h2><i/>
+            <span><button type="button" title={t("Hide sidebar")} onClick={() => setSidebarOpen(false)}><PanelLeft/></button></span>
+          </div>
+          <ChatSidebar chat={w.chat} onSelect={() => setSideMode("chat")}/>
+        </section>
+        <div
+          className="panel-splitter"
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label={t("Resize chat history sidebar")}
+          title={t("Drag to resize (double-click to reset)")}
+          onDoubleClick={() => updateSidebarWidth(275)}
+          onPointerDown={event => {
+            if (event.button !== 0) return;
+            dragRef.current = { startX: event.clientX, startW: sidebarWidth };
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={event => {
+            const drag = dragRef.current;
+            if (drag && event.currentTarget.hasPointerCapture(event.pointerId)) {
+              updateSidebarWidth(drag.startW + (event.clientX - drag.startX));
+            }
+          }}
+          onLostPointerCapture={() => { dragRef.current = null; }}
+        />
+      </>}
       <section className="panel stage-panel">
         <div className="legend"><h2>{stageTitle}</h2><i/>{stageStatus && <span>{stageStatus}</span>}</div>
         <div className="stage-canvas-wrap">

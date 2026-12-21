@@ -12,8 +12,10 @@
   min-height: 0;
 }
 .stage-grid.with-sidebar {
-  grid-template-columns: clamp(240px, 19vw, 295px) minmax(0, 1.3fr) minmax(330px, .95fr);
+  grid-template-columns: minmax(195px, var(--sidebar-w, 275px)) 10px minmax(0, 1.3fr) minmax(330px, .95fr);
+  column-gap: 0;
 }
+.stage-grid.with-sidebar > .stage-panel { margin-right: var(--gap); }
 .stage-panel, .side-panel {
   display: flex;
   flex-direction: column;

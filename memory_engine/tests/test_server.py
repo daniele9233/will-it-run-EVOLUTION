@@ -100,4 +100,14 @@ def test_memory_sidecar_auth_ingest_retrieve_hotswap_and_graph_mutate(tmp_path: 
         assert r_res.status_code == 200
         assert pg_node["id"] not in r_res.json()["graph"]["superseded_node_ids"]
 
+        # 7. Cross-session overview exposes persisted turns, memories, task states and latest graph
+        r_ov = client.get("/v1/memory/overview", headers=headers)
+        assert r_ov.status_code == 200
+        ov = r_ov.json()
+        assert len(ov["recent_turns"]) >= 2
+        assert any("PostgreSQL" in t["content"] for t in ov["recent_turns"])
+        assert len(ov["task_states"]) >= 1
+        assert ov["latest_graph"] is not None
+        assert len(ov["latest_graph"]["nodes"]) >= 1
+
     app.state.pool.shutdown()

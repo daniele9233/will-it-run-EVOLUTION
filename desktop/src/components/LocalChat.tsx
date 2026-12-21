@@ -1,6 +1,6 @@
 import {
   AlertTriangle, Archive, Check, Cpu, ExternalLink, FolderOpen, History, Link2,
-  Paperclip, Plus, Power, ScanLine, Send, ShieldAlert, Square, Trash2, Unlink2, Wrench, X,
+  Maximize2, Minimize2, Paperclip, Plus, Power, ScanLine, Send, ShieldAlert, Square, Trash2, Unlink2, Wrench, X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -131,6 +131,21 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
   const [folderError, setFolderError] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [historyQuery, setHistoryQuery] = useState("");
+  const [historyWide, setHistoryWide] = useState(false);
+  const [historySize, setHistorySize] = useState<{ w: number | null; h: number }>(() => {
+    try {
+      const savedH = Number(localStorage.getItem("prism.chat.historyHeight"));
+      const savedW = Number(localStorage.getItem("prism.chat.historyWidth"));
+      return {
+        w: Number.isFinite(savedW) && savedW >= 320 ? Math.round(savedW) : null,
+        h: Number.isFinite(savedH) && savedH >= 220 && savedH <= 900 ? Math.round(savedH) : 420,
+      };
+    } catch {
+      return { w: null, h: 420 };
+    }
+  });
+  const historyDrawerRef = useRef<HTMLDivElement>(null);
+  const historyDrag = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -226,50 +241,6 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
         </button>
         <button type="button" title={t("New chat")} aria-label={t("New chat")} disabled={busy || !chat.messages.length} onClick={() => { chat.reset(); setShowHistory(false); }}><Plus/></button>
       </div>
-      {showHistory && <div className="chat-history-drawer" aria-label={t("Chat history")}>
-        <div className="chat-history-head">
-          <span>{t("Saved chats")} ({chat.sessions.length})</span>
-          <button type="button" onClick={() => { setShowHistory(false); go("brain"); }}>{t("Memory")} ↗</button>
-        </div>
-        {chat.sessions.length > 0 && <input type="search" className="chat-history-search" aria-label={t("Search chats, tags and messages")}
-          placeholder={t("Search chats, tags and messages")} value={historyQuery} onChange={event => setHistoryQuery(event.target.value)}/>}
-        {!chat.sessions.length ? <p className="muted">{t("No sessions to display.")}</p>
-          : (() => {
-            const q = historyQuery.trim().toLowerCase();
-            const filtered = q ? chat.sessions.filter(session =>
-              session.title.toLowerCase().includes(q)
-              || session.folder.toLowerCase().includes(q)
-              || session.tags.some(tag => tag.includes(q))
-              || session.messages.some(msg => msg.content.toLowerCase().includes(q))
-            ) : chat.sessions;
-            const grouped = new Map<string, typeof filtered>();
-            for (const session of filtered) {
-              const group = session.folder || "Generale";
-              grouped.set(group, [...(grouped.get(group) ?? []), session]);
-            }
-            if (!filtered.length) return <p className="muted">{t("No matches.")}</p>;
-            return <div className="chat-history-groups">
-              {[...grouped.entries()].map(([folderName, list]) => <div key={folderName} className="chat-history-group">
-                <div className="chat-history-folder"><FolderOpen aria-hidden="true"/><span>{folderName}</span><small>{list.length}</small></div>
-                <ul className="chat-history-list">
-                  {list.map(session => <li key={session.id} className={session.id === chat.sessionId ? "active" : undefined}>
-                    <button type="button" className="chat-history-open" disabled={busy} onClick={() => { chat.openSession(session.id); setShowHistory(false); }}>
-                      <strong>{session.title}</strong>
-                      <small>
-                        {session.modelName || t("Local chat")} · {session.messages.length} msg · {new Date(session.updatedAt).toLocaleString()}
-                        {session.tags.length > 0 && ` · ${session.tags.map(tag => `#${tag}`).join(" ")}`}
-                      </small>
-                    </button>
-                    <button type="button" title={session.archived ? t("Restore") : t("Archive")} aria-label={session.archived ? t("Restore") : t("Archive")}
-                      disabled={busy} onClick={() => chat.archiveSession(session.id)}><Archive/></button>
-                    <button type="button" title={t("Delete")} aria-label={t("Delete")}
-                      disabled={busy} onClick={() => chat.deleteSession(session.id)}><Trash2/></button>
-                  </li>)}
-                </ul>
-              </div>)}
-            </div>;
-          })()}
-      </div>}
       {chat.model && <div className="chat-model-facts">
         <span>{chat.visionFor(chat.model) ? t("Vision") : t("Text only")}</span>
         <span title={chat.catalog?.gpu ?? undefined}>
@@ -326,6 +297,102 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
         </div>
       </div>}
     </div>
+    {showHistory && <div
+      ref={historyDrawerRef}
+      className={`chat-history-drawer${historyWide ? " is-wide" : ""}`}
+      aria-label={t("Chat history")}
+      style={historyWide ? undefined : {
+        height: `${historySize.h}px`,
+        ...(historySize.w ? { width: `${historySize.w}px` } : {}),
+      }}
+    >
+      <div className="chat-history-head">
+        <span><History aria-hidden="true"/> {t("Saved chats")} ({chat.sessions.length})</span>
+        <div className="chat-history-head-ops">
+          <button type="button" onClick={() => { setShowHistory(false); go("brain"); }}>{t("Memory")} ↗</button>
+          <button type="button" title={historyWide ? t("Restore size") : t("Expand history")} aria-label={historyWide ? t("Restore size") : t("Expand history")}
+            onClick={() => setHistoryWide(v => !v)}>
+            {historyWide ? <Minimize2/> : <Maximize2/>}
+          </button>
+          <button type="button" title={t("Close")} aria-label={t("Close")} onClick={() => setShowHistory(false)}><X/></button>
+        </div>
+      </div>
+      {chat.sessions.length > 0 && <input type="search" className="chat-history-search" aria-label={t("Search chats, tags and messages")}
+        placeholder={t("Search chats, tags and messages")} value={historyQuery} onChange={event => setHistoryQuery(event.target.value)}/>}
+      <div className="chat-history-body">
+        {!chat.sessions.length ? <p className="muted">{t("No sessions to display.")}</p>
+          : (() => {
+            const q = historyQuery.trim().toLowerCase();
+            const filtered = q ? chat.sessions.filter(session =>
+              session.title.toLowerCase().includes(q)
+              || session.folder.toLowerCase().includes(q)
+              || session.tags.some(tag => tag.includes(q))
+              || session.messages.some(msg => msg.content.toLowerCase().includes(q))
+            ) : chat.sessions;
+            const grouped = new Map<string, typeof filtered>();
+            for (const session of filtered) {
+              const group = session.folder || "Generale";
+              grouped.set(group, [...(grouped.get(group) ?? []), session]);
+            }
+            if (!filtered.length) return <p className="muted">{t("No matches.")}</p>;
+            return <div className="chat-history-groups">
+              {[...grouped.entries()].map(([folderName, list]) => <div key={folderName} className="chat-history-group">
+                <div className="chat-history-folder"><FolderOpen aria-hidden="true"/><span>{folderName}</span><small>{list.length}</small></div>
+                <ul className="chat-history-list">
+                  {list.map(session => {
+                    const lastMsg = session.messages.at(-1)?.content.replace(/\s+/g, " ").trim() ?? "";
+                    return <li key={session.id} className={session.id === chat.sessionId ? "active" : undefined}>
+                      <button type="button" className="chat-history-open" disabled={busy} onClick={() => { chat.openSession(session.id); setShowHistory(false); }}>
+                        <strong>{session.title}</strong>
+                        {lastMsg && lastMsg !== session.title && <span className="chat-history-snippet">{lastMsg.slice(0, 180)}</span>}
+                        <small>
+                          {session.modelName || t("Local chat")} · {session.messages.length} msg · {new Date(session.updatedAt).toLocaleString()}
+                          {session.tags.length > 0 && ` · ${session.tags.map(tag => `#${tag}`).join(" ")}`}
+                        </small>
+                      </button>
+                      <button type="button" title={session.archived ? t("Restore") : t("Archive")} aria-label={session.archived ? t("Restore") : t("Archive")}
+                        disabled={busy} onClick={() => chat.archiveSession(session.id)}><Archive/></button>
+                      <button type="button" title={t("Delete")} aria-label={t("Delete")}
+                        disabled={busy} onClick={() => chat.deleteSession(session.id)}><Trash2/></button>
+                    </li>;
+                  })}
+                </ul>
+              </div>)}
+            </div>;
+          })()}
+      </div>
+      {!historyWide && <div
+        className="chat-history-resize"
+        role="separator"
+        tabIndex={0}
+        aria-label={t("Resize chat history window")}
+        title={t("Drag to resize (double-click to reset)")}
+        onDoubleClick={() => {
+          setHistorySize({ w: null, h: 420 });
+          try { localStorage.removeItem("prism.chat.historyWidth"); localStorage.removeItem("prism.chat.historyHeight"); } catch { /* ignore */ }
+        }}
+        onPointerDown={event => {
+          if (event.button !== 0 || !historyDrawerRef.current) return;
+          const rect = historyDrawerRef.current.getBoundingClientRect();
+          historyDrag.current = { x: event.clientX, y: event.clientY, w: rect.width, h: rect.height };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={event => {
+          const drag = historyDrag.current;
+          if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          const maxW = Math.max(360, window.innerWidth - 64);
+          const maxH = Math.max(260, window.innerHeight - 160);
+          const nextW = Math.round(Math.min(maxW, Math.max(320, drag.w + (event.clientX - drag.x))));
+          const nextH = Math.round(Math.min(maxH, Math.max(220, drag.h + (event.clientY - drag.y))));
+          setHistorySize({ w: nextW, h: nextH });
+          try {
+            localStorage.setItem("prism.chat.historyWidth", String(nextW));
+            localStorage.setItem("prism.chat.historyHeight", String(nextH));
+          } catch { /* ignore */ }
+        }}
+        onLostPointerCapture={() => { historyDrag.current = null; }}
+      />}
+    </div>}
     <div className="chat-transcript" ref={transcript} aria-label={t("Conversation")}
       onScroll={event => {
         const area = event.currentTarget;

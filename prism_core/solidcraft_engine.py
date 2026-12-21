@@ -551,6 +551,22 @@ def _run_subprocess_checked(
     proc = subprocess.Popen(argv, **popen_kwargs)
     if register_proc:
         register_proc(proc)
+    out_chunks: list[str] = []
+    err_chunks: list[str] = []
+
+    def _drain(stream: Any, sink: list[str]) -> None:
+        if stream is None:
+            return
+        try:
+            for line in stream:
+                sink.append(line)
+        except Exception:
+            pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
     try:
         deadline = time.monotonic() + timeout_s
         while proc.poll() is None:
@@ -561,8 +577,9 @@ def _run_subprocess_checked(
                 _kill_process_tree(proc)
                 raise TimeoutError("Timeout esecuzione worker SolidCraft.")
             time.sleep(0.05)
-        stdout, stderr = proc.communicate(timeout=5)
-        return proc.returncode, stdout or "", stderr or ""
+        t_out.join(timeout=5.0)
+        t_err.join(timeout=5.0)
+        return proc.returncode or 0, "".join(out_chunks), "".join(err_chunks)
     finally:
         _kill_process_tree(proc)
         for pipe in (proc.stdout, proc.stderr):

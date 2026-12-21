@@ -201,9 +201,25 @@ TECH_SLOTS: dict[str, tuple[str, str]] = {
     "docker": ("tech:deployment", "Docker"),
     "kubernetes": ("tech:deployment", "Kubernetes"),
     "k8s": ("tech:deployment", "Kubernetes"),
+    "rke2": ("tech:deployment", "RKE2"),
+    "k3s": ("tech:deployment", "K3s"),
+    "rancher": ("tech:orchestrator", "Rancher"),
+    "helm": ("tech:package_manager", "Helm"),
+    "cert-manager": ("tech:certs", "cert-manager"),
+    "letsencrypt": ("tech:certs", "Let's Encrypt"),
+    "let's encrypt": ("tech:certs", "Let's Encrypt"),
+    "ubuntu": ("tech:os", "Ubuntu"),
+    "nginx": ("tech:ingress", "NGINX"),
+    "traefik": ("tech:ingress", "Traefik"),
+    "haproxy": ("tech:load_balancer", "HAProxy"),
+    "cilium": ("tech:cni", "Cilium"),
+    "calico": ("tech:cni", "Calico"),
+    "canal": ("tech:cni", "Canal"),
+    "etcd": ("tech:datastore", "etcd"),
     "podman": ("tech:deployment", "Podman"),
     "systemd": ("tech:deployment", "systemd"),
     "fly.io": ("tech:deployment", "Fly.io"),
+    "blender": ("tech:3d_engine", "Blender"),
     # Encryption
     "aes-256-gcm": ("tech:encryption", "AES-256-GCM"),
     "chacha20-poly1305": ("tech:encryption", "ChaCha20-Poly1305"),
@@ -223,6 +239,15 @@ SLOT_RELATIONS: dict[str, str] = {
     "tech:desktop_shell": "USES_DESKTOP_SHELL",
     "tech:llm_runtime": "USES_LLM_RUNTIME",
     "tech:deployment": "USES_DEPLOYMENT",
+    "tech:orchestrator": "USES_ORCHESTRATOR",
+    "tech:package_manager": "USES_PACKAGE_MANAGER",
+    "tech:certs": "USES_CERTS",
+    "tech:os": "USES_OS",
+    "tech:ingress": "USES_INGRESS",
+    "tech:load_balancer": "USES_LOAD_BALANCER",
+    "tech:cni": "USES_CNI",
+    "tech:datastore": "USES_DATASTORE",
+    "tech:3d_engine": "USES_3D_ENGINE",
     "tech:encryption": "USES_ENCRYPTION",
 }
 
@@ -421,6 +446,24 @@ def _chunk_code_block(code: str, file_path: str = "", max_lines: int = 16) -> li
                 )
             )
     return chunks
+
+# Explicit remember/naming/personal-fact patterns (IT + EN) so everyday chat notes appear in Memoria & Graph!
+_REMEMBER_NOTE_RE = re.compile(
+    r"\b(?:ricorda(?:ti)?(?:\s+che)?|tieni\s+a\s+mente(?:\s+che)?|segnati(?:\s+che)?|nota\s+che|memorizza(?:\s+che)?|remember\s+that|keep\s+in\s+mind(?:\s+that)?|note\s+that)\s*[:,-]?\s*(.{6,180})",
+    re.IGNORECASE,
+)
+_NAMED_ENTITY_RE = re.compile(
+    r"\b(?:la\s+|il\s+|lo\s+|the\s+|my\s+)?([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-z0-9_À-ÖØ-öø-ÿ-]{2,28})\s+(?:si\s+chiama|si\s+chiamer[aà]|is\s+called|will\s+be\s+called|is\s+named)\s+([A-Za-z0-9_.-]+(?:\.[A-Za-z0-9_-]+)*(?:\s+[A-Za-z0-9_.-]+){0,2})",
+    re.IGNORECASE,
+)
+_USER_IDENTITY_RE = re.compile(
+    r"\b(?:mi\s+chiamo|sono\s+un|il\s+mio\s+nome\s+[eè]|my\s+name\s+is)\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-z0-9_À-ÖØ-öø-ÿ .-]{1,40})",
+    re.IGNORECASE,
+)
+_FQDN_RE = re.compile(
+    r"\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){2,})\b",
+    re.IGNORECASE,
+)
 
 # Config/parameter decision patterns: "porta 8443", "budget di 2048 token", "timeout a 30s"
 _CONFIG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -632,6 +675,67 @@ def _is_valid_entity(name: str) -> bool:
 # ---------------------------------------------------------------------------
 # Resilient JSON Repair & Multi-Syntax Memory Command Parser (7B-32B safe)
 # ---------------------------------------------------------------------------
+def _escape_unescaped_newlines_in_json(text: str) -> str:
+    """Escape raw newlines/tabs inside JSON string literals so multiline code tool-calls parse cleanly."""
+    out: list[str] = []
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+            elif ch == "\\":
+                out.append(ch)
+                esc = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    if in_str:
+        # Close truncated string literal cleanly (avoid leaving trailing lone backslash)
+        if esc:
+            out.pop()
+        out.append('"')
+    return "".join(out)
+
+
+def _balance_json_delimiters(text: str) -> str:
+    """Append missing closing brackets/braces outside JSON string literals."""
+    stack: list[str] = []
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            stack.append("}")
+        elif ch == "[":
+            stack.append("]")
+        elif ch in ("}", "]") and stack and stack[-1] == ch:
+            stack.pop()
+    return text + "".join(reversed(stack))
+
+
 def repair_and_parse_json(raw: str) -> dict[str, Any] | None:
     """Multi-stage JSON repair resilient to small quantized & reasoning local LLMs."""
     text = raw.strip()
@@ -664,16 +768,19 @@ def repair_and_parse_json(raw: str) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         pass
 
+    # Stage 2b: Repair literal newlines / truncated string inside JSON values before balancing
+    escaped_cand = _balance_json_delimiters(_escape_unescaped_newlines_in_json(candidate))
+    escaped_cand = re.sub(r",\s*([}\]])", r"\1", escaped_cand)
+    try:
+        obj = json.loads(escaped_cand)
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        pass
+
     # Stage 3: Common LLM syntax fixes (trailing commas, single quotes, unquoted keys, unbalanced braces)
-    fixed = candidate
+    fixed = _escape_unescaped_newlines_in_json(candidate)
     fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
-    # Balance braces/brackets if truncated
-    open_b = fixed.count("{") - fixed.count("}")
-    if open_b > 0:
-        fixed += "}" * open_b
-    open_sq = fixed.count("[") - fixed.count("]")
-    if open_sq > 0:
-        fixed += "]" * open_sq
+    fixed = _balance_json_delimiters(fixed)
     # Unquoted keys: { op: "memory_replace" } -> { "op": "memory_replace" }
     fixed = re.sub(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)', r'\1"\2"\3', fixed)
     # Single-quoted strings -> double-quoted strings (best-effort)
@@ -689,11 +796,25 @@ def repair_and_parse_json(raw: str) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         pass
 
-    # Stage 4: Deterministic regex key-value salvage
+    # Stage 4: Escape-aware regex key-value salvage (handles escaped quotes \" and \n properly!)
     salvaged: dict[str, Any] = {}
-    for m in re.finditer(r'["\']?([A-Za-z_][A-Za-z0-9_]*)["\']?\s*[:=]\s*(?:"([^"]*)"|\'([^\']*)\'|(\d+))', candidate):
+    kv_re = re.compile(
+        r'["\']?([A-Za-z_][A-Za-z0-9_]*)["\']?\s*[:=]\s*(?:"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\'|(-?\d+)|(true|false))',
+        re.IGNORECASE,
+    )
+    for m in kv_re.finditer(candidate):
         key = m.group(1)
-        val: Any = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else int(m.group(4)))
+        if m.group(2) is not None:
+            try:
+                val: Any = json.loads(f'"{m.group(2)}"')
+            except Exception:
+                val = m.group(2).replace('\\n', '\n').replace('\\t', '\t').replace('\\"', '"').replace('\\\\', '\\')
+        elif m.group(3) is not None:
+            val = m.group(3).replace('\\n', '\n').replace("\\'", "'")
+        elif m.group(4) is not None:
+            val = int(m.group(4))
+        else:
+            val = m.group(5).lower() == "true"
         salvaged[key] = val
     return salvaged if salvaged else None
 
@@ -1087,6 +1208,50 @@ class DualPathExtractor:
                                 evidence=s_clean,
                             )
                         )
+
+            # 6b. Explicit remember/naming/personal notes (IT + EN)
+            if not s_is_question and role == "user":
+                rm_note = _REMEMBER_NOTE_RE.search(s_clean)
+                if rm_note:
+                    note_text = rm_note.group(1).strip(" .")
+                    if len(note_text) >= 6:
+                        res.constraints.append(ExtractedConstraint(text=note_text, action="add"))
+                        add_triple("User", "NOTED", note_text[:60], src_type="Goal", tgt_type="Concept", evidence=s_clean)
+                um = _USER_IDENTITY_RE.search(s_clean)
+                if um:
+                    uname = clean_entity_phrase(um.group(1))
+                    if uname and len(uname) >= 2:
+                        add_decision(
+                            ExtractedDecision(
+                                fact_key="user:name",
+                                subject="User",
+                                predicate="NAMED",
+                                value=uname,
+                                confidence=0.95,
+                                evidence=s_clean,
+                            )
+                        )
+                        add_triple("User", "NAMED", uname, src_type="Goal", tgt_type="Concept", is_functional=True, evidence=s_clean)
+                for nm in _NAMED_ENTITY_RE.finditer(s_clean):
+                    subj = clean_entity_phrase(nm.group(1))
+                    val = nm.group(2).strip(" .,;:!?\"'`")
+                    if subj and val and len(val) >= 2 and subj.lower() not in _BAD_ENTITY_WORDS:
+                        fk = f"name:{strip_accents(subj.lower())}"
+                        add_decision(
+                            ExtractedDecision(
+                                fact_key=fk,
+                                subject=subj,
+                                predicate="NAMED",
+                                value=val,
+                                confidence=0.92,
+                                evidence=s_clean,
+                            )
+                        )
+                        add_triple(subj, "NAMED", val, src_type="Service", tgt_type="Config", is_functional=True, evidence=s_clean)
+                for fm in _FQDN_RE.finditer(s_clean):
+                    fqdn = fm.group(1).lower()
+                    if not fqdn.endswith((".py", ".ts", ".tsx", ".js", ".rs", ".md", ".json", ".yaml", ".yml", ".txt", ".gguf", ".exe")):
+                        add_entity(fqdn, "Config")
 
             # 7. Typed Binary Relations (for Multi-Hop Active Graph Memory)
             if not s_is_question:

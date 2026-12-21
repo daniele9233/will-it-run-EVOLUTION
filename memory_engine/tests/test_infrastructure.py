@@ -166,3 +166,40 @@ def test_embedder_similarity_and_temporal_intent() -> None:
     assert detect_temporal_intent("Quale database usiamo adesso?") == "current"
     assert detect_temporal_intent("Cosa usavamo prima di PostgreSQL?") == "historical"
     assert detect_temporal_intent("What did we replace originally?") == "historical"
+
+
+def test_repair_json_handles_escaped_quotes_and_raw_newlines() -> None:
+    # Reproduces the Rancher RKE2 write_file bug where \"\"\" and raw newlines broke Stage 4 regex
+    broken = (
+        '{"tool": "write_file", "arguments": {"path": "docs/rancher.md", '
+        '"content": "# Guida Rancher RKE2\n'
+        '```bash\necho \\"kikkoderiso.rancher.com\\"\n```\n'
+        '\\"\\"\\"docstring\\"\\"\\""}}'
+    )
+    parsed = repair_and_parse_json(broken)
+    assert isinstance(parsed, dict)
+    assert parsed["tool"] == "write_file"
+    args = parsed["arguments"]
+    assert args["path"] == "docs/rancher.md"
+    assert "kikkoderiso.rancher.com" in args["content"]
+    assert '"""docstring"""' in args["content"]
+
+
+def test_conversational_italian_and_devops_extraction() -> None:
+    from memory_engine.extractor import DualPathExtractor
+
+    ext = DualPathExtractor()
+    upd = ext.extract(
+        "scrivi un documento enterprise per installare una console rancher rke2 su 3 nodi ubuntu 26.04, "
+        "il certificato sarà autogenerato da letsencrypt e la console si chiamerà kikkoderiso.rancher.com. "
+        "Ricorda che il team usa sempre ingress separati.",
+        role="user",
+    )
+    dec_values = [d.value.lower() for d in upd.decisions]
+    ent_names = [e.name.lower() for e in upd.entities]
+    all_terms = " ".join(dec_values + ent_names)
+    assert "rancher" in all_terms or "rke2" in all_terms
+    assert "ubuntu" in all_terms
+    assert "letsencrypt" in all_terms or "let's encrypt" in all_terms
+    assert any("kikkoderiso.rancher.com" in v for v in dec_values) or any("kikkoderiso.rancher.com" in e for e in ent_names)
+    assert any("ingress" in c.text.lower() for c in upd.constraints) or any("ingress" in v for v in dec_values)

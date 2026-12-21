@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Atlas, Cluster, Vertex } from "./atlas";
+import { coreRequest } from "./core";
 
 export type MemoryEngineId = "system_a" | "system_b" | "system_c" | "hybrid_bc";
 export type MemoryEngineChoice = MemoryEngineId | "off";
@@ -390,6 +391,72 @@ export async function memoryGraphState(
   if (!isTauri()) return null;
   try {
     return await invoke<GraphActivationEvent>("memory_graph_state", { sessionId, projectKey });
+  } catch {
+    return null;
+  }
+}
+
+export interface MemoryOverviewSession {
+  session_id: string;
+  project_key: string;
+  active_engine: string;
+  state_epoch: number;
+  turn_count: number;
+  active_memories: number;
+  active_entities: number;
+  updated_at: number;
+}
+
+export interface MemoryOverviewTurn {
+  id: number;
+  session_id: string;
+  origin_session_id: string;
+  project_key: string;
+  turn_id: number;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  created_at: number;
+}
+
+export interface MemoryOverviewItem {
+  id: number;
+  session_id: string;
+  project_key: string;
+  memory_type: "episodic" | "semantic";
+  fact_key?: string | null;
+  content: string;
+  importance: number;
+  status: string;
+  source_turn_id: number;
+  created_at: number;
+}
+
+export interface MemoryOverviewTaskState {
+  session_id: string;
+  project_key: string;
+  state_epoch: number;
+  last_turn_id: number;
+  current_goal: string;
+  active_constraints: TaskConstraint[];
+  decisions: TaskDecision[];
+  updated_at: number;
+}
+
+export interface MemoryOverviewState {
+  sessions: MemoryOverviewSession[];
+  recent_turns: MemoryOverviewTurn[];
+  memories: MemoryOverviewItem[];
+  task_states: MemoryOverviewTaskState[];
+  latest_graph?: GraphActivationEvent | null;
+}
+
+export async function memoryOverview(limitTurns = 80, limitItems = 80): Promise<MemoryOverviewState | null> {
+  if (!isTauri()) return null;
+  try {
+    return await coreRequest<MemoryOverviewState>(
+      "GET",
+      `/v1/memory/overview?limit_turns=${limitTurns}&limit_items=${limitItems}`,
+    );
   } catch {
     return null;
   }

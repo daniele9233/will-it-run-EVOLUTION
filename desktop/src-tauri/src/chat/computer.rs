@@ -56,6 +56,50 @@ fn resolve_chrome_exe() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
+fn resolve_blender_exe() -> Option<PathBuf> {
+    for key in ["PRISM_BLENDER", "WILLITRUN_BLENDER"] {
+        if let Some(val) = env::var_os(key) {
+            let p = PathBuf::from(val);
+            if p.is_file() { return Some(p); }
+        }
+    }
+    let mut roots = Vec::new();
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(base) = env::var_os(env_key) {
+            let base = PathBuf::from(base);
+            roots.push(base.join("Blender Foundation"));
+            roots.push(base.join("Programs").join("Blender Foundation"));
+        }
+    }
+    let mut versioned = Vec::new();
+    for root in roots {
+        if let Ok(rd) = std::fs::read_dir(root) {
+            for entry in rd.flatten() {
+                let cand = entry.path().join("blender.exe");
+                if cand.is_file() {
+                    versioned.push(cand);
+                }
+            }
+        }
+    }
+    versioned.sort();
+    if let Some(latest) = versioned.pop() {
+        return Some(latest);
+    }
+    let mut fallbacks = vec![
+        PathBuf::from(r"D:\programms\Blender\blender.exe"),
+        PathBuf::from(r"C:\Blender\blender.exe"),
+    ];
+    if let Some(profile) = env::var_os("USERPROFILE") {
+        fallbacks.push(PathBuf::from(profile).join(r"scoop\apps\blender\current\blender.exe"));
+    }
+    if let Some(pf86) = env::var_os("ProgramFiles(x86)") {
+        fallbacks.push(PathBuf::from(pf86).join(r"Steam\steamapps\common\Blender\blender.exe"));
+    }
+    fallbacks.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(windows)]
 fn resolve_known_app(normalized: &str) -> Option<(String, Option<PathBuf>)> {
     match normalized {
         "chrome" | "google chrome" | "googlechrome" | "browser chrome" => {
@@ -85,16 +129,7 @@ fn resolve_known_app(normalized: &str) -> Option<(String, Option<PathBuf>)> {
             Some(("Visual Studio Code".into(), Some(PathBuf::from("code"))))
         }
         "blender" => {
-            let found = [
-                r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe",
-                r"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe",
-                r"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe",
-                r"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe",
-            ]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|p| p.is_file());
-            Some(("Blender".into(), found.or_else(|| Some(PathBuf::from("blender")))))
+            Some(("Blender".into(), resolve_blender_exe().or_else(|| Some(PathBuf::from("blender")))))
         }
         "word" | "microsoft word" => Some(("Microsoft Word".into(), Some(PathBuf::from("winword")))),
         "excel" | "microsoft excel" => Some(("Microsoft Excel".into(), Some(PathBuf::from("excel")))),

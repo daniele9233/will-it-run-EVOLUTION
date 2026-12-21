@@ -691,10 +691,14 @@ pub async fn core_request(
             .and_then(|fields| fields.remove("models_dir"))
             .and_then(|v| v.as_str().map(str::to_owned));
         if let Some(model_id) = model {
+            let uses_vision = payload
+                .get("reference")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
             let engine = app.state::<crate::chat::ChatEngine>();
             let lease = crate::chat::StudioExecution::acquire(&engine)?;
             let result = async {
-                let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model_id, Some(16384), true).await?;
+                let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model_id, Some(16384), uses_vision).await?;
                 payload["runtime"] = runtime;
                 state.request_json(&app, &method, &path, Some(payload)).await
             }.await;

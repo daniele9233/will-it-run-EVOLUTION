@@ -585,7 +585,7 @@ Error ||| Errore
 Final render ||| Render finale
 Headless Zero-Setup (background) ||| Headless Zero-Setup (in background)
 Inspect generated pipeline steps (advanced) ||| Ispeziona gli step generati della pipeline (avanzato)
-Instant procedural blueprint · 0 VRAM ||| Blueprint procedurale istantaneo · 0 VRAM
+Instant procedural blueprint · 0 VRAM ||| Demo procedurale istantanea · 0 VRAM (template generico)
 Lighting & Render ||| Luci e Render
 Live mcp-for-blender (:9876) ||| Live mcp-for-blender (:9876)
 Low-Poly ||| Low-Poly
@@ -692,3 +692,34 @@ Audit Doc/Code Drift ||| Audit Drift Doc/Codice
 Drift detected: {count} findings. ||| Drift rilevato: {count} segnalazioni.
 No doc-vs-code drift detected. ||| Nessun drift doc/codice rilevato.
 Workspace aligned: {routes} routes, {ipc} IPC commands. ||| Workspace allineato: {routes} rotte, {ipc} comandi IPC.
+Unexpected view error ||| Errore imprevisto nella vista
+Reload view ||| Ricarica vista
+Back to Home ||| Torna alla Home
+How it works: 1) Describe your 3D subject, 2) Keep a local AI model in Director Brain to generate your custom subject (or Procedural Demo for an instant 0-VRAM test), 3) Click Build 3D scene and drag in the viewport to orbit. ||| Come funziona: 1) Descrivi il soggetto 3D, 2) Lascia selezionato un modello AI locale in Regia per generare davvero il tuo soggetto (oppure Demo procedurale per un test istantaneo a 0 VRAM), 3) Premi Costruisci scena 3D e trascina nel viewport per ruotare.
+Building 3D scene in progress… ||| Costruzione scena 3D in corso…
+Perspective ||| Prospettiva
+Live detail ||| Dettaglio Live
+Overview ||| Panoramica
+3 Views Live ||| 3 Viste Live
+Single view ||| Vista singola
+Replay build ||| Rivedi costruzione
+Scene Outliner ||| Oggetti scena
+Click an object to focus Live detail ||| Clicca un oggetto per inquadrarlo in Dettaglio Live
+Live build stream ||| Costruzione in tempo reale
+Open in Blender ||| Apri in Blender
+Resize chat history sidebar ||| Ridimensiona pannello cronologia chat
+Drag to resize (double-click to reset) ||| Trascina per ridimensionare (doppio clic per ripristinare)
+Restore size ||| Ripristina dimensione
+Expand history ||| Espandi cronologia
+Resize chat history window ||| Ridimensiona finestra cronologia chat
+Resize telemetry panel ||| Ridimensiona pannello telemetria
+Always active (Computer Use & Blender MCP) ||| Sempre attivo (Computer Use e Blender MCP)
+Read-only (snapshot only) ||| Sola lettura (solo snapshot)
+Assisted (approvals) ||| Assistita (con approvazioni)
+Trusted session ||| Sessione fidata
+Allowed domains updated. ||| Domini consentiti aggiornati.
+Save ||| Salva
+Focus Lock ||| Blocco finestra (Focus Lock)
+Refresh windows ||| Aggiorna finestre
+Save a persistent note to memory… ||| Salva una nota persistente in memoria…
+Save note ||| Salva nota

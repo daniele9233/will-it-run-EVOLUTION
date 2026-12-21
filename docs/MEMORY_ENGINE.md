@@ -31,8 +31,8 @@ Il sottosistema `memory_engine/` implementa un'architettura neuro-simbolica loca
    - Le query sullo stato corrente ricevono **solo** PostgreSQL (`0%` leak di verità obsolete, anche su frasi miste grazie allo **Surgical Stale Sentence Stripping**).
    - Le query con intento storico/audit (*"cosa usavamo prima?"*, rilevate da `detect_temporal_intent` IT/EN) possono ispezionare la catena storica completa.
 
-4. **Separazione Write-Path / Read-Path:**
-   Estrazione, indicizzazione, deduplicazione e consolidamento girano su coda asincrona in background dopo la risposta del modello, senza impattare la latenza percepita in chat.
+4. **Separazione Write-Path / Read-Path + Persistenza Immediata dei Turni Utente:**
+   Ogni messaggio utente viene persistito immediatamente in SQLite prima della risposta del modello (così nulla scritto in Chat va perso in caso di errore, stop o cambio modello), mentre estrazione semantica della risposta, indicizzazione e consolidamento girano su coda asincrona in background senza impattare la latenza percepita. L'endpoint `GET /v1/memory/overview` esegue il flush dei write-queue attivi e fornisce alla tab `Memoria` la vista unificata cross-sessione (`sessions`, `recent_turns`, `memories`, `task_states`, `latest_graph`).
 
 ---
 
@@ -101,7 +101,7 @@ I 3 pilastri esclusivi di **Sistema D+**:
 ## 4. Riprodurre Benchmark e Torture Suite
 
 ```bash
-# Test unitari & integrazione memoria (17 test su 4 file)
+# Test unitari & integrazione memoria (22 test su 4 file)
 python -m pytest memory_engine/tests/ -v
 
 # Benchmark comparativo 65 turni (A vs B vs C vs D+)

@@ -245,8 +245,21 @@ def run_isolated_ndjson_worker(
             elif kind == "error":
                 error_payload = evt
 
+    stderr_chunks: list[str] = []
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for line in proc.stderr:
+                stderr_chunks.append(line)
+        except Exception:
+            pass
+
     reader_thread = threading.Thread(target=_reader, daemon=True)
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
     reader_thread.start()
+    stderr_thread.start()
     try:
         deadline = time.monotonic() + timeout_s
         while proc.poll() is None:
@@ -258,7 +271,8 @@ def run_isolated_ndjson_worker(
                 raise TimeoutError(f"Timeout esecuzione worker neurale ({worker_script.name}).")
             time.sleep(0.08)
         reader_thread.join(timeout=5.0)
-        stderr_txt = proc.stderr.read() if proc.stderr else ""
+        stderr_thread.join(timeout=5.0)
+        stderr_txt = "".join(stderr_chunks)
         rc = proc.returncode
     finally:
         _kill_and_reap(proc)

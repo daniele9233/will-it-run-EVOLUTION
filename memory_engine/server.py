@@ -194,6 +194,33 @@ def create_app(
     def list_sessions() -> dict[str, Any]:
         return {"sessions": pool.storage.list_sessions()}
 
+    @app.get("/v1/memory/overview", dependencies=[Depends(verify_auth)])
+    def memory_overview(limit_turns: int = 80, limit_items: int = 80) -> dict[str, Any]:
+        with pool._lock:
+            for eng in pool._engines.values():
+                eng.flush_writes(timeout_s=1.5)
+        ov = pool.storage.get_overview(
+            limit_turns=max(10, min(200, limit_turns)),
+            limit_items=max(10, min(200, limit_items)),
+        )
+        latest_graph = None
+        scope_info = ov.get("latest_graph_scope")
+        if isinstance(scope_info, dict) and scope_info.get("session_id"):
+            try:
+                sid = str(scope_info["session_id"])
+                pk = str(scope_info.get("project_key") or "default")
+                eng = pool.get(sid, project_key=pk)
+                sys_c = eng.systems.get("system_c")
+                if isinstance(sys_c, ActiveGraphMemorySystem):
+                    sys_c.backfill_from_raw()
+                    ev = sys_c.build_graph_activation_event(turn_id=eng.storage.max_turn_id(eng.scope_id))
+                    if ev.nodes:
+                        latest_graph = ev.model_dump()
+            except Exception:
+                latest_graph = None
+        ov["latest_graph"] = latest_graph
+        return ov
+
     @app.post("/v1/memory/llm_runtime", dependencies=[Depends(verify_auth)])
     def configure_llm_runtime(req: LlmRuntimeConfigRequest) -> dict[str, Any]:
         if req.endpoint_url:

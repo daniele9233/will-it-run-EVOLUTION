@@ -617,3 +617,85 @@ class MemoryStorage:
                 """
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_overview(self, *, limit_turns: int = 80, limit_items: int = 80) -> dict[str, Any]:
+        """Return cross-session persisted turns, memory items, task states, and latest graph scope."""
+        with self._lock:
+            sessions = self.list_sessions()
+            turn_rows = self._conn.execute(
+                """
+                SELECT r.id, r.session_id, r.origin_session_id, r.turn_id, r.role, r.content,
+                       r.created_at, COALESCE(s.project_key, 'default') AS project_key
+                FROM raw_turns r
+                LEFT JOIN memory_sessions s ON s.session_id = r.session_id
+                ORDER BY r.created_at DESC, r.id DESC
+                LIMIT ?
+                """,
+                (int(limit_turns),),
+            ).fetchall()
+            item_rows = self._conn.execute(
+                """
+                SELECT m.id, m.session_id, m.memory_type, m.fact_key, m.content,
+                       m.importance, m.status, m.source_turn_id, m.created_at,
+                       COALESCE(s.project_key, 'default') AS project_key
+                FROM memory_items m
+                LEFT JOIN memory_sessions s ON s.session_id = m.session_id
+                WHERE m.status = 'active'
+                ORDER BY m.created_at DESC, m.id DESC
+                LIMIT ?
+                """,
+                (int(limit_items),),
+            ).fetchall()
+            # Latest task_state snapshot per session
+            snap_rows = self._conn.execute(
+                """
+                SELECT t.session_id, t.state_epoch, t.source_turn_id, t.current_goal,
+                       t.constraints_json, t.decisions_json, t.created_at,
+                       COALESCE(s.project_key, 'default') AS project_key
+                FROM task_state_snapshots t
+                JOIN (
+                    SELECT session_id, MAX(id) AS max_id
+                    FROM task_state_snapshots
+                    GROUP BY session_id
+                ) latest ON latest.max_id = t.id
+                LEFT JOIN memory_sessions s ON s.session_id = t.session_id
+                ORDER BY t.created_at DESC
+                LIMIT 30
+                """
+            ).fetchall()
+            graph_scope_row = self._conn.execute(
+                """
+                SELECT g.session_id, COALESCE(s.project_key, 'default') AS project_key,
+                       COUNT(g.id) AS node_cnt,
+                       (SELECT COUNT(*) FROM graph_edges e WHERE e.session_id = g.session_id) AS edge_cnt,
+                       MAX(g.created_at) AS last_ts
+                FROM graph_entities g
+                LEFT JOIN memory_sessions s ON s.session_id = g.session_id
+                GROUP BY g.session_id
+                ORDER BY (edge_cnt > 0) DESC, last_ts DESC
+                LIMIT 1
+                """
+            ).fetchone()
+
+        task_states: list[dict[str, Any]] = []
+        for row in snap_rows:
+            task_states.append(
+                {
+                    "session_id": row["session_id"],
+                    "project_key": row["project_key"],
+                    "state_epoch": int(row["state_epoch"]),
+                    "last_turn_id": int(row["source_turn_id"]),
+                    "current_goal": row["current_goal"] or "",
+                    "active_constraints": json.loads(row["constraints_json"] or "[]"),
+                    "decisions": json.loads(row["decisions_json"] or "[]"),
+                    "updated_at": float(row["created_at"]),
+                }
+            )
+
+        return {
+            "sessions": sessions,
+            "recent_turns": [dict(r) for r in turn_rows],
+            "memories": [dict(r) for r in item_rows],
+            "task_states": task_states,
+            "latest_graph_scope": dict(graph_scope_row) if graph_scope_row else None,
+        }

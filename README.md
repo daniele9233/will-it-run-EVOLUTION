@@ -6,17 +6,17 @@
 [![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#stack-tecnologico)
 [![Memory](https://img.shields.io/badge/Memory-Sistema%20D%2B%20(100%25%20Torture%20Suite)-111111?style=flat-square)](#motore-di-memoria-persistente-sistema-d)
 [![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
-[![Version](https://img.shields.io/badge/Release-v0.7.1-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.7.1)
+[![Version](https://img.shields.io/badge/Release-v0.7.2-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.7.2)
 
 ---
 
-## Versione 0.7.1
+## Versione 0.7.2
 
-La release introduce la modalità attivabile **Elephant-Goldfish Model (EGM)** in Chat (ispirata a `google/elephant-goldfish-model`, Apache-2.0: fase *Elephant* con memoria `Sistema D+` per la specifica tecnica + 1–2 passaggi *Goldfish* stateless a memoria zero sullo stesso modello a **0 MB VRAM extra** + **Audit Drift Doc/Codice** 1-clic), insieme a **Computer Use 2.0 Nativo**, **Studio 3D (M1–M4)** e **Model Auto-Tune** nella build desktop Windows x64 `KikkoderisoPrism.exe`. Consulta le [note della v0.7.1](docs/RELEASE_v0.7.1.md) e il [changelog](CHANGELOG.md).
+La release rende **Computer Use 2.0** e **Blender MCP** sempre attivi e portabili su qualsiasi PC (zero toggle in Chat, discovery cross-platform e bridge loopback `127.0.0.1:9876` incorporato), ripristina il supporto completo a **Qwen4 Vision** con `--mmproj` on-demand e fallback portabile per `qwen4_fast`, introduce **pannelli e cronologia chat ridimensionabili**, garantisce la **persistenza immediata Chat → Memoria (`GET /v1/memory/overview`)** e risolve i troncamenti JSON sui documenti enterprise lunghi (verificata dal vivo su GPU su tutti e 4 i modelli locali installati). Consulta le [note della v0.7.2](docs/RELEASE_v0.7.2.md) e il [changelog](CHANGELOG.md).
 
-### Versioni precedenti (0.7.0 / 0.6.0 / 0.5.1)
+### Versioni precedenti (0.7.1 / 0.7.0 / 0.6.0 / 0.5.1)
 
-La v0.7.0 ha introdotto Computer Use 2.0 Nativo ([note v0.7.0](docs/RELEASE_v0.7.0.md)); la v0.6.0 Studio 3D (M1–M4) e Auto-Tune ([note v0.6.0](docs/RELEASE_v0.6.0.md)); la v0.5.1 Muse Glimmer 1.5 30B e CAD3D ([note v0.5.1](docs/RELEASE_v0.5.1.md)).
+La v0.7.1 ha introdotto Goldfish EGM, Audit Drift e Monster Benchmark Suite v2.0.0 ([note v0.7.1](docs/RELEASE_v0.7.1.md)); la v0.7.0 Computer Use 2.0 Nativo ([note v0.7.0](docs/RELEASE_v0.7.0.md)); la v0.6.0 Studio 3D (M1–M4) e Auto-Tune ([note v0.6.0](docs/RELEASE_v0.6.0.md)); la v0.5.1 Muse Glimmer 1.5 30B e CAD3D ([note v0.5.1](docs/RELEASE_v0.5.1.md)).
 
 ## Cos'è il progetto
 
@@ -47,8 +47,8 @@ flowchart TB
         Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
     end
 
-    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (115 Endpoint HTTP)"]
-        Mem["memory_engine/ · Sistema A / B / C / D+ (12 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection"]
+    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (116 Endpoint HTTP)"]
+        Mem["memory_engine/ · Sistema A / B / C / D+ (13 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection · Overview"]
         Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite v2.0 (8 Pilastri / 32 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Goldfish EGM\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
     end
 
@@ -60,7 +60,7 @@ flowchart TB
 Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Topologia completa a 3 livelli, sicurezza, igiene VRAM, cross-platform e mappa integrale dei file.
 - **[`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md)** — Specifica completa di `BaseMemorySystem`, Sistemi A/B/C/D/D+, pipeline ONNX a 0 MB VRAM e risultati delle 6 Torture Suite.
-- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **115 endpoint HTTP** del sidecar e dei **40 comandi IPC Rust/Tauri**.
+- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **116 endpoint HTTP** del sidecar e dei **40 comandi IPC Rust/Tauri**.
 - **[`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md)** — Specifica tecnica, invarianti VRAM/coordinate e contratti di **Studio 3D**.
 
 ---
@@ -73,11 +73,11 @@ Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **LLM (`Dentro un LLM`):** laboratorio interattivo tokenizzazione, vettori, probabilità e sampling live.
 - **Grafo (`Graphify Attivo`):** canvas XYFlow bidirezionale sincronizzato con il motore di memoria — illumina i nodi `anchor`, `retrieved`, `active` e `superseded` usati nell'ultima risposta e permette modifiche manuali al grafo.
 - **Chat Locale Avanzata:**
-  - Sidebar **Progetti** stile Claude Code con colori personalizzabili (8 tinte), ricerca full-text, filtri `#tag`, archiviazione e apertura pulita al cambio modello/cartella.
-  - Barra **Finestra di Contesto** (`8K / 16K / 32K / 64K / 128K`, default `128K` con `--fit on` e KV-cache `q8_0`) con segmentazione `Prompt di sistema / Cronologia / File allegati` e 3 strategie per contesti lunghi (`Troncamento`, `Finestra scorrevole`, `Riassunto automatico`).
+  - Sidebar **Progetti** ridimensionabile (splitter verticale trascinabile + finestra flottante **Cronologia chat** ridimensionabile ed espandibile) con titoli su 2 righe, anteprime, colori personalizzabili (8 tinte), ricerca full-text, filtri `#tag` e archiviazione.
+  - Barra **Finestra di Contesto** (`8K / 16K / 32K / 64K / 128K`, default `128K` con `--fit on`, KV-cache `q8_0`, output `8192` token e visione `--mmproj` on-demand) con segmentazione `Prompt di sistema / Cronologia / File allegati` e 3 strategie per contesti lunghi (`Troncamento`, `Finestra scorrevole`, `Riassunto automatico`).
   - **Drag-and-Drop Universale:** accetta immagini, video (estrazione fotogrammi), codice e documenti (`PDF`, `DOCX`, `XLSX`, `PPTX`, `ODT`, `EPUB`, `ZIP`, `RTF`, binari) estratti lato Rust fino a 50 MiB / 8 allegati per turno.
   - **Toolkit Cartella Progetto:** inventario live della cartella, salvataggio multi-file (`SAVE_FILE`), generatore **PDF 1.4 multipagina A4 nativo in Rust**, apertura file, **Mostra in Explorer**, esecuzione **script Python 1-clic** con auto-correzione errori.
-  - **Computer Use 2.0 Nativo (0 MB VRAM · Zero Docker):** Browser CDP isolato pure-Python (`Accessibility.getFullAXTree`, profilo `prism-browser`), Desktop Accessibility Tree (Windows UI Automation / macOS AX), **Set-of-Mark** pure-Python, **Focus Lock** per finestra, **Kill-Switch** istantaneo (manuale e su movimento mouse utente) e Approval Gate con anteprima target e blocco `never_bypass` sulle azioni `HIGH`.
+  - **Computer Use 2.0 & Blender MCP sempre attivi (0 MB VRAM · Zero Docker):** attivazione automatica per intento senza toggle manuali in Chat (policy di sicurezza, domini consentiti, Focus Lock e Kill-Switch in **Impostazioni**), Browser CDP isolato pure-Python, Desktop Accessibility Tree (Windows UIA / macOS AX), Set-of-Mark, bridge loopback Blender MCP zero-setup (`127.0.0.1:9876`) portabile su qualsiasi PC con fallback headless.
   - **Modalità attivabile Goldfish EGM (Apache-2.0):** unisce la memoria lunga di `Sistema D+` (*Elephant Spec*) a 1–2 revisioni *Goldfish* a memoria zero sullo stesso modello (**0 MB VRAM extra**) per intercettare blind spot, edge case e drift doc/codice prima di modificare file.
   - **Integrazione GitHub (`gh` CLI):** device flow OAuth via browser, elenco repository pubblici e privati e ispezione file senza mai esporre token al frontend.
 - **Pannelli Contestuali Dedicati (Activity-Gated):** ogni sezione ha il proprio pannello destro dedicato — `Silicon Scan` (Hardware), `Tensor Bench` (Modelli), **`Regia 3D`** (Studio 3D), **`Benchmark Radar`** (Benchmark), `Flusso Dati` (Download), `Sinapsi D+` (Memoria), `Telemetria` (Chat) — con animazioni **completamente statiche in standby** (`0` loop `requestAnimationFrame` a riposo) che si attivano solo durante scansioni, pipeline 3D, test, download o grafi reali.
@@ -128,9 +128,9 @@ Implementato in [`prism_core/`](prism_core/) e montato sul sidecar unico:
 
 ### 4. Monster Benchmark Suite Unificata (`prism_core/bench_suite/`)
 
-Fonde **Arena** e **Benchmark** in un'unica suite di valutazione deterministica a **8 pilastri e 26 task con seed** (zero dipendenza da LM Studio, 100% compatibile con modelli locali `llama.cpp` / `Strata` / `qwen4_fast` e Cloud DPAPI):
+Fonde **Arena** e **Benchmark** in un'unica suite di valutazione deterministica a **8 pilastri e 32 task progressivi con seed** (Easy → Extreme, zero dipendenza da LM Studio, 100% compatibile con modelli locali `llama.cpp` / `Strata` / `qwen4_fast` e Cloud DPAPI):
 
-- **8 Pilastri / 26 Task Deterministici:**
+- **8 Pilastri / 32 Task Deterministici:**
   1. **Velocità & Stabilità (`speed`)**: burst strutturato JSON, TTFT, decode `tok/s`, stabilità anti-spill.
   2. **Coding Reale (`coding`)**: test nascosti eseguiti davvero in **Python**, **Node.js** e **SQLite** (scheduler DAG, JSON Patch RFC 6902, analytics SQL anti-fanout).
   3. **Tool Calling & Agenti (`tools`)**: agente multi-step FS + SQLite, validazione schemi strict e difesa **Prompt Injection**.
@@ -225,10 +225,10 @@ npm --prefix desktop run tauri build -- --no-bundle
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (91 test su 18 file: Sistema D+, Prism Core, Goldfish EGM, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite, Agent E2E)
+# Suite completa Python (108 test su 19 file: Sistema D+, Prism Core, Goldfish EGM, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ -v
 
-# Suite completa Frontend (43 test su 10 file: memory, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
+# Suite completa Frontend (44 test su 10 file: memory, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
 # Benchmark comparativo 65 turni (Sistemi A, B, C, D+)
@@ -253,7 +253,7 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Architettura completa, sicurezza, igiene VRAM, UI e mappa integrale dei moduli.
 - [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Motore di memoria persistente multi-architettura (`A / B / C / D+`) e KV-Cache.
-- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **115 endpoint REST** loopback e dei **40 comandi Tauri IPC**.
+- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **116 endpoint REST** loopback e dei **40 comandi Tauri IPC**.
 - [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
-- [`docs/RELEASE_v0.7.1.md`](docs/RELEASE_v0.7.1.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.7.1 e cronologia versioni.
+- [`docs/RELEASE_v0.7.2.md`](docs/RELEASE_v0.7.2.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.7.2 e cronologia versioni.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.

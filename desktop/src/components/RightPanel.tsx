@@ -202,7 +202,7 @@ export function usePanelActivity(): PanelActivityState {
 function SidePanel({ title, status, children, name = "" }: { title: string; status?: ReactNode; children: ReactNode; name?: string }) {
   return <section className={`panel signal-panel ${name}`}>
     <div className="legend"><h2>{title}</h2><i/>{status && <span>{status}</span>}</div>
-    {children}
+    <div className="panel-scroll">{children}</div>
   </section>;
 }
 

@@ -169,6 +169,18 @@ function SystemBar(w: PanelProps) {
   </div>;
 }
 
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.round(Math.min(max, Math.max(min, value)));
+}
+
+function loadSavedWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return Math.round(raw);
+  } catch { /* ignore */ }
+  return fallback;
+}
+
 export function Terminal(w: PanelProps) {
  const labels=sections();
  const isChat=w.page==="chat";
@@ -182,6 +194,9 @@ export function Terminal(w: PanelProps) {
          ? w.activity.bench.running
          : w.playing;
  const [sidebarOpen, setSidebarOpen] = useState(true);
+ const [sidebarWidth, setSidebarWidth] = useState(() => loadSavedWidth("prism.chat.sidebarWidth", 275, 195, 580));
+ const [rightWidth, setRightWidth] = useState(() => loadSavedWidth("prism.chat.rightWidth", 320, 220, 560));
+ const dragRef = useRef<{ side: "left" | "right"; startX: number; startW: number } | null>(null);
  const nav=useRef<HTMLElement>(null);
  useEffect(()=>{
    const el=nav.current?.querySelector<HTMLElement>("[aria-current]");
@@ -191,13 +206,64 @@ export function Terminal(w: PanelProps) {
    }
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[w.page]);
+
+ function updateSidebarWidth(next: number) {
+   const clamped = clampNumber(next, 195, 580);
+   setSidebarWidth(clamped);
+   try { localStorage.setItem("prism.chat.sidebarWidth", String(clamped)); } catch { /* ignore */ }
+ }
+
+ function updateRightWidth(next: number) {
+   const clamped = clampNumber(next, 220, 560);
+   setRightWidth(clamped);
+   try { localStorage.setItem("prism.chat.rightWidth", String(clamped)); } catch { /* ignore */ }
+ }
+
+ const gridStyle = isChat
+   ? ({
+       "--sidebar-w": `${sidebarWidth}px`,
+       "--right-w": `${rightWidth}px`,
+     } as React.CSSProperties)
+   : undefined;
+
  return <main className={"terminal"+(isChat?" terminal-chat":"")+(!running?" stopped":"")}>
   <ConsoleHeader {...w}/>
   <SystemBar {...w}/>
-  <div className={`console-grid${isChat && sidebarOpen ? " with-sidebar" : ""}`} key={w.page}>
-    {isChat && sidebarOpen && <Panel name="sidebar-panel" title={t("Projects")} status={<button type="button" title={t("Hide sidebar")} onClick={()=>setSidebarOpen(false)}><PanelLeft/></button>}>
-      <ChatSidebar chat={w.chat}/>
-    </Panel>}
+  <div className={`console-grid${isChat ? " resizable-chat-grid" : ""}${isChat && sidebarOpen ? " with-sidebar" : ""}`} style={gridStyle} key={w.page}>
+    {isChat && sidebarOpen && <>
+      <Panel name="sidebar-panel" title={t("Projects")} status={<button type="button" title={t("Hide sidebar")} onClick={()=>setSidebarOpen(false)}><PanelLeft/></button>}>
+        <ChatSidebar chat={w.chat}/>
+      </Panel>
+      <div
+        className="panel-splitter"
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={t("Resize chat history sidebar")}
+        title={t("Drag to resize (double-click to reset)")}
+        aria-valuemin={195}
+        aria-valuemax={580}
+        aria-valuenow={sidebarWidth}
+        onDoubleClick={() => updateSidebarWidth(275)}
+        onPointerDown={event => {
+          if (event.button !== 0) return;
+          dragRef.current = { side: "left", startX: event.clientX, startW: sidebarWidth };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={event => {
+          const drag = dragRef.current;
+          if (drag && drag.side === "left" && event.currentTarget.hasPointerCapture(event.pointerId)) {
+            updateSidebarWidth(drag.startW + (event.clientX - drag.startX));
+          }
+        }}
+        onLostPointerCapture={() => { dragRef.current = null; }}
+        onKeyDown={event => {
+          if (event.key === "ArrowRight") { event.preventDefault(); updateSidebarWidth(sidebarWidth + 24); }
+          else if (event.key === "ArrowLeft") { event.preventDefault(); updateSidebarWidth(sidebarWidth - 24); }
+          else if (event.key === "Home") { event.preventDefault(); updateSidebarWidth(275); }
+        }}
+      />
+    </>}
     <Panel name="work-panel" title={w.page==="chat"?t("Session"):labels[w.page]} status={w.page==="chat" ? (
       <span className="panel-status-inline">
         {!sidebarOpen && <button type="button" title={t("Show projects")} onClick={()=>setSidebarOpen(true)}><PanelLeft/>{t("Projects")}</button>}
@@ -208,6 +274,37 @@ export function Terminal(w: PanelProps) {
     ) : t("Local preview")}>
       <WorkspaceBody {...w}/>
     </Panel>
+    {isChat && (
+      <div
+        className="panel-splitter"
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={t("Resize telemetry panel")}
+        title={t("Drag to resize (double-click to reset)")}
+        aria-valuemin={220}
+        aria-valuemax={560}
+        aria-valuenow={rightWidth}
+        onDoubleClick={() => updateRightWidth(320)}
+        onPointerDown={event => {
+          if (event.button !== 0) return;
+          dragRef.current = { side: "right", startX: event.clientX, startW: rightWidth };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={event => {
+          const drag = dragRef.current;
+          if (drag && drag.side === "right" && event.currentTarget.hasPointerCapture(event.pointerId)) {
+            updateRightWidth(drag.startW - (event.clientX - drag.startX));
+          }
+        }}
+        onLostPointerCapture={() => { dragRef.current = null; }}
+        onKeyDown={event => {
+          if (event.key === "ArrowLeft") { event.preventDefault(); updateRightWidth(rightWidth + 24); }
+          else if (event.key === "ArrowRight") { event.preventDefault(); updateRightWidth(rightWidth - 24); }
+          else if (event.key === "Home") { event.preventDefault(); updateRightWidth(320); }
+        }}
+      />
+    )}
     <RightPanel workspace={w} chat={w.chat} activity={w.activity}/>
   </div>
   <div className="terminal-foot">

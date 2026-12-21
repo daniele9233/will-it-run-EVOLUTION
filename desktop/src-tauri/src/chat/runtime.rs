@@ -337,12 +337,14 @@ impl Runtime {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_qwen4_fast(
         model: PathBuf,
         python: &Path,
         serve_py: &Path,
         models_dir: &Path,
         cwd: &Path,
+        site_packages: Option<&Path>,
         ctx_size: u32,
         from_autotune: bool,
     ) -> Result<Self, String> {
@@ -350,9 +352,13 @@ impl Runtime {
         let ctx = ctx_size.clamp(4096, 131_072);
         let port = free_port()?;
         let mut command = Command::new(python);
+        command.current_dir(cwd);
+        if let Some(sp) = site_packages {
+            command.arg("-B").env("PYTHONPATH", sp);
+        } else {
+            command.args(["-I", "-B"]);
+        }
         command
-            .current_dir(cwd)
-            .args(["-I", "-B"])
             .arg(serve_py)
             .args([
                 "--host", "127.0.0.1",

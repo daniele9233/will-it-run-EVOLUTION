@@ -347,13 +347,14 @@ def run_egm_pipeline(
     }
 
 
+class EgmDriftReq(BaseModel):
+    workspace: str
+
+
 def mount(router: APIRouter) -> None:
     """Mount EGM Drift Audit & Spec Review route on `/v1/egm/drift` of the single authenticated sidecar."""
     if not _HAS_FASTAPI:
         return
-
-    class EgmDriftReq(BaseModel):
-        workspace: str
 
     @router.post("/v1/egm/drift")
     def egm_drift_audit(req: EgmDriftReq) -> dict[str, Any]:

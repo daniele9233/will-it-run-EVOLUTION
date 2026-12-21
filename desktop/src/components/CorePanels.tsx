@@ -169,7 +169,7 @@ function findCatalogModel<T extends { id: string; name: string; recommendedBacke
   const targetName = opts.name.toLowerCase();
   const targetId = (opts.id || "").toLowerCase();
   const targetPath = opts.installedPath ? norm(opts.installedPath) : "";
-  const isQ4 = opts.backendHint === "qwen4_fast" || targetName.includes("qwen4_fast") || targetId.includes("qwen4");
+  const isQ4 = opts.backendHint === "qwen4_fast" || targetName.includes("qwen4_fast") || targetId.includes("qwen4_fast") || targetId === "qwen4-35b-a3b-fast";
 
   return catalogModels.find(m => {
     const mid = norm(m.id);

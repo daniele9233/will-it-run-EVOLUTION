@@ -2,11 +2,11 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate:** **115 endpoint HTTP** (`12` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0 + `1` Goldfish EGM) e **40 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **116 endpoint HTTP** (`13` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0 + `1` Goldfish EGM) e **40 comandi IPC Rust/Tauri**.
 
 ---
 
-## 1. Endpoint HTTP Sidecar — Memory Engine (12 rotte)
+## 1. Endpoint HTTP Sidecar — Memory Engine (13 rotte)
 
 Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
@@ -14,6 +14,7 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 | :--- | :--- | :---: | :--- |
 | `GET` | `/health` | No | Stato readiness sidecar, versioni engine, stato modelli ONNX |
 | `GET` | `/v1/memory/sessions` | Bearer | Elenco sessioni/progetti presenti nello store SQLite |
+| `GET` | `/v1/memory/overview` | Bearer | Panoramica cross-sessione (`sessions`, `recent_turns`, `memories`, `task_states`, `latest_graph`) con flush automatico delle scritture pendenti |
 | `POST` | `/v1/memory/llm_runtime` | Bearer | Registra endpoint/stato `llm_busy` del runtime locale per Idle Reflection |
 | `POST` | `/v1/memory/reflect` | Bearer | Trigger esplicito (o idle) della riflessione asincrona sul turno corrente |
 | `POST` | `/v1/memory/ingest` | Bearer | Ingestione turno (`turn_id`, `role`, `content`, `scope_id`, `metadata`) |
@@ -85,13 +86,13 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`pr
 | `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata |
 | `POST` | `/v1/agent/cancel/{progress_id}` | Interrompe il turno attivo prima del successivo passo agente |
 
-### Headless Blender + Visual Review
+### Blender MCP Universale & Headless + Visual Review
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` | `/v1/blender/status` | Rileva installazione Blender locale, versione e percorso `Scene.blend` |
-| `GET` | `/v1/blender/scene_info` | Estrae inventario oggetti, materiali, luci e camere della scena |
-| `POST` | `/v1/blender/execute` | Esegue script Python `bpy` headless con helper `wir_*` e genera preview PNG |
-| `POST` | `/v1/blender/open` | Apre `Scene.blend` nella GUI nativa di Blender |
+| `GET` | `/v1/blender/status` | Discovery cross-platform Blender locale, stato bridge live MCP (`127.0.0.1:9876`), versione e `Scene.blend` |
+| `GET` | `/v1/blender/scene_info` | Estrae inventario oggetti, materiali, luci e camere (bridge live MCP se aperto, altrimenti fallback headless) |
+| `POST` | `/v1/blender/execute` | Esegue script Python `bpy` su bridge live MCP o headless con helper `wir_*` e preview PNG |
+| `POST` | `/v1/blender/open` | Apre `Scene.blend` nella GUI nativa di Blender iniettando automaticamente il bridge MCP loopback di Prism |
 
 ### Sculta 3D Engine (Pure-Rust · 4 rotte)
 | Metodo | Endpoint | Descrizione |
@@ -212,7 +213,7 @@ o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
 ### Unified Monster Benchmark Suite (18 rotte)
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` | `/v1/bench/overview` | Elenco pilastri, pacchetti, 26 task con seed, stato motori (Blender, Three.js, Node, GPU) e modelli cloud |
+| `GET` | `/v1/bench/overview` | Elenco pilastri, pacchetti, 32 task progressivi con seed, stato motori (Blender, Three.js, Chrome CDP, Node, GPU) e modelli cloud |
 | `GET` | `/v1/bench/sessions` | Storico pulito delle scansioni per modello (`include_comparisons=false` di default) |
 | `GET` | `/v1/bench/global` | **Classifica Automatica Unificata** (`global:<profile>`) di tutti i modelli testati per profilo (`auto`, `quick`, `standard`, `full`, `3d_only`) |
 | `POST` | `/v1/bench/sessions` | Crea una nuova sessione di benchmark persistita in SQLite |

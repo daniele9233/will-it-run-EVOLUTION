@@ -112,6 +112,7 @@ def get_blender_version(executable: Path | None) -> str | None:
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 JSON_MARKER = "__PRISM_STUDIO3D_JSON__:"
+EVENT_MARKER = "__PRISM_STUDIO3D_EVENT__:"
 PREVIEW_MAX_TRIANGLES = 150_000
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 9876
@@ -131,6 +132,7 @@ MAX_CRITIC_PASSES = 2
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 _FENCE_RE = re.compile(r"```(?:json|python|py)?\s*\r?\n([\s\S]*?)\r?\n```", re.IGNORECASE)
+_THINK_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
 
 _FORBIDDEN_IMPORTS = frozenset({
     "subprocess", "socket", "urllib", "http", "requests", "httpx",
@@ -691,8 +693,9 @@ import bmesh
 import json
 import math
 import os
+import random
 import tempfile
-from mathutils import Vector, Euler
+from mathutils import Vector, Euler, Matrix, Quaternion
 
 STUDIO_COLLECTION_NAME = "Studio3D_Scene"
 
@@ -729,7 +732,25 @@ def studio_clear_scene():
     for cam in list(bpy.data.cameras):
         if cam.users == 0:
             bpy.data.cameras.remove(cam)
+    hint = globals().get("__studio_cfg_blend_hint")
+    if hint:
+        vars_path = os.path.join(os.path.dirname(hint), "step_vars.json")
+        if os.path.exists(vars_path):
+            try:
+                os.unlink(vars_path)
+            except OSError:
+                pass
     return studio_get_collection()
+
+
+def _studio_emit(kind, name, extra=None):
+    try:
+        payload = {"kind": str(kind), "name": str(name)}
+        if extra:
+            payload.update(extra)
+        print("__PRISM_STUDIO3D_EVENT__:" + json.dumps(payload), flush=True)
+    except Exception:
+        pass
 
 
 def studio_link(obj):
@@ -739,14 +760,46 @@ def studio_link(obj):
     for parent_col in list(obj.users_collection):
         if parent_col != col:
             parent_col.objects.unlink(obj)
+    _studio_emit("object", obj.name, {"obj_type": getattr(obj, "type", "MESH")})
     return obj
 
 
-def studio_material(name, rgb, roughness=0.45, metallic=0.0, transmission=0.0, emission=0.0, subsurface=0.0, coat=0.0):
+def _studio_rgba(val, fallback=(0.6, 0.6, 0.6)):
+    if isinstance(val, (tuple, list)) and len(val) >= 3:
+        r, g, b = float(val[0]), float(val[1]), float(val[2])
+        a = float(val[3]) if len(val) >= 4 else 1.0
+        return (max(0.0, min(1.0, r)), max(0.0, min(1.0, g)), max(0.0, min(1.0, b)), max(0.0, min(1.0, a)))
+    return (float(fallback[0]), float(fallback[1]), float(fallback[2]), 1.0)
+
+
+def studio_material(
+    name,
+    rgb=(0.6, 0.6, 0.6),
+    roughness=0.45,
+    metallic=0.0,
+    transmission=0.0,
+    emission=0.0,
+    subsurface=0.0,
+    coat=0.0,
+    **extra,
+):
+    if "color" in extra and rgb == (0.6, 0.6, 0.6):
+        rgb = extra["color"]
+    elif "base_color" in extra and rgb == (0.6, 0.6, 0.6):
+        rgb = extra["base_color"]
+    if "emission_strength" in extra and not emission:
+        emission = extra["emission_strength"]
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name=name)
     mat.use_nodes = True
-    color = (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
+    color = _studio_rgba(rgb)
     mat.diffuse_color = color
+    if isinstance(emission, (tuple, list)) and len(emission) >= 3:
+        em_color = _studio_rgba(emission, fallback=(0.0, 0.0, 0.0))
+        peak = max(em_color[0], em_color[1], em_color[2])
+        em_strength = float(extra.get("emission_strength", peak * 2.5 if peak > 1e-4 else 0.0))
+    else:
+        em_color = _studio_rgba(extra["emission_color"], fallback=color[:3]) if "emission_color" in extra else color
+        em_strength = float(emission or 0.0)
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
         mapping = {
@@ -754,8 +807,8 @@ def studio_material(name, rgb, roughness=0.45, metallic=0.0, transmission=0.0, e
             "Roughness": float(roughness),
             "Metallic": float(metallic),
             "Transmission Weight": float(transmission),
-            "Emission Color": color,
-            "Emission Strength": float(emission),
+            "Emission Color": em_color,
+            "Emission Strength": em_strength,
             "Subsurface Weight": float(subsurface),
             "Coat Weight": float(coat),
         }
@@ -763,11 +816,12 @@ def studio_material(name, rgb, roughness=0.45, metallic=0.0, transmission=0.0, e
             inp = bsdf.inputs.get(key)
             if inp is not None:
                 inp.default_value = val
+    _studio_emit("material", mat.name)
     return mat
 
 
 def studio_assign_material(obj, mat):
-    if getattr(obj, "data", None) is None or not hasattr(obj.data, "materials"):
+    if obj is None or mat is None or getattr(obj, "data", None) is None or not hasattr(obj.data, "materials"):
         return
     if len(obj.data.materials) == 0:
         obj.data.materials.append(mat)
@@ -776,7 +830,7 @@ def studio_assign_material(obj, mat):
 
 
 def studio_smooth(obj, smooth=True):
-    if obj.type != "MESH" or not obj.data:
+    if obj is None or getattr(obj, "type", None) != "MESH" or not obj.data:
         return
     mesh = obj.data
     if hasattr(mesh, "polygons"):
@@ -934,11 +988,48 @@ def studio_ensure_camera(camera_pose=None):
                 cam.data.angle = math.radians(max(18.0, min(90.0, float(camera_pose["fov"]))))
             return cam
     stats = studio_scene_stats()
-    cx, cy, cz = stats["center_m"]
-    bx, by, bz = stats["bounds_m"]
+    # Frame around the actual subject, excluding wide ground/floor planes (EN + IT) so hero renders stay tight!
+    _floor_tokens = (
+        "studio_floor", "groundfloor", "ground_floor", "cyclorama", "backdrop",
+        "pavimento", "terreno", "suolo", "sfondo", "piano_studio", "studio_plane",
+    )
+    subj_min = Vector((1e9, 1e9, 1e9))
+    subj_max = Vector((-1e9, -1e9, -1e9))
+    has_subj = False
+    for obj in bpy.context.scene.objects:
+        if obj.type != "MESH" or obj.hide_viewport or obj.hide_render:
+            continue
+        low = obj.name.lower()
+        if any(tok in low for tok in _floor_tokens) or low in ("floor", "ground", "plane"):
+            continue
+        o_min = Vector((1e9, 1e9, 1e9))
+        o_max = Vector((-1e9, -1e9, -1e9))
+        for corner in obj.bound_box:
+            wc = obj.matrix_world @ Vector(corner)
+            o_min.x, o_min.y, o_min.z = min(o_min.x, wc.x), min(o_min.y, wc.y), min(o_min.z, wc.z)
+            o_max.x, o_max.y, o_max.z = max(o_max.x, wc.x), max(o_max.y, wc.y), max(o_max.z, wc.z)
+        o_sz = o_max - o_min
+        # Skip huge thin floor sheets even if given a custom name
+        if max(o_sz.x, o_sz.y) > 8.0 and o_sz.z < 0.08 * max(o_sz.x, o_sz.y):
+            continue
+        subj_min.x = min(subj_min.x, o_min.x)
+        subj_min.y = min(subj_min.y, o_min.y)
+        subj_min.z = min(subj_min.z, o_min.z)
+        subj_max.x = max(subj_max.x, o_max.x)
+        subj_max.y = max(subj_max.y, o_max.y)
+        subj_max.z = max(subj_max.z, o_max.z)
+        has_subj = True
+    if has_subj:
+        size = subj_max - subj_min
+        center = (subj_max + subj_min) * 0.5
+        cx, cy, cz = center.x, center.y, center.z
+        bx, by, bz = size.x, size.y, size.z
+    else:
+        cx, cy, cz = stats["center_m"]
+        bx, by, bz = stats["bounds_m"]
     radius = max(0.6, math.sqrt(bx * bx + by * by + bz * bz) * 0.5)
     target = Vector((cx, cy, max(cz, radius * 0.25)))
-    cam.location = target + Vector((radius * 1.9, -radius * 2.4, radius * 1.15))
+    cam.location = target + Vector((radius * 1.35, -radius * 1.75, radius * 0.85))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
     return cam
 
@@ -1599,8 +1690,70 @@ studio_ensure_camera()
     }
 
 
+_STEP_SECTION_RE = re.compile(
+    r"^[ \t]*={2,}\s*STEP\s*(\d+)?\s*(?:[:|\-]\s*)?([^\r\n=]+?)\s*={2,}[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_SUMMARY_SECTION_RE = re.compile(
+    r"^[ \t]*={2,}\s*SUMMARY\s*={2,}[ \t]*\r?\n([\s\S]*?)(?=^[ \t]*={2,}\s*STEP\b|\Z)",
+    re.MULTILINE | re.IGNORECASE,
+)
+_PY_FENCE_BLOCK_RE = re.compile(
+    r"```(?:python|py)?[ \t]*\r?\n([\s\S]*?)(?:\r?\n```|\Z)",
+    re.IGNORECASE,
+)
+_PY_CODE_LINE_RE = re.compile(
+    r"^\s*(?:import\s+|from\s+\w|def\s+|class\s+|for\s+|while\s+|if\s+|with\s+|try:|bpy\.|bmesh\.|studio_|[a-zA-Z_]\w*\s*=)"
+)
+
+
+def _strip_thinking(text: str) -> str:
+    cleaned = _THINK_RE.sub("", text or "").strip()
+    if cleaned.lower().startswith("<think>"):
+        # Unclosed <think> prefix before structured output
+        for marker in ("=== SUMMARY", "=== STEP", "```python", "```json", "{"):
+            idx = cleaned.find(marker)
+            if idx >= 0:
+                cleaned = cleaned[idx:].strip()
+                break
+    return cleaned
+
+
+def _repair_json_text(candidate: str) -> str:
+    """Repair common LLM JSON defects: raw control chars inside strings and trailing commas."""
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    for ch in candidate:
+        if in_str:
+            if escaped:
+                out.append(ch)
+                escaped = False
+            elif ch == "\\":
+                out.append(ch)
+                escaped = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    repaired = "".join(out)
+    repaired = re.sub(r",(\s*[}\]])", r"\1", repaired)
+    return repaired
+
+
 def _extract_json_object(text: str) -> dict[str, Any]:
-    raw = (text or "").strip()
+    raw = _strip_thinking(text)
     m = _FENCE_RE.search(raw)
     if m:
         raw = m.group(1).strip()
@@ -1608,10 +1761,142 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     end = raw.rfind("}")
     if start < 0 or end <= start:
         raise ValueError("Il modello locale non ha restituito un JSON di piano valido.")
-    data = json.loads(raw[start : end + 1])
+    candidate = raw[start : end + 1]
+    try:
+        data = json.loads(candidate)
+    except json.JSONDecodeError:
+        data = json.loads(_repair_json_text(candidate))
     if not isinstance(data, dict):
         raise ValueError("Il piano 3D deve essere un oggetto JSON.")
     return data
+
+
+def _infer_step_id(header_text: str, idx: int) -> str:
+    expected = ("blockout", "detail", "materials", "lighting")
+    low = (header_text or "").lower()
+    if "blockout" in low or "proporzion" in low or "struttura base" in low:
+        return "blockout"
+    if "detail" in low or "dettagl" in low or "sculpt" in low or "ornament" in low:
+        return "detail"
+    if "material" in low or "pbr" in low or "shader" in low or "textur" in low:
+        return "materials"
+    if "light" in low or "luc" in low or "illumin" in low or "render" in low or "camera" in low:
+        return "lighting"
+    return expected[min(idx, 3)]
+
+
+def _extract_code_and_desc(body: str) -> tuple[str, str]:
+    body = (body or "").strip()
+    if not body:
+        return "", ""
+    m = _PY_FENCE_BLOCK_RE.search(body)
+    if m:
+        desc = body[: m.start()].strip()
+        desc = re.sub(r"^[#*\-\s]+", "", desc).splitlines()[0].strip() if desc else ""
+        code = m.group(1).strip()
+        # Strip any accidental stray closing fence
+        code = re.sub(r"\r?\n```\s*$", "", code).strip()
+        return code, desc[:240]
+    # Unfenced fallback: split optional 1-line prose description from raw Python code
+    lines = body.splitlines()
+    code_start = 0
+    for i, line in enumerate(lines):
+        if _PY_CODE_LINE_RE.match(line):
+            code_start = i
+            break
+    desc = " ".join(ln.strip(" #*-") for ln in lines[:code_start] if ln.strip()).strip()
+    code = "\n".join(lines[code_start:]).strip()
+    return code, desc[:240]
+
+
+def _parse_llm_blender_plan(text: str) -> dict[str, Any]:
+    """Parse local-LLM Blender 4-step plans from delimited sections, markdown fences, or JSON fallback."""
+    cleaned = _strip_thinking(text)
+    if not cleaned:
+        raise ValueError("Il modello locale ha restituito una risposta vuota.")
+
+    summary = ""
+    sum_m = _SUMMARY_SECTION_RE.search(cleaned)
+    if sum_m:
+        summary = " ".join(ln.strip(" -#*") for ln in sum_m.group(1).splitlines() if ln.strip())[:240]
+
+    # Strategy 1: Explicit `=== STEP N: id | Title ===` delimited blocks (zero JSON escaping needed!)
+    matches = list(_STEP_SECTION_RE.finditer(cleaned))
+    if matches:
+        steps: list[dict[str, Any]] = []
+        for idx, match in enumerate(matches[:4]):
+            header = (match.group(2) or "").strip()
+            body_start = match.end()
+            body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned)
+            body = cleaned[body_start:body_end]
+            code, desc = _extract_code_and_desc(body)
+            if not code:
+                continue
+            parts = [p.strip() for p in re.split(r"\s*\|\s*", header, maxsplit=1) if p.strip()]
+            if len(parts) == 2:
+                sid = _infer_step_id(parts[0], idx)
+                title = parts[1]
+            else:
+                sid = _infer_step_id(header, idx)
+                title = header
+            steps.append({
+                "id": sid,
+                "title": (title or sid.capitalize())[:80],
+                "description": desc,
+                "code": code,
+            })
+        if steps:
+            return {"summary": summary, "steps": steps}
+
+    # Strategy 2: Markdown headings + fenced ```python``` blocks
+    py_blocks = list(re.finditer(r"```(?:python|py)[ \t]*\r?\n([\s\S]*?)(?:\r?\n```|\Z)", cleaned, re.IGNORECASE))
+    if py_blocks:
+        steps = []
+        prev_end = 0
+        for idx, bm in enumerate(py_blocks[:4]):
+            preamble = cleaned[prev_end : bm.start()].strip()
+            prev_end = bm.end()
+            heading_lines = [ln.strip(" #*-:`") for ln in preamble.splitlines() if ln.strip()]
+            title = heading_lines[-1][:80] if heading_lines else ""
+            if idx == 0 and not summary and len(heading_lines) > 1:
+                summary = heading_lines[0][:240]
+            sid = _infer_step_id(title, idx)
+            code = re.sub(r"\r?\n```\s*$", "", bm.group(1)).strip()
+            if code:
+                steps.append({
+                    "id": sid,
+                    "title": title or sid.capitalize(),
+                    "description": "",
+                    "code": code,
+                })
+        if steps:
+            return {"summary": summary, "steps": steps}
+
+    # Strategy 3: Backwards-compatible JSON (with automatic string/comma repair)
+    if "{" in cleaned and "}" in cleaned:
+        return _extract_json_object(cleaned)
+
+    raise ValueError("Il modello locale non ha prodotto blocchi Python validi (`=== STEP ===` o ```python```).")
+
+
+def _post_chat_completion(
+    chat_url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    *,
+    disable_thinking: bool = True,
+    timeout: float = 180.0,
+) -> dict[str, Any]:
+    """Call loopback OpenAI-compatible chat/completions with safe `enable_thinking: False` fallback."""
+    req_payload = dict(payload)
+    if disable_thinking:
+        req_payload["chat_template_kwargs"] = {"enable_thinking": False}
+    resp = httpx.post(f"{chat_url}/chat/completions", headers=headers, json=req_payload, timeout=timeout)
+    if disable_thinking and resp.status_code in (400, 422):
+        # Server or backend does not accept `chat_template_kwargs` — retry cleanly without it
+        resp = httpx.post(f"{chat_url}/chat/completions", headers=headers, json=payload, timeout=timeout)
+    resp.raise_for_status()
+    return resp.json()
 
 
 def plan_with_local_llm(
@@ -1623,6 +1908,7 @@ def plan_with_local_llm(
     skill_id: str,
     engine: Studio3DEngine = "auto",
     include_blender_lookdev: bool = True,
+    auto_rig: bool = False,
     reference: str | None = None,
 ) -> dict[str, Any]:
     """Ask Prism's local LLM runtime (loopback only) for a validated Studio 3D plan (Blender or SolidCraft B-Rep)."""
@@ -1634,6 +1920,8 @@ def plan_with_local_llm(
         raise ValueError("Studio 3D accetta solo runtime LLM locali su loopback.")
 
     resolved_mode = resolve_modeling_mode(mode, prompt, skill_id)
+    want_rig = bool(auto_rig or skill_id == "character-rig")
+    unirig_ready = studio3d_runtimes.resolve_pack_python("unirig") is not None
     resolved_engine = resolve_geometry_engine(engine, mode=resolved_mode, style=style, skill_id=skill_id)
     if resolved_engine in ("mapanything", "hunyuan3d"):
         # Neural pipelines are driven directly by dedicated isolated AI workers (no raw LLM bpy codegen needed)
@@ -1644,94 +1932,9 @@ def plan_with_local_llm(
             skill_id=skill_id,
             engine=resolved_engine,
             include_blender_lookdev=include_blender_lookdev,
+            auto_rig=want_rig,
         )
     skill = get_skill_by_id(skill_id)
-    if resolved_engine == "mapanything":
-        has_blender = find_blender_executable() is not None or probe_mcp_live()["connected"]
-        steps: list[dict[str, Any]] = [
-            {
-                "id": "mapanything_recon",
-                "kind": "mapanything",
-                "title": "Ricostruzione Metrica · MapAnything",
-                "description": "Inferenza depth, pose camera e mesh metrica .glb (Apache-2.0 · CUDA/MPS).",
-                "checkpoint": studio3d_runtimes.MAPANYTHING_ALLOWED_CHECKPOINT,
-                "code": "# Worker isolato Python 3.12 · facebook/map-anything-apache",
-            }
-        ]
-        if include_blender_lookdev and has_blender:
-            steps.extend(
-                neural_3d.build_mapanything_blender_handoff_steps(
-                    recon_glb_rel_path="steps/001_mapanything_recon.glb",
-                    poses_rel_path="cameras/poses.json",
-                    style=style,
-                )
-            )
-        return {
-            "summary": f"Piano MapAnything (Apache-2.0) + Camera Match Blender per: {prompt.strip()[:120]}",
-            "resolved_mode": "box",
-            "resolved_engine": "mapanything",
-            "uses_gpu": True,
-            "style": style,
-            "skill_id": skill_id,
-            "source": "procedural",
-            "steps": steps,
-        }
-
-    if resolved_engine == "hunyuan3d":
-        has_blender = find_blender_executable() is not None or probe_mcp_live()["connected"]
-        steps = [
-            {
-                "id": "hunyuan_shape",
-                "kind": "hunyuan3d_shape",
-                "title": "Hunyuan3D · Stage 1 Shape (~10 GiB)",
-                "description": "Generazione mesh neurale in processo isolato Python 3.10 con rilascio OS VRAM a fine fase.",
-                "code": "# Worker isolato Python 3.10 · Hunyuan3D-DiT Shape (Stage 1/2)",
-            },
-            {
-                "id": "hunyuan_paint",
-                "kind": "hunyuan3d_paint",
-                "title": "Hunyuan3D · Stage 2 Paint PBR",
-                "description": "Sintesi texture PBR in nuovo processo isolato (auto low-VRAM su GPU < 22 GiB).",
-                "code": "# Worker isolato Python 3.10 · Hunyuan3D-Paint PBR (Stage 2/2)",
-            },
-        ]
-        if want_rig:
-            if unirig_ready:
-                steps.append({
-                    "id": "rigging",
-                    "kind": "unirig",
-                    "title": "Auto-Rigging Neurale · UniRig",
-                    "description": "Predizione scheletro + skinning weights (UniRig MIT · Python 3.11) + export FBX.",
-                    "code": "# Worker isolato Python 3.11 · VAST-AI-Research/UniRig",
-                })
-            elif has_blender:
-                tpl = rigging_3d.detect_rig_template(prompt, "sculpt")
-                steps.append({
-                    "id": "rigging",
-                    "kind": "blender",
-                    "title": "Auto-Rigging & Animazione Test",
-                    "description": "Armatura Blender Rigify-compatibile, skin weights, clip TPose/Idle e export FBX.",
-                    "cad_glb_rel_path": "steps/002_hunyuan_paint.glb",
-                    "code": rigging_3d.build_blender_autorig_step_code(template=tpl, style=style),
-                })
-        if include_blender_lookdev and has_blender:
-            src_glb = f"steps/{len(steps):03d}_{steps[-1]['id']}.glb"
-            steps.extend(
-                rigging_3d.build_unirig_blender_handoff_steps(rigged_glb_rel_path=src_glb, style=style)
-                if (want_rig and unirig_ready)
-                else neural_3d.build_hunyuan_blender_handoff_steps(textured_glb_rel_path=src_glb, style=style)
-            )
-        return {
-            "summary": f"Piano Hunyuan3D-2.1 2-Stage{' + Auto-Rig' if want_rig else ''} + Blender Cycles per: {prompt.strip()[:120]}",
-            "resolved_mode": "sculpt",
-            "resolved_engine": "hunyuan3d",
-            "auto_rig": want_rig,
-            "uses_gpu": True,
-            "style": style,
-            "skill_id": skill_id,
-            "source": "procedural",
-            "steps": steps,
-        }
 
     if resolved_engine == "solidcraft":
         system_prompt = (
@@ -1755,25 +1958,52 @@ def plan_with_local_llm(
     else:
         system_prompt = (
             "You are a Principal Blender 5.3 Technical Director inside Kikkoderiso Prism Studio 3D.\n"
-            "Generate a JSON object with keys: `summary` (short Italian string) and `steps` (array of EXACTLY 4 objects).\n"
-            "Each step object must have keys: `id` (one of: blockout, detail, materials, lighting), "
-            "`title` (short Italian title), `description` (1 sentence), and `code` (valid Blender 5.3 `bpy` Python snippet).\n"
-            "STRICT RULES:\n"
+            "Respond ONLY using this exact delimited format (DO NOT wrap Python code in JSON):\n\n"
+            "=== SUMMARY ===\n"
+            "<1 short Italian sentence describing the 3D scene>\n\n"
+            "=== STEP 1: blockout | Blockout & Proporzioni ===\n"
+            "<1 short Italian description>\n"
+            "```python\n"
+            "studio_clear_scene()\n"
+            "# Python bpy code creating primary silhouette volumes\n"
+            "```\n\n"
+            "=== STEP 2: detail | Dettagli & Rifinitura ===\n"
+            "<1 short Italian description>\n"
+            "```python\n"
+            "# Python bpy code adding recognizable architectural/organic details\n"
+            "```\n\n"
+            "=== STEP 3: materials | Materiali PBR ===\n"
+            "<1 short Italian description>\n"
+            "```python\n"
+            "# Python bpy code assigning PBR materials with studio_material() & studio_assign_material()\n"
+            "```\n\n"
+            "=== STEP 4: lighting | Illuminazione & Render ===\n"
+            "<1 short Italian description>\n"
+            "```python\n"
+            "# Python bpy code adding grounded floor, studio/sun lights, and calling studio_ensure_camera()\n"
+            "```\n\n"
+            "STRICT BLENDER 5.3 RULES:\n"
             "1. NEVER call `bpy.ops.wm.read_factory_settings()`, `os.system`, `subprocess`, `shutil`, `socket`, `eval`, `exec`.\n"
-            "2. Step 1 (`blockout`) MUST start with `studio_clear_scene()`. Link every object with `studio_link(obj)`.\n"
-            "3. Helpers already in scope: `bpy`, `bmesh`, `math`, `Vector`, `Euler`, `studio_clear_scene()`, "
-            "`studio_link(obj)`, `studio_material(name, rgb, roughness, metallic, transmission, emission, subsurface, coat)`, "
+            "2. Helpers already in scope: `bpy`, `bmesh`, `math`, `random`, `Vector`, `Euler`, `Matrix`, "
+            "`studio_clear_scene()`, `studio_link(obj)`, "
+            "`studio_material(name, rgb, roughness=0.45, metallic=0.0, transmission=0.0, emission=0.0, subsurface=0.0, coat=0.0)`, "
             "`studio_assign_material(obj, mat)`, `studio_smooth(obj, smooth=True)`, `studio_ensure_camera()`.\n"
-            "4. Ground the subject at Z=0, centered around X=0, Y=0, realistic metric scale (~0.5m to 3m).\n"
-            "5. Blender 5.3 Principled BSDF uses `'Transmission Weight'`, `'Subsurface Weight'`, `'Coat Weight'`.\n"
-            "6. Return ONLY raw JSON with no markdown commentary outside JSON."
+            "3. Blender 5.3 compatibility: NEVER access `mesh.use_auto_smooth` (removed in Blender 4.1+; use `studio_smooth(obj)`). "
+            "Prefer `studio_material(...)` over manual BSDF socket lookups.\n"
+            "4. Faithfully model the ACTUAL subject requested by the user with distinct named parts (`obj.name = '...'`) "
+            "linked via `studio_link(obj)`, grounded flush at Z=0, centered on X=0, Y=0, realistic metric scale (~2m to 12m). "
+            "Compute exact flush contact Z coordinates so walls, columns, roofs, steps, and details touch cleanly with zero floating parts.\n"
+            "5. Keep each step concise (25–85 lines of clean Python) so all 4 steps complete cleanly with zero syntax errors.\n"
+            "6. Each step executes in an isolated Python process opening the `.blend` saved by the previous step: always retrieve "
+            "objects/materials via `bpy.data.objects` / `bpy.data.materials.get(...)` or `studio_material(...)` and never rely on "
+            "custom helper functions defined only in an earlier step."
         )
         user_text = (
             f"Prompt utente: {prompt}\n"
-            f"Modalità di modellazione: {'Sculpting Organico (remesh/subsurf/displacement/smooth)' if resolved_mode == 'sculpt' else 'Box Modeling (BMesh/bevel/hard-surface/weighted normals)'}\n"
+            f"Modalità di modellazione: {'Sculpting Organico (subsurf/displacement/smooth)' if resolved_mode == 'sculpt' else 'Box Modeling (BMesh/bevel/hard-surface)'}\n"
             f"Stile visivo: {style}\n"
             f"Skill selezionata ({skill['name']}): {skill['prompt_guidance']}\n"
-            "Genera i 4 step incrementali così che l'utente veda il modello nascere passo dopo passo nel viewport 3D."
+            "Genera tutti e 4 gli step incrementali nel formato `=== STEP N: id | Titolo ===` con codice Python pulito."
         )
     content: Any = user_text
     if reference and runtime.get("vision"):
@@ -1789,119 +2019,32 @@ def plan_with_local_llm(
         headers["Authorization"] = f"Bearer {token}"
 
     started = time.perf_counter()
-    resp = httpx.post(
-        f"{chat_url}/chat/completions",
-        headers=headers,
-        json={
+    data = _post_chat_completion(
+        chat_url,
+        headers,
+        {
             "model": runtime.get("model") or "prism-local",
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content},
             ],
-            "temperature": 0.25,
-            "max_tokens": 3500,
+            "temperature": 0.2,
+            "max_tokens": 6144,
         },
+        disable_thinking=True,
         timeout=180.0,
     )
-    resp.raise_for_status()
-    data = resp.json()
     elapsed = max(0.01, time.perf_counter() - started)
-    msg = data["choices"][0]["message"]["content"]
+    msg = data["choices"][0]["message"].get("content") or ""
     if isinstance(msg, list):
         msg = "".join(str(part.get("text") or "") for part in msg if isinstance(part, dict))
-    parsed = _extract_json_object(str(msg))
+    parsed = _extract_json_object(str(msg)) if resolved_engine == "solidcraft" else _parse_llm_blender_plan(str(msg))
     raw_steps = parsed.get("steps")
     if not isinstance(raw_steps, list) or len(raw_steps) < 1:
         raise ValueError("Il piano generato dal modello locale non contiene step validi.")
 
     validated_steps: list[dict[str, Any]] = []
     uses_gpu = True
-    if resolved_engine == "mapanything":
-        has_blender = find_blender_executable() is not None or probe_mcp_live()["connected"]
-        steps: list[dict[str, Any]] = [
-            {
-                "id": "mapanything_recon",
-                "kind": "mapanything",
-                "title": "Ricostruzione Metrica · MapAnything",
-                "description": "Inferenza depth, pose camera e mesh metrica .glb (Apache-2.0 · CUDA/MPS).",
-                "checkpoint": studio3d_runtimes.MAPANYTHING_ALLOWED_CHECKPOINT,
-                "code": "# Worker isolato Python 3.12 · facebook/map-anything-apache",
-            }
-        ]
-        if include_blender_lookdev and has_blender:
-            steps.extend(
-                neural_3d.build_mapanything_blender_handoff_steps(
-                    recon_glb_rel_path="steps/001_mapanything_recon.glb",
-                    poses_rel_path="cameras/poses.json",
-                    style=style,
-                )
-            )
-        return {
-            "summary": f"Piano MapAnything (Apache-2.0) + Camera Match Blender per: {prompt.strip()[:120]}",
-            "resolved_mode": "box",
-            "resolved_engine": "mapanything",
-            "uses_gpu": True,
-            "style": style,
-            "skill_id": skill_id,
-            "source": "procedural",
-            "steps": steps,
-        }
-
-    if resolved_engine == "hunyuan3d":
-        has_blender = find_blender_executable() is not None or probe_mcp_live()["connected"]
-        steps = [
-            {
-                "id": "hunyuan_shape",
-                "kind": "hunyuan3d_shape",
-                "title": "Hunyuan3D · Stage 1 Shape (~10 GiB)",
-                "description": "Generazione mesh neurale in processo isolato Python 3.10 con rilascio OS VRAM a fine fase.",
-                "code": "# Worker isolato Python 3.10 · Hunyuan3D-DiT Shape (Stage 1/2)",
-            },
-            {
-                "id": "hunyuan_paint",
-                "kind": "hunyuan3d_paint",
-                "title": "Hunyuan3D · Stage 2 Paint PBR",
-                "description": "Sintesi texture PBR in nuovo processo isolato (auto low-VRAM su GPU < 22 GiB).",
-                "code": "# Worker isolato Python 3.10 · Hunyuan3D-Paint PBR (Stage 2/2)",
-            },
-        ]
-        if want_rig:
-            if unirig_ready:
-                steps.append({
-                    "id": "rigging",
-                    "kind": "unirig",
-                    "title": "Auto-Rigging Neurale · UniRig",
-                    "description": "Predizione scheletro + skinning weights (UniRig MIT · Python 3.11) + export FBX.",
-                    "code": "# Worker isolato Python 3.11 · VAST-AI-Research/UniRig",
-                })
-            elif has_blender:
-                tpl = rigging_3d.detect_rig_template(prompt, "sculpt")
-                steps.append({
-                    "id": "rigging",
-                    "kind": "blender",
-                    "title": "Auto-Rigging & Animazione Test",
-                    "description": "Armatura Blender Rigify-compatibile, skin weights, clip TPose/Idle e export FBX.",
-                    "cad_glb_rel_path": "steps/002_hunyuan_paint.glb",
-                    "code": rigging_3d.build_blender_autorig_step_code(template=tpl, style=style),
-                })
-        if include_blender_lookdev and has_blender:
-            src_glb = f"steps/{len(steps):03d}_{steps[-1]['id']}.glb"
-            steps.extend(
-                rigging_3d.build_unirig_blender_handoff_steps(rigged_glb_rel_path=src_glb, style=style)
-                if (want_rig and unirig_ready)
-                else neural_3d.build_hunyuan_blender_handoff_steps(textured_glb_rel_path=src_glb, style=style)
-            )
-        return {
-            "summary": f"Piano Hunyuan3D-2.1 2-Stage{' + Auto-Rig' if want_rig else ''} + Blender Cycles per: {prompt.strip()[:120]}",
-            "resolved_mode": "sculpt",
-            "resolved_engine": "hunyuan3d",
-            "auto_rig": want_rig,
-            "uses_gpu": True,
-            "style": style,
-            "skill_id": skill_id,
-            "source": "procedural",
-            "steps": steps,
-        }
 
     if resolved_engine == "solidcraft":
         cad_ids = ("cad_base", "cad_features")
@@ -1932,13 +2075,19 @@ def plan_with_local_llm(
             )
     else:
         expected_ids = ("blockout", "detail", "materials", "lighting")
-        for idx, step in enumerate(raw_steps[:4]):
+        step_slice = raw_steps[:4]
+        for idx, step in enumerate(step_slice):
             if not isinstance(step, dict):
-                raise ValueError(f"Step #{idx + 1} non valido nel piano JSON.")
+                raise ValueError(f"Step #{idx + 1} non valido nel piano.")
             sid = str(step.get("id") or expected_ids[min(idx, 3)])
             if sid not in expected_ids:
                 sid = expected_ids[min(idx, 3)]
-            code = validate_bpy_script(str(step.get("code") or ""), live_mode=True)
+            raw_code = str(step.get("code") or "").strip()
+            if idx == 0 and "studio_clear_scene" not in raw_code:
+                raw_code = "studio_clear_scene()\n" + raw_code
+            if idx == len(step_slice) - 1 and "studio_ensure_camera" not in raw_code:
+                raw_code = raw_code + "\nstudio_ensure_camera()"
+            code = validate_bpy_script(raw_code, live_mode=True)
             validated_steps.append({
                 "id": sid,
                 "kind": "blender",
@@ -1946,6 +2095,26 @@ def plan_with_local_llm(
                 "description": str(step.get("description") or "")[:240],
                 "code": code,
             })
+        if want_rig:
+            tpl = rigging_3d.detect_rig_template(prompt, resolved_mode)
+            rig_entry = (
+                {
+                    "id": "rigging",
+                    "kind": "unirig",
+                    "title": "Auto-Rigging · UniRig",
+                    "description": "Predizione scheletro + skinning weights UniRig + export FBX.",
+                    "code": "# Worker isolato Python 3.11 · UniRig",
+                }
+                if unirig_ready
+                else {
+                    "id": "rigging",
+                    "kind": "blender",
+                    "title": "Auto-Rigging & Clip Test",
+                    "description": "Armatura Blender automatica, skinning weights, clip TPose/Idle + FBX.",
+                    "code": rigging_3d.build_blender_autorig_step_code(template=tpl, style=style),
+                }
+            )
+            validated_steps.insert(min(2, len(validated_steps)), rig_entry)
 
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
     out_tokens = usage.get("completion_tokens")
@@ -1954,6 +2123,7 @@ def plan_with_local_llm(
         "summary": str(parsed.get("summary") or f"Piano generato da {runtime.get('model')}")[:240],
         "resolved_mode": "box" if resolved_engine == "solidcraft" else resolved_mode,
         "resolved_engine": resolved_engine,
+        "auto_rig": want_rig,
         "uses_gpu": uses_gpu,
         "style": style,
         "skill_id": skill_id,
@@ -1997,8 +2167,72 @@ def _build_step_wrapper_script(
         else "__studio_cad_glb_path = ''\n"
     )
     cad_prelude += f"__studio_cfg_blend_hint = {json.dumps(str(blend_path.resolve()))}\n"
+    cad_prelude += """
+__studio_vars_path = os.path.join(os.path.dirname(__studio_cfg_blend_hint), "step_vars.json")
+__studio_builtin_keys = set(globals().keys()) | {"__studio_builtin_keys", "__studio_vars_path"}
+if os.path.isfile(__studio_cfg_blend_hint) and os.path.isfile(__studio_vars_path):
+    try:
+        with open(__studio_vars_path, "r", encoding="utf-8") as __vf:
+            __saved_vars = json.load(__vf)
+        if isinstance(__saved_vars, dict):
+            for __k, __meta in __saved_vars.items():
+                if not isinstance(__k, str) or __k.startswith("_") or __k in __studio_builtin_keys or not isinstance(__meta, dict):
+                    continue
+                __vt = __meta.get("type")
+                if __vt == "material":
+                    __v = bpy.data.materials.get(__meta.get("name", ""))
+                    if __v is not None:
+                        globals()[__k] = __v
+                elif __vt == "object":
+                    __v = bpy.data.objects.get(__meta.get("name", ""))
+                    if __v is not None:
+                        globals()[__k] = __v
+                elif __vt == "collection":
+                    __v = bpy.data.collections.get(__meta.get("name", ""))
+                    if __v is not None:
+                        globals()[__k] = __v
+                elif __vt == "value":
+                    globals()[__k] = __meta.get("value")
+                elif __vt == "tuple" and isinstance(__meta.get("value"), list):
+                    globals()[__k] = tuple(__meta.get("value"))
+                elif __vt == "list" and isinstance(__meta.get("value"), list):
+                    globals()[__k] = list(__meta.get("value"))
+    except Exception:
+        pass
+"""
     epilogue = f"""
 __studio_cfg = json.loads({json.dumps(json.dumps(cfg))})
+try:
+    __persisted = {{}}
+    if os.path.isfile(__studio_vars_path):
+        try:
+            with open(__studio_vars_path, "r", encoding="utf-8") as __vf:
+                __prev = json.load(__vf)
+            if isinstance(__prev, dict):
+                __persisted.update(__prev)
+        except Exception:
+            pass
+    for __k, __v in list(globals().items()):
+        if not isinstance(__k, str) or __k.startswith("_") or __k in __studio_builtin_keys:
+            continue
+        if isinstance(__v, bpy.types.Material):
+            __persisted[__k] = {{"type": "material", "name": __v.name}}
+        elif isinstance(__v, bpy.types.Object):
+            __persisted[__k] = {{"type": "object", "name": __v.name}}
+        elif isinstance(__v, bpy.types.Collection):
+            __persisted[__k] = {{"type": "collection", "name": __v.name}}
+        elif isinstance(__v, (int, float, str, bool)) and len(str(__v)) <= 256:
+            __persisted[__k] = {{"type": "value", "value": __v}}
+        elif isinstance(__v, tuple) and len(__v) <= 16 and all(isinstance(__x, (int, float, str, bool)) for __x in __v):
+            __persisted[__k] = {{"type": "tuple", "value": list(__v)}}
+        elif isinstance(__v, list) and len(__v) <= 16 and all(isinstance(__x, (int, float, str, bool)) for __x in __v):
+            __persisted[__k] = {{"type": "list", "value": list(__v)}}
+    if __studio_cfg["save_blend"]:
+        os.makedirs(os.path.dirname(__studio_vars_path), exist_ok=True)
+        with open(__studio_vars_path, "w", encoding="utf-8") as __vf:
+            json.dump(__persisted, __vf)
+except Exception:
+    pass
 __studio_stats = studio_export_preview_glb(__studio_cfg["glb_path"], max_tris=__studio_cfg["max_tris"])
 if __studio_cfg["save_blend"]:
     os.makedirs(os.path.dirname(__studio_cfg["blend_path"]), exist_ok=True)
@@ -2090,6 +2324,7 @@ def execute_step_headless(
     cad_glb_path: Path | None = None,
     cancel_event: threading.Event | None = None,
     register_proc: Any = None,
+    on_live_event: Any = None,
 ) -> dict[str, Any]:
     validate_bpy_script(step_code, live_mode=False)
     blender_bin = find_blender_executable()
@@ -2133,6 +2368,40 @@ def execute_step_headless(
         proc = subprocess.Popen(cmd, **popen_kwargs)
         if register_proc:
             register_proc(proc)
+        stdout_lines: list[str] = []
+        stderr_lines: list[str] = []
+
+        def _drain_stdout() -> None:
+            if proc.stdout is None:
+                return
+            try:
+                for line in proc.stdout:
+                    stdout_lines.append(line)
+                    stripped = line.strip()
+                    if stripped.startswith(EVENT_MARKER) and on_live_event is not None:
+                        try:
+                            evt = json.loads(stripped[len(EVENT_MARKER) :].strip())
+                            if isinstance(evt, dict):
+                                on_live_event(evt)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
+        def _drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            try:
+                for line in proc.stderr:
+                    stderr_lines.append(line)
+            except Exception:
+                pass
+
+        # Drain stdout & stderr concurrently so Windows 4 KiB OS pipe buffers NEVER deadlock Blender!
+        t_out = threading.Thread(target=_drain_stdout, daemon=True)
+        t_err = threading.Thread(target=_drain_stderr, daemon=True)
+        t_out.start()
+        t_err.start()
         try:
             deadline = time.monotonic() + (360.0 if render_path else 120.0)
             while proc.poll() is None:
@@ -2142,8 +2411,11 @@ def execute_step_headless(
                 if time.monotonic() > deadline:
                     _kill_process_tree(proc)
                     raise TimeoutError("Timeout esecuzione worker Blender Headless.")
-                time.sleep(0.12)
-            stdout, stderr = proc.communicate(timeout=5)
+                time.sleep(0.08)
+            t_out.join(timeout=5.0)
+            t_err.join(timeout=5.0)
+            stdout = "".join(stdout_lines)
+            stderr = "".join(stderr_lines)
         finally:
             _kill_process_tree(proc)
             for pipe in (proc.stdout, proc.stderr):
@@ -2204,6 +2476,7 @@ class Studio3DJob:
     memory_saved: bool = False
     cad_metrics: dict[str, Any] | None = None
     worker_pids: list[int] = field(default_factory=list)
+    live_events: list[dict[str, Any]] = field(default_factory=list)
     render_device: str | None = None
     triangles: int = 0
     bounds_m: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -2244,6 +2517,7 @@ class Studio3DJob:
             "memory_saved": self.memory_saved,
             "cad_metrics": self.cad_metrics,
             "worker_pids": self.worker_pids,
+            "live_events": self.live_events[-80:],
             "render_device": self.render_device,
             "triangles": self.triangles,
             "bounds_m": self.bounds_m,
@@ -2930,6 +3204,20 @@ class Studio3DOrchestrator:
                 elif job.engine in ("solidcraft", "mapanything", "hunyuan3d") and blender_steps_run == 0 and job.latest_glb:
                     cad_glb_abs = resolve_project_artifact(job.project_id, job.latest_glb)
 
+                def _on_live_evt(evt: dict[str, Any], _step_num: int = step_num, _title: str = str(step["title"])) -> None:
+                    with self._lock:
+                        entry = {
+                            "step": _step_num,
+                            "kind": str(evt.get("kind") or "object"),
+                            "name": str(evt.get("name") or ""),
+                            "ts": round(time.time(), 3),
+                        }
+                        job.live_events.append(entry)
+                        if len(job.live_events) > 120:
+                            del job.live_events[:-80]
+                        if entry["name"]:
+                            job.active_label = f"Step {_step_num}/{len(job.steps)} · {_title} → {entry['name']}"
+
                 t0 = time.perf_counter()
                 if job.transport == "live":
                     out = execute_step_live_mcp(
@@ -2953,6 +3241,7 @@ class Studio3DOrchestrator:
                         cad_glb_path=cad_glb_abs,
                         cancel_event=job.cancel_event,
                         register_proc=_reg,
+                        on_live_event=_on_live_evt,
                     )
                 blender_steps_run += 1
 
@@ -3309,89 +3598,104 @@ def open_project_path(path: Path, *, reveal: bool = False) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# FastAPI Request Schemas (module-level so PEP 563 annotations resolve cleanly)
+# ---------------------------------------------------------------------------
+
+class RuntimeSpec(BaseModel):
+    endpoint: str
+    token: str = ""
+    model: str
+    vision: bool = False
+
+
+class PlanReq(BaseModel):
+    prompt: str = Field(min_length=1, max_length=12_000)
+    style: Studio3DStyle = "cycles"
+    mode: Studio3DMode = "auto"
+    skill_id: str = "full-asset"
+    engine: Studio3DEngine = "auto"
+    include_blender_lookdev: bool = True
+    auto_rig: bool = False
+    use_memory: bool = True
+    reference: str | None = Field(default=None, max_length=5_000_000)
+    runtime: RuntimeSpec | None = None
+
+
+class CritiqueReq(BaseModel):
+    prompt: str = Field(min_length=1, max_length=12_000)
+    pass_number: int = Field(default=1, ge=1, le=MAX_CRITIC_PASSES)
+    reference: str | None = Field(default=None, max_length=5_000_000)
+    runtime: RuntimeSpec
+
+
+class ApplyPatchReq(BaseModel):
+    patch_code: str = Field(min_length=1, max_length=60_000)
+    pass_number: int = Field(default=1, ge=1, le=MAX_CRITIC_PASSES)
+    style: Studio3DStyle = "cycles"
+    samples: int = Field(default=32, ge=8, le=128)
+
+
+class StepSpec(BaseModel):
+    id: str = "step"
+    kind: Studio3DStepKind = "blender"
+    title: str = "Step"
+    description: str = ""
+    code: str = Field(default="", max_length=60_000)
+    commands: list[dict[str, Any]] | None = None
+    checkpoint: str | None = None
+    cad_glb_rel_path: str | None = None
+
+
+class RunReq(BaseModel):
+    prompt: str = Field(min_length=1, max_length=12_000)
+    style: Studio3DStyle = "cycles"
+    mode: Studio3DMode = "auto"
+    skill_id: str = "full-asset"
+    engine: Studio3DEngine = "auto"
+    transport: Studio3DTransport = "auto"
+    uses_gpu: bool | None = None
+    references: list[str] | None = None
+    steps: list[StepSpec] = Field(min_length=1, max_length=8)
+    render_final: bool = True
+    render_samples: int = Field(default=28, ge=8, le=128)
+    project_id: str | None = None
+
+
+class RuntimeInstallReq(BaseModel):
+    license_accepted: bool = False
+
+
+class CadFastReq(BaseModel):
+    prompt: str = Field(min_length=1, max_length=12_000)
+    commands: list[dict[str, Any]] | None = None
+    style: Studio3DStyle = "cad"
+    skill_id: str = "cad-engineering"
+    project_id: str | None = None
+    sc_transport: solidcraft_engine.SolidCraftTransport = "auto"
+
+
+class RenderReq(BaseModel):
+    style: Studio3DStyle = "cycles"
+    samples: int = Field(default=36, ge=8, le=128)
+    camera_pose: dict[str, Any] | None = None
+
+
+class ExportReq(BaseModel):
+    rel_path: str
+    destination: str
+
+
+class OpenReq(BaseModel):
+    kind: Literal["blend", "glb", "step", "stl", "fbx", "folder"]
+    rel_path: str | None = None
+
+
+# ---------------------------------------------------------------------------
 # FastAPI Router Mounting (`/v1/studio3d/*`)
 # ---------------------------------------------------------------------------
 
 def mount(router: APIRouter, *, hardware: Any = None, memory_pool: Any = None) -> Studio3DOrchestrator:
     orchestrator = Studio3DOrchestrator(hardware=hardware, memory_pool=memory_pool)
-
-    class RuntimeSpec(BaseModel):
-        endpoint: str
-        token: str = ""
-        model: str
-        vision: bool = False
-
-    class PlanReq(BaseModel):
-        prompt: str = Field(min_length=1, max_length=12_000)
-        style: Studio3DStyle = "cycles"
-        mode: Studio3DMode = "auto"
-        skill_id: str = "full-asset"
-        engine: Studio3DEngine = "auto"
-        include_blender_lookdev: bool = True
-        auto_rig: bool = False
-        use_memory: bool = True
-        reference: str | None = Field(default=None, max_length=5_000_000)
-        runtime: RuntimeSpec | None = None
-
-    class CritiqueReq(BaseModel):
-        prompt: str = Field(min_length=1, max_length=12_000)
-        pass_number: int = Field(default=1, ge=1, le=MAX_CRITIC_PASSES)
-        reference: str | None = Field(default=None, max_length=5_000_000)
-        runtime: RuntimeSpec
-
-    class ApplyPatchReq(BaseModel):
-        patch_code: str = Field(min_length=1, max_length=60_000)
-        pass_number: int = Field(default=1, ge=1, le=MAX_CRITIC_PASSES)
-        style: Studio3DStyle = "cycles"
-        samples: int = Field(default=32, ge=8, le=128)
-
-    class StepSpec(BaseModel):
-        id: str = "step"
-        kind: Studio3DStepKind = "blender"
-        title: str = "Step"
-        description: str = ""
-        code: str = Field(default="", max_length=60_000)
-        commands: list[dict[str, Any]] | None = None
-        checkpoint: str | None = None
-        cad_glb_rel_path: str | None = None
-
-    class RunReq(BaseModel):
-        prompt: str = Field(min_length=1, max_length=12_000)
-        style: Studio3DStyle = "cycles"
-        mode: Studio3DMode = "auto"
-        skill_id: str = "full-asset"
-        engine: Studio3DEngine = "auto"
-        transport: Studio3DTransport = "auto"
-        uses_gpu: bool | None = None
-        references: list[str] | None = None
-        steps: list[StepSpec] = Field(min_length=1, max_length=8)
-        render_final: bool = True
-        render_samples: int = Field(default=28, ge=8, le=128)
-        project_id: str | None = None
-
-    class RuntimeInstallReq(BaseModel):
-        license_accepted: bool = False
-
-    class CadFastReq(BaseModel):
-        prompt: str = Field(min_length=1, max_length=12_000)
-        commands: list[dict[str, Any]] | None = None
-        style: Studio3DStyle = "cad"
-        skill_id: str = "cad-engineering"
-        project_id: str | None = None
-        sc_transport: solidcraft_engine.SolidCraftTransport = "auto"
-
-    class RenderReq(BaseModel):
-        style: Studio3DStyle = "cycles"
-        samples: int = Field(default=36, ge=8, le=128)
-        camera_pose: dict[str, Any] | None = None
-
-    class ExportReq(BaseModel):
-        rel_path: str
-        destination: str
-
-    class OpenReq(BaseModel):
-        kind: Literal["blend", "glb", "step", "stl", "fbx", "folder"]
-        rel_path: str | None = None
 
     @router.get("/v1/studio3d/status")
     def studio3d_status() -> dict[str, Any]:
@@ -3454,6 +3758,7 @@ def mount(router: APIRouter, *, hardware: Any = None, memory_pool: Any = None) -
                     skill_id=req.skill_id,
                     engine=req.engine,
                     include_blender_lookdev=req.include_blender_lookdev,
+                    auto_rig=req.auto_rig,
                     reference=req.reference,
                 )
             else:

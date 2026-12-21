@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Boot } from "./components/Boot";
 import { useMedia } from "./components/Media";
@@ -9,9 +9,118 @@ import { Prism } from "./components/Prism";
 import { usePanelActivity } from "./components/RightPanel";
 import { Terminal } from "./components/Terminal";
 import { useChat } from "./lib/chat";
-import { setLang, getLang, type Lang } from "./lib/i18n";
+import { setLang, getLang, t, type Lang } from "./lib/i18n";
 import { mediaKind } from "./lib/media";
 import { isPage, type Page, type Workspace } from "./lib/nav";
+
+interface ViewErrorBoundaryProps {
+  resetKey: string;
+  onGoHome: () => void;
+  children: ReactNode;
+}
+
+interface ViewErrorBoundaryState {
+  error: Error | null;
+}
+
+class ViewErrorBoundary extends Component<ViewErrorBoundaryProps, ViewErrorBoundaryState> {
+  state: ViewErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ViewErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Prism view render error:", error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: ViewErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      const msg = this.state.error.message || String(this.state.error);
+      return (
+        <div
+          role="alert"
+          style={{
+            display: "grid",
+            placeItems: "center",
+            minHeight: "100vh",
+            padding: "2rem",
+            background: "#0a0a0a",
+            color: "#eae6df",
+          }}
+        >
+          <div
+            style={{
+              display: "grid",
+              gap: "0.75rem",
+              maxWidth: "34rem",
+              padding: "1.2rem 1.4rem",
+              borderRadius: "6px",
+              border: "1px solid rgba(224, 155, 182, 0.55)",
+              background: "#131312",
+            }}
+          >
+            <strong style={{ color: "#e09bb6" }}>{t("Unexpected view error")}</strong>
+            <pre
+              style={{
+                margin: 0,
+                padding: "0.6rem",
+                borderRadius: "4px",
+                background: "#090909",
+                color: "#c8c3bc",
+                fontSize: "0.78rem",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+              }}
+            >
+              {msg}
+            </pre>
+            <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => this.setState({ error: null })}
+                style={{
+                  padding: "0.45rem 0.85rem",
+                  borderRadius: "4px",
+                  border: "1px solid #a6d17c",
+                  background: "rgba(166, 209, 124, 0.18)",
+                  color: "#f3ffe7",
+                  cursor: "pointer",
+                }}
+              >
+                {t("Reload view")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onGoHome();
+                }}
+                style={{
+                  padding: "0.45rem 0.85rem",
+                  borderRadius: "4px",
+                  border: "1px solid #3a3834",
+                  background: "#181816",
+                  color: "#eae6df",
+                  cursor: "pointer",
+                }}
+              >
+                {t("Back to Home")}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const zoomKey = "prism.ui.zoom";
 export const ZOOM_MIN = 70;
@@ -163,9 +272,11 @@ export function App() {
     write: (val: string) => setDrafts(d => ({ ...d, [draftKey]: val })),
   };
   return <div className="app" lang={lang} {...media.dropProps}>
-    {boot ? <Boot onDone={() => setBoot(false)} /> : page === "home" ? <Prism {...panel} /> : page === "llm" ?
-      <TokenLab {...panel} /> : page === "graph" ?
-        <GraphLab {...panel} /> : <Terminal {...panel} />}
+    <ViewErrorBoundary resetKey={`${boot ? "boot" : page}`} onGoHome={() => go("home")}>
+      {boot ? <Boot onDone={() => setBoot(false)} /> : page === "home" ? <Prism {...panel} /> : page === "llm" ?
+        <TokenLab {...panel} /> : page === "graph" ?
+          <GraphLab {...panel} /> : <Terminal {...panel} />}
+    </ViewErrorBoundary>
     {open && <Palette workspace={w} close={() => setOpen(false)} />}
     {media.overlays}
   </div>;

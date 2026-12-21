@@ -29,12 +29,14 @@ import {
   memoryHotSwap,
   memoryIngestBackground,
   memoryInspect,
+  memoryOverview,
   memoryRetrieve,
   type GraphActivationEvent,
   type MemoryContextBundle,
   type MemoryEngineChoice,
   type MemoryEngineId,
   type MemoryInspectState,
+  type MemoryOverviewState,
 } from "./memory";
 
 export type BackendId = "llama.cpp" | "strata" | "qwen4_fast" | "mlx" | "vllm" | "exllamav2" | "ollama" | "external";
@@ -582,6 +584,39 @@ function looksLikeRefusal(text: string): boolean {
   return /\b(non posso|non sono in grado|non ho accesso|impossibile aprire|cannot open|can't open|cannot access|don't have access|as an ai|come modello linguistico)\b/i.test(text);
 }
 
+/** Detect whether the user message asks for Blender / 3D scene modeling (always active, no toggle needed). */
+export function wantsBlenderTools(message: string, hasPreviousScene = false): boolean {
+  const text = message.trim();
+  if (!text) return false;
+  if (/\bbob 3d\b|\b(?:usa|use|con|with)\s+bob\b|\.pipe\b|\bsculta\b/i.test(text)) return true;
+  if (/\bblender\b|\.blend\b|\bbpy\b/i.test(text)) return true;
+  if (/\b(?:3d|tridimensional[ei]|scena\s+3d|modello\s+3d|oggetto\s+3d|scultura\s+3d|mesh\s+3d)\b/i.test(text)
+    && /\b(?:crea(?:re)?|genera(?:re)?|modella(?:re)?|costruisci|realizza(?:re)?|disegna(?:re)?|render(?:izza)?|fai|anima(?:re)?|build|create|model|sculpt|render|animate)\b/i.test(text)) {
+    return true;
+  }
+  if (hasPreviousScene && /\b(?:scena|luce|luci|materiale|materiali|camera|telecamera|colore|ruota|sposta|ingrandisci|aggiungi|modifica|scene|light|material|render)\b/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+/** Detect whether the user message asks for Computer Use 2.0 (Browser CDP / Desktop UIA / OS automation — always active). */
+export function wantsComputerUseTools(message: string): boolean {
+  const text = message.trim();
+  if (!text) return false;
+  // Direct UI / browser / desktop automation intents (IT + EN)
+  if (/\b(?:computer\s*use|usa\s+il\s+(?:computer|pc)|controlla\s+il\s+(?:computer|pc)|automatizza(?:re)?|browser\s+cdp|uia|set[\s-]of[\s-]mark)\b/i.test(text)) {
+    return true;
+  }
+  if (/\b(?:screenshot|schermata|cattura\s+(?:lo\s+)?schermo|guarda\s+(?:lo\s+)?schermo|cosa\s+c['’]?[eè]\s+(?:aperto|sullo\s+schermo)|finestre\s+aperte|elenca\s+le\s+finestre|list\s+windows|desktop\s+snapshot)\b/i.test(text)) {
+    return true;
+  }
+  if (/\b(?:clicca|click|premi\s+(?:su|il)|digita|compila\s+(?:il\s+)?form|scorri\s+la\s+pagina|leggi\s+la\s+pagina|estrai\s+(?:dalla|testo\s+dalla)\s+pagina|naviga\s+su|vai\s+sul\s+sito|interagisci\s+con)\b/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
 export const nativeChat = isTauri();
 
 function savedDirectory() {
@@ -664,12 +699,10 @@ export function useChat(open: boolean) {
   const [savedArtifacts, setSavedArtifacts] = useState<SavedArtifact[]>([]);
   const [computerResults, setComputerResults] = useState<ComputerActionResult[]>([]);
   const [pendingPcCommand, setPendingPcCommand] = useState<string>("");
-  const [computerUseEnabled, setComputerUseEnabledState] = useState<boolean>(() => {
-    try { return localStorage.getItem("prism.computerUse.v2") === "1"; } catch { return false; }
-  });
-  function setComputerUseEnabled(next: boolean) {
-    setComputerUseEnabledState(next);
-    try { localStorage.setItem("prism.computerUse.v2", next ? "1" : "0"); } catch { /* ignore */ }
+  // Computer Use 2.0 and Blender MCP are always active by design (no manual toggle required).
+  const computerUseEnabled = true;
+  function setComputerUseEnabled(_next: boolean) {
+    // Kept as a no-op for compatibility; Computer Use stays always active.
   }
   const [egmEnabled, setEgmEnabledState] = useState<boolean>(() => {
     try { return localStorage.getItem("prism.egm.enabled") === "1"; } catch { return false; }
@@ -693,7 +726,9 @@ export function useChat(open: boolean) {
   const [lastMemoryBundle, setLastMemoryBundle] = useState<MemoryContextBundle | null>(null);
   const [liveGraphEvent, setLiveGraphEvent] = useState<GraphActivationEvent | null>(null);
   const [memoryInspectState, setMemoryInspectState] = useState<MemoryInspectState | null>(null);
+  const [memoryOverviewState, setMemoryOverviewState] = useState<MemoryOverviewState | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
+  const backfilledSessionsRef = useRef<Set<string>>(new Set());
 
   // --- Cloud models and workspace agent ---
   const [cloudModels, setCloudModels] = useState<CloudModelSpec[]>([]);
@@ -833,13 +868,42 @@ export function useChat(open: boolean) {
     if (!nativeChat) return;
     const targetId = sid ?? sessionId;
     const targetProject = pkey ?? memoryProjectKey;
-    const [inspected, graph] = await Promise.all([
+    const [inspected, graph, overview] = await Promise.all([
       memoryInspect(targetId, targetProject),
       memoryGraphState(targetId, targetProject),
+      memoryOverview(100, 100),
     ]);
     if (inspected) setMemoryInspectState(inspected);
-    if (graph) setLiveGraphEvent(graph);
+    if (overview) setMemoryOverviewState(overview);
+    if (graph && graph.nodes.length > 0) {
+      setLiveGraphEvent(graph);
+    } else if (overview?.latest_graph && overview.latest_graph.nodes.length > 0) {
+      setLiveGraphEvent(overview.latest_graph);
+    } else if (graph) {
+      setLiveGraphEvent(graph);
+    }
   }, [sessionId, memoryProjectKey]);
+
+  async function saveMemoryNote(note: string): Promise<boolean> {
+    const clean = note.trim();
+    if (!nativeChat || !clean || memoryEngine === "off") return false;
+    setMemoryBusy(true);
+    try {
+      const nextTurn = Math.max(1, (memoryInspectState?.task_state.last_turn_id ?? 0) + 1);
+      const ok = await memoryIngestBackground({
+        sessionId,
+        projectKey: memoryProjectKey,
+        turnId: nextTurn,
+        role: "user",
+        content: `Ricorda che: ${clean}`,
+        background: false,
+      });
+      await refreshMemoryState(sessionId, memoryProjectKey);
+      return ok;
+    } finally {
+      setMemoryBusy(false);
+    }
+  }
 
   async function setMemoryEngine(next: MemoryEngineChoice) {
     setMemoryEngineState(next);
@@ -1112,8 +1176,38 @@ export function useChat(open: boolean) {
       void invoke("chat_set_idle_unload", { minutes: idleUnloadMinutes }).catch(() => undefined);
       void refreshRuntimeStatus();
       void refreshCloudModels();
+      // Hydrate SQLite memory overview and backfill any localStorage sessions missing from SQLite
+      void (async () => {
+        const ov = await memoryOverview(100, 100);
+        if (ov) {
+          setMemoryOverviewState(ov);
+          const knownOrigins = new Set(ov.recent_turns.map(tr => tr.origin_session_id || tr.session_id));
+          const missing = sessions.filter(s => s.messages.length > 0 && !knownOrigins.has(s.id) && !backfilledSessionsRef.current.has(s.id)).slice(0, 10);
+          for (const s of missing) {
+            backfilledSessionsRef.current.add(s.id);
+            const pk = s.project ? `${s.project.kind}:${s.project.location}` : s.folder && s.folder !== "Generale" ? `folder:${s.folder}` : "default";
+            let tIdx = 1;
+            for (const m of s.messages.slice(-12)) {
+              await memoryIngestBackground({
+                sessionId: s.id,
+                projectKey: pk,
+                turnId: tIdx,
+                role: m.role,
+                content: m.content,
+                background: true,
+              });
+              if (m.role === "assistant") tIdx++;
+            }
+          }
+          if (missing.length > 0) {
+            await refreshMemoryState();
+          } else if (ov.latest_graph && ov.latest_graph.nodes.length > 0) {
+            setLiveGraphEvent(prev => (prev && prev.nodes.length > 0 ? prev : ov.latest_graph ?? null));
+          }
+        }
+      })();
     }
-  }, [open, scan, idleUnloadMinutes, refreshRuntimeStatus, refreshCloudModels]);
+  }, [open, scan, idleUnloadMinutes, refreshRuntimeStatus, refreshCloudModels, sessions, refreshMemoryState]);
 
   useEffect(() => {
     if (!nativeChat || !open) return;
@@ -1206,7 +1300,9 @@ export function useChat(open: boolean) {
     if (nativeChat && memoryEngine !== "off" && finalText) {
       const writeTurnId = Math.max(1, Math.floor(updated.length / 2));
       const writeSessionId = sessionId;
-      const writeProjectKey = memoryProjectKey;
+      const writeProjectKey = ctxInfo.source?.location
+        ? `${ctxInfo.source.kind}:${ctxInfo.source.location}`
+        : memoryProjectKey;
       void (async () => {
         await memoryIngestBackground({
           sessionId: writeSessionId,
@@ -1214,7 +1310,7 @@ export function useChat(open: boolean) {
           turnId: writeTurnId,
           role: "user",
           content: ctxInfo.message,
-          background: true,
+          background: false,
         });
         await memoryIngestBackground({
           sessionId: writeSessionId,
@@ -1361,7 +1457,8 @@ export function useChat(open: boolean) {
     const createsProject = /\b(?:crea(?:re)?|genera(?:re)?|realizza(?:re)?|sviluppa(?:re)?|costruisci|build|create|generate|implementa)\b/i.test(message)
       && /\b(?:browser|app|gioco|game|sito|website|file|progetto|script|pagina|html|blender)\b/i.test(message);
     const wantsBob = /\bbob 3d\b|\b(?:usa|use|con|with)\s+bob\b|\.pipe\b/i.test(message);
-    const includeBlender = wantsBob || (blender === null && /\bblender\b|\.blend\b/i.test(message) && (createsProject || !!messages.at(-1)?.scenePath));
+    const includeBlender = wantsBlenderTools(message, !!messages.at(-1)?.scenePath);
+    const wantsCU = wantsComputerUseTools(message);
     let turnProject = project;
 
     let answer = "";
@@ -1451,10 +1548,13 @@ export function useChat(open: boolean) {
       let memoryPinned = "";
       let memoryRetrieved = "";
       const nextTurnId = Math.floor(messages.length / 2) + 1;
+      const turnProjectKey = turnProject?.source.location
+        ? `${turnProject.source.kind}:${turnProject.source.location}`
+        : memoryProjectKey;
       if (nativeChat && memoryEngine !== "off") {
         const memBundle = await memoryRetrieve({
           sessionId,
-          projectKey: memoryProjectKey,
+          projectKey: turnProjectKey,
           query: message,
           tokenBudget: memoryTokenBudget,
           currentTurnId: nextTurnId,
@@ -1466,6 +1566,15 @@ export function useChat(open: boolean) {
           memoryPinned = [memBundle.core_memory_text, memBundle.task_state_text].filter(Boolean).join("\n\n");
           memoryRetrieved = memBundle.retrieved_memory_text;
         }
+        // Immediately persist the user's message into Sistema D+ so nothing written in chat is ever lost!
+        void memoryIngestBackground({
+          sessionId,
+          projectKey: turnProjectKey,
+          turnId: nextTurnId,
+          role: "user",
+          content: message,
+          background: false,
+        }).then(() => refreshMemoryState(sessionId, turnProjectKey));
       }
 
       // Long-context management with Chunked Watermark Eviction (preserves KV-Cache prefix stability)
@@ -1516,7 +1625,7 @@ export function useChat(open: boolean) {
 
       const projectContext = sources.join("\n\n").slice(0, 48000);
       const workspace = turnProject?.source.kind === "folder" ? turnProject.source.location : null;
-      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || computerUseEnabled || egmEnabled);
+      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || wantsCU || egmEnabled);
       if (useAgentPipeline) {
         handledByAgent = true;
         const startedAt = performance.now();
@@ -1542,8 +1651,8 @@ export function useChat(open: boolean) {
           };
         }
         const agentMessages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
-        const liveBlender = blender !== null && !wantsBob
-          ? "Blender MCP is connected. For edits to the live scene, give one complete fenced python script beginning with import bpy. Prism lets the user review and run the script in the connected scene. Do not run project Python or claim the scene changed until Blender confirms it."
+        const liveBlender = includeBlender && !wantsBob
+          ? "Blender MCP & Headless Blender are always active. For 3D modeling or scene edits, prefer calling `blender_execute` directly (it bridges live Blender MCP :9876 automatically when open, or renders Scene.blend headless on any PC) or provide a complete runnable `import bpy` script."
           : "";
         const bobMode = wantsBob ? "For this 3D task, read the Bob language with bob_spec, then build the scene with bob_eval." : "";
         const sysExtras = [projectInventory, memoryPinned, liveBlender, bobMode].filter(Boolean).join("\n\n");
@@ -1565,13 +1674,13 @@ export function useChat(open: boolean) {
         if (stopRequested.current) { setStopped(true); return false; }
         const resp = await withAgentProgress(id, message, startedAt, turnProject?.source ?? null, () => runAgentTurn({
           session_id: sessionId,
-          project_key: memoryProjectKey,
+          project_key: turnProjectKey,
           messages: agentMessages,
           workspace,
-          model_spec: { ...modelSpec, max_tokens: workspace ? 4096 : 2048 },
-          enable_tools: !!workspace || computerUseEnabled,
+          model_spec: { ...modelSpec, max_tokens: 8192 },
+          enable_tools: !!workspace || wantsCU,
           include_blender: includeBlender,
-          include_computer_use: computerUseEnabled,
+          include_computer_use: wantsCU,
           enable_egm: egmEnabled,
           egm_passes: egmPasses,
           visual_review: false,
@@ -1696,7 +1805,9 @@ export function useChat(open: boolean) {
         if (nativeChat && memoryEngine !== "off") {
           const writeTurnId = Math.max(1, Math.floor(updated.length / 2));
           const writeSessionId = sessionId;
-          const writeProjectKey = memoryProjectKey;
+          const writeProjectKey = turnProject?.source.location
+            ? `${turnProject.source.kind}:${turnProject.source.location}`
+            : memoryProjectKey;
           const userText = message;
           const assistantText = finalAnswer;
           void (async () => {
@@ -1706,7 +1817,7 @@ export function useChat(open: boolean) {
               turnId: writeTurnId,
               role: "user",
               content: userText,
-              background: true,
+              background: false,
             });
             await memoryIngestBackground({
               sessionId: writeSessionId,
@@ -1977,8 +2088,8 @@ export function useChat(open: boolean) {
     computerResults, pendingPcCommand, runComputerAction, computerUseEnabled, setComputerUseEnabled,
     egmEnabled, setEgmEnabled, egmPasses, setEgmPasses,
     memoryEngine, setMemoryEngine, memoryTokenBudget, setMemoryTokenBudget, memoryProjectKey,
-    lastMemoryBundle, liveGraphEvent, memoryInspectState, memoryBusy,
-    consolidateMemory, refreshMemoryState, mutateGraphEntity,
+    lastMemoryBundle, liveGraphEvent, memoryInspectState, memoryOverviewState, memoryBusy,
+    consolidateMemory, refreshMemoryState, mutateGraphEntity, saveMemoryNote,
     cloudModels, selectedCloudModel, refreshCloudModels,
     agentSteps, openHeadlessBlender,
     pendingApproval, decideApproval, spillAlert, applyRecommendedCtx, dismissSpillAlert: () => setSpillAlert(null),

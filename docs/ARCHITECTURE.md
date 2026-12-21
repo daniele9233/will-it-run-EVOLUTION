@@ -17,8 +17,21 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
    - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
    - Espone **40 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **115 endpoint HTTP** (`114` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
-   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **Goldfish EGM**, Tools con Sculta, Bob e **Computer Use 2.0 CDP/UIA/SoM**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **116 endpoint HTTP** (`115` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
+   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite v2.0**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **Goldfish EGM**, Tools con Sculta, Bob, **Blender MCP portabile** e **Computer Use 2.0 sempre attivo**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
+
+---
+
+## Percorsi aggiunti nella v0.7.2
+
+| Flusso | Componenti |
+| --- | --- |
+| Computer Use & Blender MCP sempre attivi | `ChatProject.tsx`, `chat.ts` (`wantsComputerUseTools`, `wantsBlenderTools`), `WorkspaceBody.tsx` (policy sicurezza in Impostazioni), `prism_core/blender_headless.py` (discovery cross-platform + bridge loopback `127.0.0.1:9876` + fallback headless), `desktop/src-tauri/src/chat/blender.rs` e `computer.rs`. |
+| Qwen4 Vision on-demand & portabilità `qwen4_fast` | `chat/catalog.rs` (`is_large_vision_gguf`, `projector_for_turn`, `venv_python_accessible`, `prism_managed_python`) e `chat/runtime.rs` (`PYTHONPATH` fallback su `site-packages` quando il `.venv` di `qwen4_fast` appartiene a un altro utente/PC). |
+| Pannelli & Cronologia Chat ridimensionabili | `Terminal.tsx`, `Lab.tsx`, `ChatSidebar.tsx`, `LocalChat.tsx`, `terminal.css`, `local-chat.css` (splitter verticali persistenti in `localStorage` e finestra flottante cronologia ridimensionabile/espandibile). |
+| Persistenza immediata Chat → Memoria | `memory_engine/storage.py` (`get_overview`), `server.py` (`GET /v1/memory/overview`), `extractor.py` (DevOps/IT + `repair_and_parse_json` escape-aware), `desktop/src/lib/memory.ts`, `chat.ts` e `WorkspaceBody.tsx` (`BrainMemory`). |
+
+I dettagli operativi e i risultati GPU sono nelle [note della v0.7.2](RELEASE_v0.7.2.md).
 
 ---
 
@@ -114,7 +127,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 ```text
 will-it-run-EVOLUTION/
 ├── README.md                              # Panoramica completa, metriche e quickstart
-├── CHANGELOG.md                           # Cronologia release (v0.5.1, v0.6.0)
+├── CHANGELOG.md                           # Cronologia release (v0.5.1–v0.7.2)
 ├── AGENTS.md                              # Invarianti architetturali e regole del progetto
 ├── STUDIO3D_SKILL.md                      # Specifica tecnica e invarianti Studio 3D (Milestone 1–4)
 ├── CHAT_ARCHITECTURE.md                   # Note sul contratto Chat/Runtime

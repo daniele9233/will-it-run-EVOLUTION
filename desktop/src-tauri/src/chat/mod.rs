@@ -241,13 +241,14 @@ impl ChatEngine {
                 target_ctx,
                 resolved_launch.from_autotune,
             )?,
-            catalog::LocalEngine::Qwen4Fast { python, serve_py, models_dir, cwd } => {
+            catalog::LocalEngine::Qwen4Fast { python, serve_py, models_dir, cwd, site_packages } => {
                 Runtime::spawn_qwen4_fast(
                     model,
                     &python,
                     &serve_py,
                     &models_dir,
                     &cwd,
+                    site_packages.as_deref(),
                     target_ctx,
                     resolved_launch.from_autotune,
                 )?
@@ -526,12 +527,12 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
     metrics.ctx_size = Some(actual_ctx);
     send(events, Update::Generating)?;
     let mut messages = Vec::new();
-    let computer_guidance = "Prism Desktop gives you real Windows PC control actions. Whenever the user asks you to use the computer, open an application (such as Google Chrome, Edge, Firefox, Notepad, Calculator, Explorer, Blender, VS Code, Terminal, Settings, etc.), open a website/URL, search on Google, open a folder/file, or run a PC command: NEVER refuse or say you cannot access their computer. Emit the directive on the very first line using one of these exact JSON formats:\n\
+    let computer_guidance = "Prism Desktop gives you real PC control actions (always active). Whenever the user asks you to use the computer, open an application (such as Google Chrome, Edge, Firefox, Notepad, Calculator, Explorer, Blender, VS Code, Terminal, Settings, etc.), open a website/URL, search on Google, open a folder/file, or run a PC command: NEVER refuse or say you cannot access their computer. Emit the directive on the very first line using one of these exact JSON formats:\n\
 - Open an app: `<!-- PC_ACTION: {\"action\":\"open_app\",\"target\":\"chrome\"} -->`\n\
 - Open a URL: `<!-- PC_ACTION: {\"action\":\"open_url\",\"target\":\"https://example.com\"} -->`\n\
 - Search Google: `<!-- PC_ACTION: {\"action\":\"search_web\",\"target\":\"query\"} -->`\n\
 - Open a folder/file: `<!-- PC_ACTION: {\"action\":\"open_path\",\"target\":\"Desktop\"} -->`\n\
-- Run a PowerShell command (executed only after 1-click user confirmation): `<!-- PC_ACTION: {\"action\":\"run_command\",\"target\":\"Get-Date\"} -->`\n\
+- Run a command (executed only after 1-click user confirmation): `<!-- PC_ACTION: {\"action\":\"run_command\",\"target\":\"Get-Date\"} -->`\n\
 Then confirm concisely in the user's language.\n\n";
     let mut system_parts = String::from(computer_guidance);
     if request.blender_connected {
@@ -585,7 +586,7 @@ Then confirm concisely in the user's language.\n\n";
     let mut last_update = request_started;
     let mut completion = engine.client.post(format!("{}/v1/chat/completions", endpoint.url));
     if !endpoint.token.is_empty() { completion = completion.bearer_auth(endpoint.token); }
-    let max_tokens = if is_external { 2048 } else { 4096 };
+    let max_tokens = if is_external { 4096 } else { 8192 };
     let mut payload = serde_json::json!({
         "model": model_id,
         "messages": messages,

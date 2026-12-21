@@ -500,8 +500,17 @@ pub fn is_muse_glimmer_15(model: &Path) -> bool {
         .is_some_and(|name| name.to_ascii_lowercase().starts_with("muse-glimmer-1.5-"))
 }
 
+pub fn is_large_vision_gguf(model: &Path) -> bool {
+    model.file_stem().and_then(|name| name.to_str()).is_some_and(|name| {
+        let low = name.to_ascii_lowercase();
+        low.starts_with("muse-glimmer-1.5-") || low.starts_with("qwen4-")
+    })
+}
+
 pub fn projector_for_turn(model: &Path, projector: Option<PathBuf>, uses_vision: bool) -> Option<PathBuf> {
-    projector.filter(|_| uses_vision || !is_muse_glimmer_15(model))
+    // Load the mmproj vision projector on demand for 30B+ models so text-only turns stay
+    // fast and spill-free on 16 GiB GPUs while image/video turns always use full vision.
+    projector.filter(|_| uses_vision || !is_large_vision_gguf(model))
 }
 
 pub fn projector(model: &Path) -> Option<PathBuf> {
@@ -550,6 +559,7 @@ pub enum LocalEngine {
         serve_py: PathBuf,
         models_dir: PathBuf,
         cwd: PathBuf,
+        site_packages: Option<PathBuf>,
     },
 }
 
@@ -621,6 +631,56 @@ fn find_strata_bundle(ple_gguf: &Path) -> Option<LocalEngine> {
     })
 }
 
+fn venv_python_accessible(venv_dir: &Path) -> bool {
+    let cfg_path = venv_dir.join("pyvenv.cfg");
+    let Ok(cfg) = fs::read_to_string(&cfg_path) else {
+        return true;
+    };
+    let exe_name = if cfg!(windows) { "python.exe" } else { "python3" };
+    for line in cfg.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if val.is_empty() { continue; }
+        if key == "executable" && !Path::new(val).is_file() {
+            return false;
+        }
+        if key == "home" && !Path::new(val).join(exe_name).is_file() {
+            return false;
+        }
+    }
+    true
+}
+
+fn prism_managed_python() -> Option<PathBuf> {
+    if let Some(p) = env::var_os("PRISM_PYTHON").map(PathBuf::from) {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let venv = local.join("com.kikkoderiso.prism").join("venv");
+        let py = venv.join("Scripts").join("python.exe");
+        if py.is_file() && venv_python_accessible(&venv) {
+            return Some(py);
+        }
+    }
+    #[cfg(not(windows))]
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        for base in [
+            home.join("Library").join("Application Support").join("com.kikkoderiso.prism").join("venv"),
+            home.join(".local").join("share").join("com.kikkoderiso.prism").join("venv"),
+        ] {
+            let py = base.join("bin").join("python3");
+            if py.is_file() && venv_python_accessible(&base) {
+                return Some(py);
+            }
+        }
+    }
+    None
+}
+
 fn find_qwen4_fast_bundle(ngram_gguf: &Path) -> Option<LocalEngine> {
     let fname = ngram_gguf.file_name()?.to_str()?.to_ascii_lowercase();
     if !fname.contains("qwen4") {
@@ -638,8 +698,7 @@ fn find_qwen4_fast_bundle(ngram_gguf: &Path) -> Option<LocalEngine> {
         roots.push(PathBuf::from(r"F:\MODELLILOCALI\qwen4_fast"));
     }
     let root = roots.into_iter().find(|r| {
-        r.join(".venv").join("Scripts").join("python.exe").is_file()
-            && r.join("src").join("tools").join("serve.py").is_file()
+        r.join("src").join("tools").join("serve.py").is_file()
             && r.join("src").join("qwen4_fast_iq.exe").is_file()
             && r.join("models").join("iq3_xxs").join("qwen4_iq.q4iq").is_file()
     })?;
@@ -647,11 +706,24 @@ fn find_qwen4_fast_bundle(ngram_gguf: &Path) -> Option<LocalEngine> {
     if !ngram_gguf.starts_with(&root) && !fname.contains("ngram") {
         return None;
     }
+    let venv_dir = root.join(".venv");
+    let venv_py = venv_dir.join("Scripts").join("python.exe");
+    let (python, site_packages) = if venv_py.is_file() && venv_python_accessible(&venv_dir) {
+        (venv_py, None)
+    } else if let Some(fallback_py) = prism_managed_python() {
+        let sp = venv_dir.join("Lib").join("site-packages");
+        (fallback_py, sp.is_dir().then_some(sp))
+    } else if venv_py.is_file() {
+        (venv_py, None)
+    } else {
+        return None;
+    };
     Some(LocalEngine::Qwen4Fast {
-        python: root.join(".venv").join("Scripts").join("python.exe"),
+        python,
         serve_py: root.join("src").join("tools").join("serve.py"),
         models_dir: root.join("models"),
         cwd: root.join("src"),
+        site_packages,
     })
 }
 

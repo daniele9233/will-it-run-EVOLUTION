@@ -2150,69 +2150,74 @@ def get_computer_use_service(memory_pool: Any = None) -> ComputerUseService:
         return _GLOBAL_SERVICE
 
 
+class PolicyUpdateReq(BaseModel):
+    enabled: bool | None = None
+    mode: ComputerMode | None = None
+    allowed_domains: list[str] | None = None
+    blocked_domains: list[str] | None = None
+    allowed_apps: list[str] | None = None
+    focus_lock_window: dict[str, Any] | None = None
+    clear_focus_lock: bool = False
+    isolated_browser_profile: bool | None = None
+    max_tree_nodes: int | None = None
+    max_tree_tokens: int | None = None
+
+
+class KillSwitchReq(BaseModel):
+    active: bool = True
+    reason: str = ""
+
+
+class BrowserStartReq(BaseModel):
+    headless: bool = True
+    url: str = "about:blank"
+
+
+class BrowserActionReq(BaseModel):
+    action: Literal["navigate", "snapshot", "click", "type", "scroll", "extract", "screenshot", "som"]
+    url: str = ""
+    ref: str = ""
+    text: str = ""
+    clear: bool = True
+    press_enter: bool = False
+    direction: str = "down"
+    amount: int = 420
+    selector: str = ""
+    with_som: bool = False
+    highlight_ref: str = ""
+    approved: bool = False
+
+
+class DesktopActionReq(BaseModel):
+    action: Literal[
+        "snapshot",
+        "focus",
+        "click",
+        "type",
+        "hotkey",
+        "screenshot",
+        "som",
+        "set_focus_lock",
+        "clear_focus_lock",
+    ]
+    hwnd: int | None = None
+    title: str = ""
+    process: str = ""
+    ref: str = ""
+    x: int | None = None
+    y: int | None = None
+    text: str = ""
+    keys: str = ""
+    with_som: bool = False
+    highlight_ref: str = ""
+    approved: bool = False
+
+
 def mount(router: APIRouter, *, memory_pool: Any = None) -> ComputerUseService:
     """Mount all 11 Computer Use 2.0 routes on `/v1/computer/*` of the single authenticated sidecar."""
     svc = get_computer_use_service(memory_pool=memory_pool)
     if not _HAS_FASTAPI:
         return svc
-
-    class PolicyUpdateReq(BaseModel):
-        enabled: bool | None = None
-        mode: ComputerMode | None = None
-        allowed_domains: list[str] | None = None
-        blocked_domains: list[str] | None = None
-        allowed_apps: list[str] | None = None
-        focus_lock_window: dict[str, Any] | None = None
-        clear_focus_lock: bool = False
-        isolated_browser_profile: bool | None = None
-        max_tree_nodes: int | None = None
-        max_tree_tokens: int | None = None
-
-    class KillSwitchReq(BaseModel):
-        active: bool = True
-        reason: str = ""
-
-    class BrowserStartReq(BaseModel):
-        headless: bool = True
-        url: str = "about:blank"
-
-    class BrowserActionReq(BaseModel):
-        action: Literal["navigate", "snapshot", "click", "type", "scroll", "extract", "screenshot", "som"]
-        url: str = ""
-        ref: str = ""
-        text: str = ""
-        clear: bool = True
-        press_enter: bool = False
-        direction: str = "down"
-        amount: int = 420
-        selector: str = ""
-        with_som: bool = False
-        highlight_ref: str = ""
-        approved: bool = False
-
-    class DesktopActionReq(BaseModel):
-        action: Literal[
-            "snapshot",
-            "focus",
-            "click",
-            "type",
-            "hotkey",
-            "screenshot",
-            "som",
-            "set_focus_lock",
-            "clear_focus_lock",
-        ]
-        hwnd: int | None = None
-        title: str = ""
-        process: str = ""
-        ref: str = ""
-        x: int | None = None
-        y: int | None = None
-        text: str = ""
-        keys: str = ""
-        with_som: bool = False
-        highlight_ref: str = ""
-        approved: bool = False
 
     @router.get("/v1/computer/status")
     def computer_status() -> dict[str, Any]:

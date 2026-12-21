@@ -42,6 +42,15 @@ describe("studio3d client helpers", () => {
   it("extracts readable FastAPI detail messages from Core HTTP errors", () => {
     expect(formatStudio3DError(new Error('Core HTTP 409 Conflict: {"detail":"GPU Lease occupato"}')))
       .toBe("GPU Lease occupato");
+    expect(
+      formatStudio3DError(
+        new Error(
+          'Core HTTP 422 Unprocessable Entity: {"detail":[{"type":"missing","loc":["body","prompt"],"msg":"Field required","input":null}]}',
+        ),
+      ),
+    ).toBe("body.prompt: Field required");
+    expect(formatStudio3DError(new Error('Core HTTP 500: {"detail":{"message":"Errore interno"}}')))
+      .toBe("Errore interno");
     expect(formatStudio3DError("Plain error")).toBe("Plain error");
   });
 });

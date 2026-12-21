@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.2 · 20 dicembre 2026
+
+- **Computer Use & Blender MCP sempre attivi e portabili su qualsiasi PC**. Rimossi i pulsanti/toggle di attivazione dalla Chat (`ChatProject.tsx`, `chat.ts`) con routing automatico dei tool in base all'intento e policy di sicurezza spostate in **Impostazioni**. Bridge loopback Blender MCP (`127.0.0.1:9876`, main-thread `bpy.app.timers`) integrato e discovery universale cross-platform (Windows Registry/Scoop/Steam, macOS, Linux) con fallback headless trasparente (`blender_headless.py`, `blender.rs`, `computer.rs`).
+- **Qwen4 Vision on-demand & portabilità `qwen4_fast`**. Supporto completo per `Qwen4-35B-A3B-GSQ-RCO` con `--mmproj` on-demand nei turni visivi (`119.0 tok/s` misurati su RTX 4080 SUPER) e fallback automatico sul Python gestito di Prism con `PYTHONPATH` ai `site-packages` di `qwen4_fast` quando il `.venv` locale punta a un altro profilo utente (`catalog.rs`, `runtime.rs`).
+- **Cronologia chat & pannelli ridimensionabili**. Aggiunti splitter verticali trascinabili (salvati in `localStorage`) per sidebar **Progetti** e pannello **Telemetria**, titoli su 2 righe con anteprima nella sidebar e finestra flottante **Cronologia chat** ridimensionabile ed espandibile (`Terminal.tsx`, `Lab.tsx`, `ChatSidebar.tsx`, `LocalChat.tsx`).
+- **Persistenza immediata Chat → Memoria (`GET /v1/memory/overview`)**. Ogni messaggio utente viene persistito subito in SQLite prima della risposta LLM; nuova rotta `GET /v1/memory/overview`, estrattore DevOps/IT esteso (`extractor.py`) e tab **Memoria** aggiornata con apertura diretta su **Note**, `ACTIVE_TASK_STATE` cross-sessione e salvataggio rapido note (`WorkspaceBody.tsx`).
+- **Parser JSON resiliente & documenti enterprise completi (8192 token)**. Risolto il troncamento in `repair_and_parse_json` su payload `write_file` con virgolette escapate (`\"\"\"`) o newline grezzi, alzati `max_tokens` a `8192` e timeout locale a `300s`, e aggiunto `-B` a `run_tests` contro `.pyc` stale (`agent.py`, `tools.py`). Verificato dal vivo su GPU con tutti e 4 i modelli locali installati (`Qwen4 Vision`, `Qwen4-fast`, `Qwen3.8-27B-MTP`, `Muse-Glimmer-1.5-30B`).
+
+[Note di rilascio v0.7.2](docs/RELEASE_v0.7.2.md).
+
 ## v0.7.1 · 20 dicembre 2026
 
 - **Modalità attivabile Elephant-Goldfish Model (EGM · Apache-2.0)**. Nuovo toggle **Goldfish EGM** (`OFF` scuro → `ON` acceso luminoso) in Chat ispirato a `google/elephant-goldfish-model`: fase **Elephant** con memoria `Sistema D+` per redigere la specifica tecnica + 1–2 passaggi **Goldfish** stateless a memoria zero sullo stesso modello (**0 MB VRAM extra**) per intercettare blind spot, edge case e rischi prima dell'esecuzione dei tool.

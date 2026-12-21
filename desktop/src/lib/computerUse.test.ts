@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { wantsBlenderTools, wantsComputerUseTools } from "./chat";
 import { formatFocusLockLabel, isSingleShotOnly, parseDomainList } from "./computerUse";
 
 describe("computerUse helpers", () => {
@@ -28,5 +29,13 @@ describe("computerUse helpers", () => {
     expect(isSingleShotOnly({ risk: "high", never_bypass: true })).toBe(true);
     expect(isSingleShotOnly({ risk: "medium", never_bypass: false })).toBe(false);
     expect(isSingleShotOnly(null)).toBe(false);
+  });
+
+  it("routes always-active Computer Use and Blender tools automatically by intent", () => {
+    expect(wantsComputerUseTools("Apri il sito https://example.com e fai uno screenshot")).toBe(true);
+    expect(wantsComputerUseTools("Scrivi un documento enterprise su Rancher RKE2")).toBe(false);
+    expect(wantsBlenderTools("Crea una scena 3D su Blender con materiale Cycles", false)).toBe(true);
+    expect(wantsBlenderTools("Rendi la luce più calda", true)).toBe(true);
+    expect(wantsBlenderTools("Spiega cos'è Let's Encrypt", false)).toBe(false);
   });
 });

@@ -2,9 +2,10 @@ use std::{io::{Read, Write}, net::{Ipv4Addr, SocketAddr, TcpStream}, time::Durat
 
 use reqwest::{header::HeaderValue, Url};
 use serde_json::{json, Value};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use super::ChatEngine;
+use crate::memory::MemorySidecar;
 
 const VERSION: &str = "2025-06-18";
 
@@ -137,11 +138,22 @@ fn addon_action(port: u16, action: Action<'_>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn blender_scene(engine: State<'_, ChatEngine>, endpoint: Option<String>) -> Result<String, String> {
+pub async fn blender_scene(
+    app: AppHandle,
+    engine: State<'_, ChatEngine>,
+    sidecar: State<'_, MemorySidecar>,
+    endpoint: Option<String>,
+) -> Result<String, String> {
     let data = if let Some(endpoint) = endpoint.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
         mcp_action(endpoint, &engine.client, Action::Scene).await?
     } else {
-        tauri::async_runtime::spawn_blocking(|| addon_action(9876, Action::Scene)).await.map_err(|e| e.to_string())??
+        match tauri::async_runtime::spawn_blocking(|| addon_action(9876, Action::Scene)).await.map_err(|e| e.to_string())? {
+            Ok(live) => live,
+            Err(_) => {
+                // Zero-setup fallback on ANY PC: query Prism's always-active headless Blender bridge.
+                sidecar.request_json(&app, "GET", "/v1/blender/scene_info", None).await?
+            }
+        }
     };
     let mut payload = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     if payload.chars().count() > 4000 {
@@ -152,13 +164,41 @@ pub async fn blender_scene(engine: State<'_, ChatEngine>, endpoint: Option<Strin
 }
 
 #[tauri::command]
-pub async fn blender_execute(engine: State<'_, ChatEngine>, endpoint: Option<String>, code: String) -> Result<String, String> {
+pub async fn blender_execute(
+    app: AppHandle,
+    engine: State<'_, ChatEngine>,
+    sidecar: State<'_, MemorySidecar>,
+    endpoint: Option<String>,
+    code: String,
+    session_id: Option<String>,
+    workspace: Option<String>,
+) -> Result<String, String> {
     if code.trim().is_empty() || code.len() > 40_000 { return Err("blender_invalid_code".into()); }
     let result = if let Some(endpoint) = endpoint.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
         mcp_action(endpoint, &engine.client, Action::Execute(&code)).await?
     } else {
-        tauri::async_runtime::spawn_blocking(move || addon_action(9876, Action::Execute(&code)))
-            .await.map_err(|e| e.to_string())??
+        let code_clone = code.clone();
+        match tauri::async_runtime::spawn_blocking(move || addon_action(9876, Action::Execute(&code_clone)))
+            .await.map_err(|e| e.to_string())?
+        {
+            Ok(live) => live,
+            Err(_) => {
+                // Always-active fallback on ANY PC (Windows/macOS/Linux): execute via Headless Blender + Scene.blend!
+                let body = json!({
+                    "session_id": session_id.unwrap_or_else(|| "default".into()),
+                    "workspace": workspace,
+                    "code": code,
+                    "render_preview": true,
+                });
+                let headless = sidecar.request_json(&app, "POST", "/v1/blender/execute", Some(body)).await?;
+                if headless.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(headless.get("error").and_then(Value::as_str).unwrap_or("Blender script failed.").into());
+                }
+                let count = headless.pointer("/summary/object_count").and_then(Value::as_u64).unwrap_or(0);
+                let scene = headless.get("scene_path").and_then(Value::as_str).unwrap_or("Scene.blend");
+                return Ok(format!("Scena aggiornata ({count} oggetti) · {scene}"));
+            }
+        }
     };
     if result.get("executed").and_then(Value::as_bool) == Some(false) {
         return Err(result.get("error").and_then(Value::as_str).unwrap_or("Blender script failed.").into());

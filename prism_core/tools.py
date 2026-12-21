@@ -934,7 +934,7 @@ def execute_workspace_tool(
             if cmd_raw:
                 cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd_raw]
             elif (root / "pytest.ini").is_file() or (root / "pyproject.toml").is_file() or any(root.glob("**/test_*.py")):
-                cmd = [sys.executable, "-m", "pytest", "-q"]
+                cmd = [sys.executable, "-B", "-m", "pytest", "-q"]
             elif (root / "package.json").is_file():
                 cmd = ["npm.cmd" if os.name == "nt" else "npm", "test"]
             elif (root / "Cargo.toml").is_file():

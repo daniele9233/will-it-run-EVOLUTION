@@ -175,8 +175,14 @@ export function ChatSidebar({ chat, onSelect }: { chat: LocalChatState; onSelect
                   <button type="button" className="sidebar-chat-item" disabled={busy}
                     onClick={() => { chat.openSession(session.id); onSelect?.(); }}>
                     <strong title={session.title}>{session.title}</strong>
+                    {(() => {
+                      const lastMsg = session.messages.at(-1)?.content.replace(/\s+/g, " ").trim();
+                      return lastMsg && lastMsg !== session.title
+                        ? <span className="sidebar-chat-snippet" title={lastMsg}>{lastMsg.slice(0, 96)}</span>
+                        : null;
+                    })()}
                     <small>
-                      {session.modelName.split("-")[0] || "Chat"} · {shortTime(session.updatedAt)}
+                      {session.modelName.split("-")[0] || "Chat"} · {session.messages.length} msg · {shortTime(session.updatedAt)}
                       {session.tags.length > 0 && ` · ${session.tags.map(tg => `#${tg}`).join(" ")}`}
                     </small>
                   </button>

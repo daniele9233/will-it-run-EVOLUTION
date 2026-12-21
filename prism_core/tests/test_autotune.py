@@ -175,7 +175,7 @@ def test_autotune_store_sqlite_persistence_lookup_and_benchmark_sync(tmp_path: P
 
 def test_autotune_fastapi_routes_end_to_end(tmp_path: Path) -> None:
     token = "test-autotune-token"
-    app = create_app(db_path=str(tmp_path / "memory.sqlite3"), auth_token=token)
+    app = create_app(db_path=str(tmp_path / "memory.sqlite3"), api_token=token)
     headers = {"Authorization": f"Bearer {token}"}
     with TestClient(app) as client:
         # 1. Plan

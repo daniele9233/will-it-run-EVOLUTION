@@ -195,6 +195,13 @@ export interface Studio3DJobStep {
   error: string | null;
 }
 
+export interface Studio3DLiveEvent {
+  step: number;
+  kind: "object" | "material" | string;
+  name: string;
+  ts: number;
+}
+
 export interface Studio3DJob {
   job_id: string;
   project_id: string;
@@ -225,6 +232,7 @@ export interface Studio3DJob {
   memory_saved?: boolean;
   cad_metrics?: Studio3DCadMetrics | null;
   worker_pids?: number[];
+  live_events?: Studio3DLiveEvent[];
   render_device: string | null;
   triangles: number;
   bounds_m: [number, number, number];
@@ -422,18 +430,62 @@ export async function studio3dFetchBinary(projectId: string, relPath: string): P
   return new Uint8Array(raw).buffer;
 }
 
+function stringifyErrorField(val: unknown): string {
+  if (typeof val === "string") return val.trim();
+  if (Array.isArray(val)) {
+    const parts = val
+      .map(item => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object") {
+          const rec = item as { msg?: unknown; loc?: unknown; detail?: unknown; message?: unknown };
+          const loc = Array.isArray(rec.loc) ? rec.loc.filter(Boolean).join(".") : "";
+          const msg =
+            typeof rec.msg === "string"
+              ? rec.msg
+              : typeof rec.detail === "string"
+                ? rec.detail
+                : typeof rec.message === "string"
+                  ? rec.message
+                  : JSON.stringify(item);
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item ?? "");
+      })
+      .filter(Boolean);
+    return parts.join(" · ");
+  }
+  if (val && typeof val === "object") {
+    const rec = val as { detail?: unknown; error?: unknown; message?: unknown };
+    for (const candidate of [rec.detail, rec.error, rec.message]) {
+      if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+    }
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  }
+  return val == null ? "" : String(val);
+}
+
 export function formatStudio3DError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? "Errore Studio 3D");
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : stringifyErrorField(err) || "Errore Studio 3D";
   const jsonStart = raw.indexOf("{");
   if (jsonStart >= 0) {
     try {
-      const parsed = JSON.parse(raw.slice(jsonStart)) as { detail?: string; error?: string; message?: string };
-      if (parsed.detail) return parsed.detail;
-      if (parsed.error) return parsed.error;
-      if (parsed.message) return parsed.message;
+      const parsed = JSON.parse(raw.slice(jsonStart)) as { detail?: unknown; error?: unknown; message?: unknown };
+      for (const candidate of [parsed.detail, parsed.error, parsed.message]) {
+        const formatted = stringifyErrorField(candidate);
+        if (formatted) return formatted;
+      }
     } catch {
       /* keep raw message */
     }
   }
-  return raw;
+  return raw || "Errore Studio 3D";
 }

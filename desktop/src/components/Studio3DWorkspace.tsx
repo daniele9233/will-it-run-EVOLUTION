@@ -7,6 +7,7 @@ import {
   FolderOpen,
   ImagePlus,
   Layers,
+  LayoutGrid,
   Pause,
   Play,
   RefreshCw,
@@ -50,7 +51,7 @@ import {
   type Studio3DTransport,
   type ViewportCameraPose,
 } from "../lib/studio3d";
-import type { ViewportMeshStats, ViewportShading, ViewportViewMode } from "./PrismStudioViewport";
+import type { ViewportBuildProgress, ViewportMeshStats, ViewportShading, ViewportViewMode } from "./PrismStudioViewport";
 import type { PanelProps } from "./Terminal";
 import "./Studio3DWorkspace.css";
 
@@ -84,6 +85,7 @@ export function Studio3DWorkspace(w: PanelProps) {
   const [useMemory, setUseMemory] = useState<boolean>(true);
   const [transport, setTransport] = useState<Studio3DTransport>("auto");
   const [plannerModelId, setPlannerModelId] = useState<string>("__procedural__");
+  const plannerAutoSelectedRef = useRef(false);
   const [licenseConsent, setLicenseConsent] = useState<Record<string, boolean>>({});
   const [installJobs, setInstallJobs] = useState<Record<string, Studio3DRuntimeInstallJob>>({});
   const [critique, setCritique] = useState<Studio3DCritiqueResult | null>(null);
@@ -101,6 +103,11 @@ export function Studio3DWorkspace(w: PanelProps) {
   const [loadedRenderKey, setLoadedRenderKey] = useState<string>("");
   const [shading, setShading] = useState<ViewportShading>("pbr");
   const [viewMode, setViewMode] = useState<ViewportViewMode>("3d");
+  const [multiView, setMultiView] = useState<boolean>(true);
+  const [replayTick, setReplayTick] = useState<number>(0);
+  const [focusedObj, setFocusedObj] = useState<string | null>(null);
+  const [buildProgress, setBuildProgress] = useState<ViewportBuildProgress | null>(null);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [showSkeleton, setShowSkeleton] = useState<boolean>(false);
   const [activeAnim, setActiveAnim] = useState<string | null>(null);
   const [animPlaying, setAnimPlaying] = useState<boolean>(false);
@@ -121,10 +128,33 @@ export function Studio3DWorkspace(w: PanelProps) {
   const selectedPlannerModel = localModels.find(m => m.id === plannerModelId);
   const visionModels = localModels.filter(m => m.vision);
   const criticModel = selectedPlannerModel?.vision ? selectedPlannerModel : visionModels[0];
+
+  // Auto-select an installed local GGUF model once catalog loads so text prompts
+  // (e.g. "tempio cinese") actually generate the user's subject instead of the generic 0-VRAM demo template.
+  const preferredPlannerModelId =
+    localModels.find(m => m.id === w.chat.model?.id)?.id ?? localModels[0]?.id ?? "";
+  useEffect(() => {
+    if (plannerAutoSelectedRef.current || !preferredPlannerModelId) return;
+    plannerAutoSelectedRef.current = true;
+    setPlannerModelId(preferredPlannerModelId);
+  }, [preferredPlannerModelId]);
   const skills = status?.skills?.length ? status.skills : DEFAULT_SKILLS;
   const isRunning = Boolean(busyPhase) || job?.status === "running" || job?.status === "queued";
   const boneCount = meshStats?.boneCount || job?.bone_count || 0;
   const animClips = (meshStats?.animationNames?.length ? meshStats.animationNames : job?.animation_names) ?? [];
+
+  // Live elapsed-second heartbeat ONLY while a build/plan is active (zero timer in standby!)
+  useEffect(() => {
+    if (!isRunning) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.max(1, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isRunning]);
 
   const styleOptions: { id: Studio3DStyle; label: string }[] = [
     { id: "cycles", label: t("Photorealistic") },
@@ -310,7 +340,7 @@ export function Studio3DWorkspace(w: PanelProps) {
           setBusyPhase("");
           setError(formatStudio3DError(err));
         });
-    }, 450);
+    }, 260);
   }
 
   async function handlePickReferences(fileList?: FileList | null) {
@@ -408,6 +438,8 @@ export function Studio3DWorkspace(w: PanelProps) {
     setViewMode("3d");
     setRenderUrl(null);
     setLoadedRenderKey("");
+    setFocusedObj(null);
+    setBuildProgress(null);
     w.write(text);
     const useLlm = plannerModelId !== "__procedural__";
     try {
@@ -610,6 +642,11 @@ export function Studio3DWorkspace(w: PanelProps) {
     ? `SolidCraft B-Rep · 0 VRAM`
     : t("SolidCraft B-Rep · Optional");
 
+  const activeSkillName = skills.find(s => s.id === skillId)?.name ?? skillId;
+  const liveEvents = job?.live_events ?? [];
+  const outlinerNames = buildProgress?.meshNames?.length ? buildProgress.meshNames : (meshStats?.meshNames ?? []);
+  const livePhaseDisplay = busyPhase || job?.active_label || "";
+
   return (
     <section className="studio3d-root" aria-label={t("Studio 3D")}>
       <header className="studio3d-head">
@@ -643,7 +680,11 @@ export function Studio3DWorkspace(w: PanelProps) {
         </div>
       </header>
 
+      {/* Compact Prompt + Immediate Build Bar */}
       <div className="studio3d-prompt-box">
+        <div className="studio3d-guide-strip">
+          <span>{t("How it works: 1) Describe your 3D subject, 2) Keep a local AI model in Director Brain to generate your custom subject (or Procedural Demo for an instant 0-VRAM test), 3) Click Build 3D scene and drag in the viewport to orbit.")}</span>
+        </div>
         <div className="studio3d-prompt-row">
           <textarea
             aria-label={t("Describe the 3D object or scene")}
@@ -718,173 +759,43 @@ export function Studio3DWorkspace(w: PanelProps) {
           </div>
         )}
 
-        <div className="studio3d-controls-grid">
-          <div className="studio3d-field">
-            <span className="studio3d-field-label">{t("Modeling style")}</span>
-            <div className="studio3d-pills" role="group" aria-label={t("Modeling style")}>
-              {styleOptions.map(opt => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className="studio3d-pill"
-                  aria-pressed={style === opt.id}
-                  disabled={isRunning}
-                  onClick={() => setStyle(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="studio3d-field">
-            <span className="studio3d-field-label">{t("Modeling mode")}</span>
-            <div className="studio3d-pills" role="group" aria-label={t("Modeling mode")}>
-              {modeOptions.map(opt => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className="studio3d-pill"
-                  aria-pressed={mode === opt.id}
-                  disabled={isRunning}
-                  onClick={() => setMode(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="studio3d-field">
-            <label className="studio3d-field-label" htmlFor="studio3d-planner">
-              {t("Director brain")}
-            </label>
-            <select
-              id="studio3d-planner"
-              className="studio3d-select"
-              value={plannerModelId}
-              disabled={isRunning}
-              onChange={e => setPlannerModelId(e.target.value)}
-            >
-              <option value="__procedural__">{t("Instant procedural blueprint · 0 VRAM")}</option>
-              {localModels.map(m => (
-                <option key={m.id} value={m.id}>
-                  {m.name} {m.vision ? "· Vision" : ""}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="studio3d-field">
-            <label className="studio3d-field-label" htmlFor="studio3d-engine">
-              {t("Geometry engine")}
-            </label>
-            <select
-              id="studio3d-engine"
-              className="studio3d-select"
-              value={engine}
-              disabled={isRunning}
-              onChange={e => setEngine(e.target.value as Studio3DEngine)}
-            >
-              <option value="auto">{t("Auto (SolidCraft B-Rep for CAD, else Blender)")}</option>
-              <option value="blender">{t("Blender 5.3 (Sculpt & Box Modeling)")}</option>
-              <option value="solidcraft" disabled={!solidcraftReady}>
-                {solidcraftReady ? t("SolidCraft B-Rep (0 VRAM · STEP/STL)") : t("SolidCraft B-Rep (not installed)")}
-              </option>
-              <option value="mapanything" disabled={!mapanythingReady}>
-                {mapanythingReady ? t("MapAnything · Metric Photo 3D (Apache-2.0)") : t("MapAnything (not installed)")}
-              </option>
-              <option value="hunyuan3d" disabled={!hunyuanReady}>
-                {hunyuanReady ? t("Hunyuan3D-2.1 · 2-Stage Neural PBR (CUDA)") : t("Hunyuan3D-2.1 (optional pack)")}
-              </option>
-            </select>
-          </div>
-
-          <div className="studio3d-field">
-            <label className="studio3d-field-label" htmlFor="studio3d-transport">
-              {t("Blender bridge")}
-            </label>
-            <select
-              id="studio3d-transport"
-              className="studio3d-select"
-              value={transport}
-              disabled={isRunning}
-              onChange={e => setTransport(e.target.value as Studio3DTransport)}
-            >
-              <option value="auto">{t("Auto (Live MCP if open, else Headless)")}</option>
-              <option value="headless">{t("Headless Zero-Setup (background)")}</option>
-              <option value="live">{t("Live mcp-for-blender (:9876)")}</option>
-            </select>
-          </div>
-
-          <div className="studio3d-field">
-            <span className="studio3d-field-label">{t("Rigging & Memory")}</span>
-            <div className="studio3d-pills">
-              <button
-                type="button"
-                className="studio3d-pill"
-                aria-pressed={autoRig || skillId === "character-rig"}
-                disabled={isRunning}
-                onClick={() => setAutoRig(v => !v)}
-              >
-                <Bone size={13} /> {t("Auto-Rig + FBX")}
-              </button>
-              <button
-                type="button"
-                className="studio3d-pill"
-                aria-pressed={useMemory}
-                disabled={isRunning}
-                onClick={() => setUseMemory(v => !v)}
-              >
-                {t("Sistema D+ Memory")}
-              </button>
-            </div>
-          </div>
-
-          {solidcraftReady && (engine === "solidcraft" || skillId === "cad-engineering" || style === "cad") && (
-            <div className="studio3d-field">
-              <span className="studio3d-field-label">{t("CAD Look-Dev")}</span>
-              <button
-                type="button"
-                className="studio3d-pill"
-                aria-pressed={cadHandoff}
-                disabled={isRunning}
-                onClick={() => setCadHandoff(v => !v)}
-              >
-                {cadHandoff ? t("Blender Cycles handoff: ON") : t("Pure SolidCraft · 0 VRAM only")}
-              </button>
-            </div>
+        <div className="studio3d-launch-row">
+          <button
+            type="button"
+            className="studio3d-btn primary"
+            disabled={!nativeChat || !bridgeReady || isRunning || !prompt.trim()}
+            onClick={() => void handleBuild()}
+          >
+            <Play size={15} /> {t("Build 3D scene")}
+          </button>
+          {isRunning && (
+            <button type="button" className="studio3d-btn danger" onClick={() => void handleCancel()}>
+              <Square size={14} /> {t("Cancel")}
+            </button>
           )}
-        </div>
-
-        <div className="studio3d-field">
-          <span className="studio3d-field-label">{t("Pipeline & skill")}</span>
-          <div className="studio3d-skills-grid" role="group" aria-label={t("Pipeline & skill")}>
-            {skills.map(sk => {
-              const active = skillId === sk.id;
-              return (
-                <button
-                  key={sk.id}
-                  type="button"
-                  className="studio3d-skill-card"
-                  data-active={active}
-                  aria-pressed={active}
-                  disabled={isRunning}
-                  onClick={() => handleSelectSkill(sk.id)}
-                >
-                  <strong>
-                    <span>{sk.name}</span>
-                    <span className="studio3d-skill-badge">{active ? "ON" : "OFF"}</span>
-                  </strong>
-                  <small>{sk.description}</small>
-                </button>
-              );
-            })}
+          <div className="studio3d-launch-meta">
+            {isRunning ? (
+              <span className="studio3d-live-status">
+                <span className="studio3d-pulse-dot" aria-hidden="true" />
+                {livePhaseDisplay}
+                {elapsedSec > 0 ? ` · ${elapsedSec}s` : ""}
+              </span>
+            ) : (
+              <span>
+                {selectedPlannerModel ? selectedPlannerModel.name : t("Instant procedural blueprint · 0 VRAM")} · {activeSkillName}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Central Real-Time Hybrid Viewport */}
+      {error && (
+        <div className="studio3d-alert" role="alert">
+          {error}
+        </div>
+      )}
+
+      {/* HERO Central Real-Time 3-View Hybrid Stage */}
       <div className="studio3d-stage-card">
         <div className="studio3d-stage-toolbar">
           <div className="studio3d-pills" role="group" aria-label={t("Viewport shading")}>
@@ -942,6 +853,27 @@ export function Studio3DWorkspace(w: PanelProps) {
           </div>
 
           <div className="studio3d-pills">
+            <button
+              type="button"
+              className="studio3d-pill"
+              aria-pressed={multiView}
+              disabled={viewMode !== "3d"}
+              onClick={() => setMultiView(v => !v)}
+              title={multiView ? t("3 Views Live") : t("Single view")}
+            >
+              <LayoutGrid size={13} /> {multiView ? t("3 Views Live") : t("Single view")}
+            </button>
+            <button
+              type="button"
+              className="studio3d-pill"
+              disabled={!glbBuffer || viewMode !== "3d"}
+              onClick={() => {
+                setViewMode("3d");
+                setReplayTick(n => n + 1);
+              }}
+            >
+              <Play size={13} /> {t("Replay build")}
+            </button>
             {boneCount > 0 && (
               <button
                 type="button"
@@ -957,8 +889,7 @@ export function Studio3DWorkspace(w: PanelProps) {
             {animClips.length > 0 && (
               <>
                 <select
-                  className="studio3d-select"
-                  style={{ width: "auto", padding: "0.26rem 0.45rem", fontSize: "0.76rem" }}
+                  className="studio3d-select studio3d-select-inline"
                   aria-label={t("Animation clip")}
                   value={activeAnim ?? animClips[0] ?? ""}
                   onChange={e => setActiveAnim(e.target.value)}
@@ -984,7 +915,10 @@ export function Studio3DWorkspace(w: PanelProps) {
               type="button"
               className="studio3d-pill"
               disabled={!glbBuffer}
-              onClick={() => setResetCamTick(n => n + 1)}
+              onClick={() => {
+                setFocusedObj(null);
+                setResetCamTick(n => n + 1);
+              }}
               title={t("Center camera")}
             >
               <RotateCcw size={13} /> {t("Center camera")}
@@ -1009,6 +943,10 @@ export function Studio3DWorkspace(w: PanelProps) {
               shading={shading}
               viewMode={viewMode}
               renderUrl={renderUrl}
+              multiView={multiView}
+              animateBuild
+              replayTick={replayTick}
+              focusObjectName={focusedObj}
               showSkeleton={showSkeleton}
               activeAnimation={activeAnim}
               animationPlaying={animPlaying}
@@ -1016,14 +954,19 @@ export function Studio3DWorkspace(w: PanelProps) {
               resetCameraTick={resetCamTick}
               cameraRef={cameraPoseRef}
               onStats={setMeshStats}
+              onBuildProgress={setBuildProgress}
             />
           </Suspense>
 
           {!glbBuffer && !renderUrl && (
-            <div className="studio3d-empty-overlay">
-              <div className="studio3d-empty-box">
-                <strong>{t("Real-time 3D viewport ready")}</strong>
-                <span>{t("Describe your subject above and launch Studio 3D to watch every modeling, material and lighting step live.")}</span>
+            <div className="studio3d-empty-overlay" data-multi={multiView && viewMode === "3d"}>
+              <div className="studio3d-empty-box" data-busy={isRunning}>
+                <strong>{isRunning ? t("Building 3D scene in progress…") : t("Real-time 3D viewport ready")}</strong>
+                <span>
+                  {isRunning
+                    ? `${livePhaseDisplay || t("Building…")}${elapsedSec > 0 ? ` (${elapsedSec}s)` : ""}`
+                    : t("Describe your subject above and launch Studio 3D to watch every modeling, material and lighting step live.")}
+                </span>
               </div>
             </div>
           )}
@@ -1045,6 +988,43 @@ export function Studio3DWorkspace(w: PanelProps) {
             </div>
           )}
         </div>
+
+        {/* Live Scene Outliner & Real-Time Blender Stream */}
+        {(outlinerNames.length > 0 || liveEvents.length > 0) && (
+          <div className="studio3d-outliner">
+            <div className="studio3d-outliner-head">
+              <strong>
+                {isRunning ? t("Live build stream") : t("Scene Outliner")} ·{" "}
+                {outlinerNames.length > 0 ? `${outlinerNames.length} mesh` : `${liveEvents.length} eventi`}
+              </strong>
+              <span>{t("Click an object to focus Live detail")}</span>
+            </div>
+            <div className="studio3d-outliner-chips">
+              {outlinerNames.length > 0
+                ? outlinerNames.slice(0, 48).map((name, idx) => {
+                    const isBuilt = !buildProgress?.building || idx < buildProgress.builtCount;
+                    const isActive = buildProgress?.activeName === name || focusedObj === name;
+                    return (
+                      <button
+                        key={`${name}_${idx}`}
+                        type="button"
+                        className="studio3d-outliner-chip"
+                        data-built={isBuilt}
+                        data-active={isActive}
+                        onClick={() => setFocusedObj(prev => (prev === name ? null : name))}
+                      >
+                        {name}
+                      </button>
+                    );
+                  })
+                : liveEvents.slice(-18).map((ev, idx) => (
+                    <span key={`${ev.name}_${idx}`} className="studio3d-outliner-chip" data-built="true">
+                      {ev.kind === "material" ? `mat:${ev.name}` : ev.name}
+                    </span>
+                  ))}
+            </div>
+          </div>
+        )}
 
         {/* Step-by-Step Timeline Scrubber */}
         <div className="studio3d-timeline" role="group" aria-label={t("Pipeline timeline")}>
@@ -1086,23 +1066,8 @@ export function Studio3DWorkspace(w: PanelProps) {
         </div>
       </div>
 
-      {/* Primary Action Bar */}
+      {/* Output & Export Action Bar */}
       <div className="studio3d-actions">
-        <button
-          type="button"
-          className="studio3d-btn primary"
-          disabled={!nativeChat || !bridgeReady || isRunning || !prompt.trim()}
-          onClick={() => void handleBuild()}
-        >
-          <Play size={15} /> {t("Build 3D scene")}
-        </button>
-
-        {isRunning && (
-          <button type="button" className="studio3d-btn danger" onClick={() => void handleCancel()}>
-            <Square size={14} /> {t("Cancel")}
-          </button>
-        )}
-
         <button
           type="button"
           className="studio3d-btn"
@@ -1210,11 +1175,178 @@ export function Studio3DWorkspace(w: PanelProps) {
         </div>
       )}
 
-      {error && (
-        <div className="studio3d-alert" role="alert">
-          {error}
+      {/* Clean Non-Overlapping Controls & Skills Section */}
+      <div className="studio3d-settings-box">
+        <div className="studio3d-controls-grid">
+          <div className="studio3d-field">
+            <span className="studio3d-field-label">{t("Modeling style")}</span>
+            <div className="studio3d-pills" role="group" aria-label={t("Modeling style")}>
+              {styleOptions.map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="studio3d-pill"
+                  aria-pressed={style === opt.id}
+                  disabled={isRunning}
+                  onClick={() => setStyle(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="studio3d-field">
+            <span className="studio3d-field-label">{t("Modeling mode")}</span>
+            <div className="studio3d-pills" role="group" aria-label={t("Modeling mode")}>
+              {modeOptions.map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="studio3d-pill"
+                  aria-pressed={mode === opt.id}
+                  disabled={isRunning}
+                  onClick={() => setMode(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="studio3d-field">
+            <label className="studio3d-field-label" htmlFor="studio3d-planner">
+              {t("Director brain")}
+            </label>
+            <select
+              id="studio3d-planner"
+              className="studio3d-select"
+              value={plannerModelId}
+              disabled={isRunning}
+              onChange={e => {
+                plannerAutoSelectedRef.current = true;
+                setPlannerModelId(e.target.value);
+              }}
+            >
+              <option value="__procedural__">{t("Instant procedural blueprint · 0 VRAM")}</option>
+              {localModels.map(m => (
+                <option key={m.id} value={m.id}>
+                  {m.name} {m.vision ? "· Vision" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="studio3d-field">
+            <label className="studio3d-field-label" htmlFor="studio3d-engine">
+              {t("Geometry engine")}
+            </label>
+            <select
+              id="studio3d-engine"
+              className="studio3d-select"
+              value={engine}
+              disabled={isRunning}
+              onChange={e => setEngine(e.target.value as Studio3DEngine)}
+            >
+              <option value="auto">{t("Auto (SolidCraft B-Rep for CAD, else Blender)")}</option>
+              <option value="blender">{t("Blender 5.3 (Sculpt & Box Modeling)")}</option>
+              <option value="solidcraft" disabled={!solidcraftReady}>
+                {solidcraftReady ? t("SolidCraft B-Rep (0 VRAM · STEP/STL)") : t("SolidCraft B-Rep (not installed)")}
+              </option>
+              <option value="mapanything" disabled={!mapanythingReady}>
+                {mapanythingReady ? t("MapAnything · Metric Photo 3D (Apache-2.0)") : t("MapAnything (not installed)")}
+              </option>
+              <option value="hunyuan3d" disabled={!hunyuanReady}>
+                {hunyuanReady ? t("Hunyuan3D-2.1 · 2-Stage Neural PBR (CUDA)") : t("Hunyuan3D-2.1 (optional pack)")}
+              </option>
+            </select>
+          </div>
+
+          <div className="studio3d-field">
+            <label className="studio3d-field-label" htmlFor="studio3d-transport">
+              {t("Blender bridge")}
+            </label>
+            <select
+              id="studio3d-transport"
+              className="studio3d-select"
+              value={transport}
+              disabled={isRunning}
+              onChange={e => setTransport(e.target.value as Studio3DTransport)}
+            >
+              <option value="auto">{t("Auto (Live MCP if open, else Headless)")}</option>
+              <option value="headless">{t("Headless Zero-Setup (background)")}</option>
+              <option value="live">{t("Live mcp-for-blender (:9876)")}</option>
+            </select>
+          </div>
+
+          <div className="studio3d-field">
+            <span className="studio3d-field-label">{t("Rigging & Memory")}</span>
+            <div className="studio3d-pills">
+              <button
+                type="button"
+                className="studio3d-pill"
+                aria-pressed={autoRig || skillId === "character-rig"}
+                disabled={isRunning}
+                onClick={() => setAutoRig(v => !v)}
+              >
+                <Bone size={13} /> {t("Auto-Rig + FBX")}
+              </button>
+              <button
+                type="button"
+                className="studio3d-pill"
+                aria-pressed={useMemory}
+                disabled={isRunning}
+                onClick={() => setUseMemory(v => !v)}
+              >
+                {t("Sistema D+ Memory")}
+              </button>
+            </div>
+          </div>
+
+          {solidcraftReady && (engine === "solidcraft" || skillId === "cad-engineering" || style === "cad") && (
+            <div className="studio3d-field">
+              <span className="studio3d-field-label">{t("CAD Look-Dev")}</span>
+              <button
+                type="button"
+                className="studio3d-pill"
+                aria-pressed={cadHandoff}
+                disabled={isRunning}
+                onClick={() => setCadHandoff(v => !v)}
+              >
+                {cadHandoff ? t("Blender Cycles handoff: ON") : t("Pure SolidCraft · 0 VRAM only")}
+              </button>
+            </div>
+          )}
         </div>
-      )}
+
+        <details className="studio3d-inspector">
+          <summary>
+            {t("Pipeline & skill")} — <strong className="green">{activeSkillName}</strong>
+          </summary>
+          <div className="studio3d-skills-grid" role="group" aria-label={t("Pipeline & skill")}>
+            {skills.map(sk => {
+              const active = skillId === sk.id;
+              return (
+                <button
+                  key={sk.id}
+                  type="button"
+                  className="studio3d-skill-card"
+                  data-active={active}
+                  aria-pressed={active}
+                  disabled={isRunning}
+                  onClick={() => handleSelectSkill(sk.id)}
+                >
+                  <strong>
+                    <span>{sk.name}</span>
+                    <span className="studio3d-skill-badge">{active ? "ON" : "OFF"}</span>
+                  </strong>
+                  <small>{sk.description}</small>
+                </button>
+              );
+            })}
+          </div>
+        </details>
+      </div>
 
       {status?.runtimes && (
         <details className="studio3d-inspector">
