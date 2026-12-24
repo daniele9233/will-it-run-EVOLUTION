@@ -180,3 +180,9 @@ export function formatFocusLockLabel(win: FocusLockWindow | null | undefined): s
 export function isSingleShotOnly(approval: { risk?: string; never_bypass?: boolean } | null | undefined): boolean {
   return Boolean(approval?.never_bypass);
 }
+
+/** What one approval covers when the session cannot be trusted: this action only, or the same site for the rest of the request. */
+export function approvalScope(approval: { risk?: string; never_bypass?: boolean; once_per_target?: boolean }): "" | "SINGLE-SHOT" | "RICHIESTA" {
+  if (!approval.never_bypass) return "";
+  return approval.once_per_target ? "RICHIESTA" : "SINGLE-SHOT";
+}

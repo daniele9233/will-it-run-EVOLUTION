@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from memory_engine.factory import create_memory_engine
@@ -237,3 +240,38 @@ def test_actr_anti_snowball_and_window_echo_dedup() -> None:
     finally:
         eng.shutdown()
         eng.storage.close()
+
+
+_CONSTRAINT = "Vincolo: Altezza massima 18.5 metri."
+_ACTIVE_CONSTRAINTS = "SELECT content FROM memory_items WHERE status = 'active' AND fact_key LIKE 'constraint:%' ORDER BY content"
+
+
+def _engine(db_path: Path):
+    return create_memory_engine(
+        session_id="chat", project_key="p", db_path=db_path, active_engine="hybrid_bc", prefer_neural=False, use_reranker=False
+    )
+
+
+def test_a_repeated_constraint_is_recognised_after_a_restart(tmp_path: Path) -> None:
+    script = (
+        "import sys; from pathlib import Path; from memory_engine.tests.test_d_plus_features import _CONSTRAINT, _engine\n"
+        "eng = _engine(Path(sys.argv[1])); eng.ingest(int(sys.argv[2]), 'user', _CONSTRAINT); eng.shutdown(); eng.storage.close()"
+    )
+    db_path = tmp_path / "memory.sqlite3"
+    for turn, seed in ((1, "1"), (2, "2")):  # Python gives every run its own seed; fixed here so that they surely differ
+        subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", script, str(db_path), str(turn)],
+            check=True, cwd=Path(__file__).parents[2], env={**os.environ, "PYTHONHASHSEED": seed},
+        )
+    eng = _engine(db_path)
+    assert len(eng.storage.conn.execute(_ACTIVE_CONSTRAINTS).fetchall()) == 1
+
+
+def test_constraints_saved_by_older_versions_are_recognised(tmp_path: Path) -> None:
+    eng = _engine(tmp_path / "memory.sqlite3")
+    eng.ingest(1, "user", _CONSTRAINT)
+    eng.storage.conn.execute("UPDATE memory_items SET fact_key = 'constraint:12345' WHERE fact_key LIKE 'constraint:%'")
+    eng.ingest(2, "user", _CONSTRAINT)
+    eng.ingest(3, "user", "Vincolo: Budget massimo 900 euro.")
+    active = [row[0] for row in eng.storage.conn.execute(_ACTIVE_CONSTRAINTS)]
+    assert len(active) == 2 and "18.5" in active[0] and "900" in active[1]

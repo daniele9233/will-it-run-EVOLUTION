@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Monitor, OctagonAlert, Play, Plus, ShieldCheck, Sparkles, Terminal as TerminalIcon, X } from "lucide-react";
+import { Brain, ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Monitor, OctagonAlert, Play, Plus, ShieldCheck, Sparkles, Terminal as TerminalIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { chatError, nativeChat, type LocalChatState, type ProjectSnapshot, type ProjectSource } from "../lib/chat";
@@ -151,6 +151,18 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
           {t("Goldfish EGM")}
           <span className="cu-pill">{chat.egmEnabled ? `ON · ×${chat.egmPasses}` : "OFF"}</span>
         </button>
+        {chat.agentReasoningAvailable && <button
+          type="button"
+          className={`cu-toggle-btn ${chat.agentReasoning ? "is-on" : "is-off"}`}
+          disabled={busy}
+          aria-pressed={chat.agentReasoning}
+          title={t("The agent thinks before each step: more accurate, but slower.")}
+          onClick={() => chat.setAgentReasoning(!chat.agentReasoning)}
+        >
+          <Brain aria-hidden="true"/>
+          {t("Agent reasoning")}
+          <span className="cu-pill">{chat.agentReasoning ? "ON" : "OFF"}</span>
+        </button>}
         {(cuStatus?.policy.kill_switch_active || chat.agentSteps.some(s => s.tool.startsWith("browser_") || s.tool.startsWith("desktop_"))) && (
           <button
             type="button"

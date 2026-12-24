@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import zipfile
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from . import blender_headless, cad3d, computer_use, egm, sculta_engine, studio3d
-from .agent import AgentOrchestrator
+from .agent import AgentOrchestrator, AgentRunResponse
 from .autotune import (
     AutoTuneCandidate,
     AutoTuneStore,
@@ -75,6 +77,7 @@ class GatewayPlanReq(BaseModel):
     requested_ctx: int = 32768
     max_model_ctx: int = 131072
     size_bytes: int | None = None
+    runtime_fits: bool = True  # Prism always launches llama-server with `--fit on` here
 
 
 class GatewayRecordReq(BaseModel):
@@ -162,7 +165,6 @@ class AgentTurnReq(BaseModel):
     visual_review: bool = False
     vision_capable: bool = False
     trust_session: bool = False
-    max_steps: int = 8
     progress_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
 
 
@@ -521,6 +523,7 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             requested_ctx=req.requested_ctx,
             max_model_ctx=req.max_model_ctx,
             size_bytes=req.size_bytes,
+            runtime_fits=req.runtime_fits,
         ).model_dump()
 
     @router.post("/v1/gateway/record")
@@ -562,6 +565,7 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             req.arguments,
             workspace=ws,
             created_in_session=services.approvals.created_for(req.session_id),
+            commands=services.approvals.commands_for(req.session_id),
             trust_session=req.approved or services.approvals.is_trusted(req.session_id),
         )
         if cls.requires_approval and not req.approved:
@@ -577,9 +581,17 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         return {"status": "executed", "result": res.model_dump()}
 
     # --- 6. Agentic Multi-Step Turn + Approval Resume ---
+    async def run_agent(request: Request, run_id: str | None, work: Callable[[], AgentRunResponse]) -> dict[str, Any]:
+        """Stop the agent if the app gives up waiting: it must not keep changing files with nobody watching."""
+        task = asyncio.ensure_future(run_in_threadpool(work))
+        while not (await asyncio.wait({task}, timeout=1.0))[0]:
+            if run_id and await request.is_disconnected():
+                services.agent.cancel(run_id)
+        return task.result().model_dump()
+
     @router.post("/v1/agent/turn")
-    def agent_turn(req: AgentTurnReq) -> dict[str, Any]:
-        return services.agent.start_turn(
+    async def agent_turn(req: AgentTurnReq, request: Request) -> dict[str, Any]:
+        return await run_agent(request, req.progress_id, lambda: services.agent.start_turn(
             session_id=req.session_id,
             project_key=req.project_key,
             messages=req.messages,
@@ -593,9 +605,8 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             visual_review=req.visual_review,
             vision_capable=req.vision_capable,
             trust_session=req.trust_session,
-            max_steps=req.max_steps,
             progress_id=req.progress_id,
-        ).model_dump()
+        ))
 
     @router.get("/v1/agent/progress/{progress_id}")
     def agent_progress(progress_id: str) -> dict[str, Any] | None:
@@ -606,12 +617,12 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         return {"cancelled": services.agent.cancel(progress_id)}
 
     @router.post("/v1/agent/resume")
-    def agent_resume(req: AgentResumeReq) -> dict[str, Any]:
-        return services.agent.resume_turn(
+    async def agent_resume(req: AgentResumeReq, request: Request) -> dict[str, Any]:
+        return await run_agent(request, req.run_id, lambda: services.agent.resume_turn(
             run_id=req.run_id,
             decision=req.decision,
             comment=req.comment,
-        ).model_dump()
+        ))
 
     # --- 7. Headless Blender Engine (`Scene.blend`, `wir_*`, Preview PNG) ---
     @router.get("/v1/blender/status")

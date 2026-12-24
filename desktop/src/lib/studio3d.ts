@@ -202,6 +202,33 @@ export interface Studio3DLiveEvent {
   ts: number;
 }
 
+export interface Studio3DPrevisArtifacts {
+  ok: boolean;
+  duration_s: number;
+  fps: number;
+  frames: number;
+  resolution: [number, number];
+  rgb_count: number;
+  depth_count: number;
+  normal_count: number;
+  video_mp4: string | null;
+  web_scroll_mp4: string | null;
+  web_scroll_manifest: string | null;
+  camera_json: string | null;
+  storyboard_png: string | null;
+  rgb_dir: string;
+  depth_dir: string;
+  normal_dir: string;
+  hero_preview?: string | null;
+  qa?: {
+    collision_free?: boolean;
+    final_collisions?: number;
+    min_clearance_m?: number;
+    total_travel_m?: number;
+    max_speed_mps?: number;
+  };
+}
+
 export interface Studio3DJob {
   job_id: string;
   project_id: string;
@@ -231,6 +258,7 @@ export interface Studio3DJob {
   critic_passes?: number;
   memory_saved?: boolean;
   cad_metrics?: Studio3DCadMetrics | null;
+  previs_artifacts?: Studio3DPrevisArtifacts | null;
   worker_pids?: number[];
   live_events?: Studio3DLiveEvent[];
   render_device: string | null;
@@ -271,6 +299,7 @@ export function studio3dPlan(payload: {
   auto_rig?: boolean;
   use_memory?: boolean;
   reference?: string;
+  references?: string[];
   model_id?: string;
   models_dir?: string;
 }): Promise<Studio3DPlan> {
@@ -404,7 +433,7 @@ export function studio3dExport(projectId: string, relPath: string, destination: 
 
 export function studio3dOpen(
   projectId: string,
-  kind: "blend" | "glb" | "step" | "stl" | "fbx" | "folder",
+  kind: "blend" | "glb" | "step" | "stl" | "fbx" | "mp4" | "web_scroll_mp4" | "storyboard" | "camera_json" | "folder",
   relPath?: string,
 ): Promise<{ ok: boolean; path: string }> {
   return coreRequest("POST", `${ROOT}/projects/${encodeURIComponent(projectId)}/open`, {

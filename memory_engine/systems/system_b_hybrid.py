@@ -17,6 +17,7 @@ Key mechanisms:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import threading
@@ -131,6 +132,24 @@ class HybridEpisodicSemanticSystem(BaseMemorySystem):
                 [(turn_ref, now, iid) for iid in item_ids],
             )
             self.storage.conn.commit()
+
+    def _constraint_key(self, text: str) -> str:
+        """Same constraint, same key, in every run. Keys of older versions changed at every start: the matching ones are renamed."""
+
+        def key(value: str) -> str:
+            normal = re.sub(r"\s+", " ", strip_accents(value.lower())).strip(" .;,")
+            return f"constraint:{hashlib.blake2b(normal.encode('utf-8'), digest_size=8).hexdigest()}"
+
+        wanted = key(text)
+        with self.storage.lock:
+            rows = self.storage.conn.execute(
+                "SELECT id, content FROM memory_items WHERE session_id = ? AND status = 'active' AND fact_key LIKE 'constraint:%' AND fact_key != ?",
+                (self.session_id, wanted),
+            ).fetchall()
+            for row in rows:
+                if key(str(row["content"]).removeprefix("Constraint: ")) == wanted:
+                    self.storage.conn.execute("UPDATE memory_items SET fact_key = ? WHERE id = ?", (wanted, row["id"]))
+        return wanted
 
     def _insert_memory_item(
         self,
@@ -309,7 +328,7 @@ class HybridEpisodicSemanticSystem(BaseMemorySystem):
 
         for c in ext.constraints:
             if c.action == "add":
-                ck = f"constraint:{abs(hash(strip_accents(c.text.lower()))) % 100000}"
+                ck = self._constraint_key(c.text)
                 _, sup = self._insert_memory_item(
                     memory_type="semantic",
                     content=f"Constraint: {c.text}",
@@ -818,7 +837,7 @@ class HybridEpisodicSemanticSystem(BaseMemorySystem):
             superseded += sup
         for c in ext.constraints:
             if c.action == "add":
-                ck = f"constraint:{abs(hash(strip_accents(c.text.lower()))) % 100000}"
+                ck = self._constraint_key(c.text)
                 _, sup = self._insert_memory_item(
                     memory_type="semantic",
                     content=f"Constraint: {c.text}",

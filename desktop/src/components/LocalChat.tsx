@@ -10,7 +10,7 @@ import {
   CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, chatError, chatWorking, formatContextLabel, nativeChat,
   type BackendId, type ContextStrategy, type LocalChatState, type ServerModel,
 } from "../lib/chat";
-import { isSingleShotOnly } from "../lib/computerUse";
+import { approvalScope, isSingleShotOnly } from "../lib/computerUse";
 import { MEMORY_ENGINES, type MemoryEngineChoice } from "../lib/memory";
 import { t } from "../lib/i18n";
 import { visualKind } from "../lib/chat-attachments";
@@ -451,7 +451,7 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
           <strong><ShieldAlert aria-hidden="true"/> Approval Gate · {chat.pendingApproval.approval.tool}</strong>
           <span className={`risk-badge risk-${chat.pendingApproval.approval.risk}`}>
             {chat.pendingApproval.approval.risk.toUpperCase()}
-            {isSingleShotOnly(chat.pendingApproval.approval) ? " · SINGLE-SHOT" : ""}
+            {approvalScope(chat.pendingApproval.approval) && ` · ${approvalScope(chat.pendingApproval.approval)}`}
           </span>
         </div>
         <p>{chat.pendingApproval.approval.reason}</p>

@@ -122,6 +122,36 @@ def test_smart_vram_gateway_linear_learning_and_two_strike_spill(tmp_path: Path)
         gw.close()
 
 
+def test_gateway_keeps_the_chosen_context_when_the_runtime_splits_the_weights(tmp_path: Path) -> None:
+    gw = SmartVramGateway(HardwareService(), db_path=tmp_path / "gw.sqlite3")
+    try:
+        # 24.8 GB of weights on a 16 GB card: llama.cpp --fit keeps part of them in RAM at any context,
+        # so the weights must not eat the context (measured: 64K costs +81 MiB VRAM over 16K).
+        moe = "Qwen4-35B-A3B-Q3_K_XXS-00001-of-00002"
+        kw = {"size_bytes": 14_460_526_880, "free_vram_mib_override": 14800.0}
+        assert gw.plan_context(moe, requested_ctx=65536, **kw).recommended_ctx == 4096
+        plan = gw.plan_context(moe, requested_ctx=65536, runtime_fits=True, **kw)
+        assert plan.recommended_ctx == 65536
+        assert plan.clamped is False
+
+        # The conversation cache itself still has to fit on the card.
+        small = gw.plan_context(moe, requested_ctx=131072, runtime_fits=True, size_bytes=14_460_526_880, free_vram_mib_override=4600.0)
+        assert small.clamped is True
+        assert 16384 <= small.recommended_ctx <= 65536
+
+        # No dedicated GPU: same cautious limit as before.
+        cpu = gw.plan_context(moe, requested_ctx=65536, runtime_fits=True, size_bytes=14_460_526_880, free_vram_mib_override=0.0)
+        assert cpu.recommended_ctx == 16384
+    finally:
+        gw.close()
+
+
+def test_gateway_route_plans_for_the_fitting_runtime_by_default() -> None:
+    from prism_core.routes import GatewayPlanReq
+
+    assert GatewayPlanReq(model_key="m").runtime_fits is True
+
+
 def test_tools_risk_classification_confinement_and_execution(tmp_path: Path) -> None:
     approvals = ApprovalManager()
     existing = tmp_path / "existing.txt"
@@ -131,7 +161,8 @@ def test_tools_risk_classification_confinement_and_execution(tmp_path: Path) -> 
     assert classify_tool("git", {"args": "status"}, workspace=tmp_path).risk == "low"
     assert classify_tool("git", {"args": "push --force"}, workspace=tmp_path).requires_approval is True
     assert classify_tool("powershell", {"command": "Remove-Item -Recurse -Force foo"}, workspace=tmp_path).requires_approval is True
-    assert classify_tool("write_file", {"path": "existing.txt", "content": "x"}, workspace=tmp_path).requires_approval is True
+    # Existing project files are copied first, so changing them needs no approval; deleting them still does.
+    assert classify_tool("write_file", {"path": "existing.txt", "content": "x"}, workspace=tmp_path).requires_approval is False
     assert classify_tool("write_file", {"path": "new_file.py", "content": "print(1)"}, workspace=tmp_path).requires_approval is False
     assert classify_tool("delete_file", {"path": "existing.txt"}, workspace=tmp_path).requires_approval is True
 

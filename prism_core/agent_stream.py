@@ -33,12 +33,14 @@ def read_completion(
         return response.json()
 
     text: list[str] = []
+    reasoning: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] = {}
     timings: dict[str, Any] = {}
     first_token: float | None = None
     last_report = 0.0
     rate: float | None = None
+    finish_reason: str | None = None
     for line in response.iter_lines():
         if cancelled():
             return {}
@@ -52,9 +54,14 @@ def read_completion(
             raise RuntimeError(str(event["error"]))
         usage.update(event.get("usage") or {})
         timings.update(event.get("timings") or {})
-        delta = ((event.get("choices") or [{}])[0].get("delta") or {})
+        choice0 = (event.get("choices") or [{}])[0]
+        if choice0.get("finish_reason"):
+            finish_reason = str(choice0["finish_reason"])
+        delta = choice0.get("delta") or {}
         if delta.get("content"):
             text.append(str(delta["content"]))
+        if delta.get("reasoning_content"):
+            reasoning.append(str(delta["reasoning_content"]))
         now = time.perf_counter()
         if delta and any(delta.get(key) for key in ("content", "reasoning_content", "tool_calls")):
             first_token = first_token or now
@@ -83,7 +90,10 @@ def read_completion(
         usage["prompt_tokens"] = timings["prompt_n"]
     report({"text": "".join(text)[-4800:], "tokens": usage.get("completion_tokens"), "decode": rate, "tool": None})
     return {
-        "choices": [{"message": {"content": "".join(text), "tool_calls": list(calls.values())}}],
+        "choices": [{
+            "message": {"content": "".join(text), "reasoning_content": "".join(reasoning), "tool_calls": list(calls.values())},
+            "finish_reason": finish_reason,
+        }],
         "usage": usage,
         "timings": timings,
         "decode_tps": rate,

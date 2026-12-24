@@ -153,6 +153,7 @@ export interface RuntimeStatus {
   model: string | null;
   draftModel?: string | null;
   ctxSize: number | null;
+  requestedCtx?: number | null;
   pid?: number | null;
   idleSeconds: number;
   idleUnloadMinutes: number;
@@ -231,6 +232,13 @@ export const DEFAULT_BACKENDS: BackendInfo[] = [
 export function estimateTokens(text: string): number {
   if (!text) return 0;
   return Math.max(1, Math.ceil(text.length / 3.8));
+}
+
+/** Context the loaded model really has, or the requested one when the next turn will (re)load it. */
+export function grantedContext(status: RuntimeStatus, requested: number, modelId: string | undefined): number {
+  const stem = modelId?.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "");
+  const sameLoad = status.loaded && !!stem && status.model === stem && status.requestedCtx === requested;
+  return sameLoad && status.ctxSize ? Math.min(requested, status.ctxSize) : requested;
 }
 
 export function formatContextLabel(tokens: number): string {
@@ -584,6 +592,35 @@ function looksLikeRefusal(text: string): boolean {
   return /\b(non posso|non sono in grado|non ho accesso|impossibile aprire|cannot open|can't open|cannot access|don't have access|as an ai|come modello linguistico)\b/i.test(text);
 }
 
+/** Prism can switch reasoning per request only on its own llama.cpp runtime. */
+export function supportsAgentReasoning(backend: BackendId, isCloud: boolean, isExternal: boolean): boolean {
+  return backend === "llama.cpp" && !isCloud && !isExternal;
+}
+
+export function managedAgentSpec(options: {
+  modelId: string; modelsDir: string | undefined; ctxSize: number; backend: BackendId; reasoning: boolean;
+}): Record<string, unknown> {
+  return {
+    mode: "managed", model_id: options.modelId, models_dir: options.modelsDir,
+    ctx_size: options.ctxSize, native_timings: options.backend === "llama.cpp",
+    enable_thinking: options.reasoning && supportsAgentReasoning(options.backend, false, false),
+  };
+}
+
+/** Detect whether the user message asks to write/create/export a PDF document. */
+export function wantsPdfDocument(message: string): boolean {
+  const text = message.trim();
+  if (!text) return false;
+  return /\bpdf\b|\.pdf\b/i.test(text)
+    && /\b(?:scrivi|scrivere|crea|creare|genera|generare|realizza|realizzare|produci|produrre|prepara|preparare|redigi|redigere|stendi|stendere|compila|compilare|esporta|esportare|salva|salvare|converti|convertire|trasforma|trasformare|fai|fare|documento|guida|manuale|report|relazione|whitepaper|playbook|runbook|write|create|generate|export|save|make|build|produce|prepare|convert|document|guide|manual)\b/i.test(text);
+}
+
+/** Detect whether the message is about pictures that may be in the project folder: large models load their vision part only when needed. */
+export function wantsProjectImages(message: string): boolean {
+  return /\.(?:png|jpe?g|gif|webp|bmp)\b/i.test(message)
+    || /\b(?:immagin[ei]|foto|fotografi[ae]|schermat[ae]|scansion[ei]|images?|pictures?|photos?|screenshots?|scans?|mockups?)\b/i.test(message);
+}
+
 /** Detect whether the user message asks for Blender / 3D scene modeling (always active, no toggle needed). */
 export function wantsBlenderTools(message: string, hasPreviousScene = false): boolean {
   const text = message.trim();
@@ -600,10 +637,20 @@ export function wantsBlenderTools(message: string, hasPreviousScene = false): bo
   return false;
 }
 
+/** Requests whose answer is on the web. The same rules are in prism_core/computer_use.py (prompt_requests_browser). */
+const browserRequests = [
+  /\b(?:vai|apri|usa|usando|avvia|lancia|naviga|open|use|using|launch|go\s+to)\b[^.\n]{0,25}\b(?:browser|chrome|firefox)\b/i,
+  /\b(?:cerca\w*|ricerca|trova\w*|guarda|controlla|verifica|search|look\s+up|find|check)\b[^.\n]{0,60}\b(?:online|su\s+internet|in\s+internet|sul\s+web|nel\s+web|in\s+rete|su\s+google|the\s+(?:web|internet)|on\s+google)\b/i,
+  /\b(?:vai|apri|visita|naviga|consulta|guarda|leggi|go\s+to|open|visit|browse|read)\b[^\n]{0,30}?(?:https?:\/\/|\bwww\.)/i,
+  /\b(?:vai\s+su|visita|go\s+to|visit)\s+[\w-]+(?:\.[\w-]+)*\.(?:com|it|org|net|eu)\b/i,
+  /\b(?:cerca\w*|trova\w*|find|search)\b[^.\n]{0,40}\b(?:vol[oi]|hotel|tren[oi]|bigliett[oi]|flights?|trains?|tickets?)\b[^.\n]{0,60}\b(?:economic\w*|prezz\w*|offert\w*|low.?cost|cheap\w*|prices?)\b/i,
+];
+
 /** Detect whether the user message asks for Computer Use 2.0 (Browser CDP / Desktop UIA / OS automation — always active). */
 export function wantsComputerUseTools(message: string): boolean {
   const text = message.trim();
   if (!text) return false;
+  if (browserRequests.some(pattern => pattern.test(text))) return true;
   // Direct UI / browser / desktop automation intents (IT + EN)
   if (/\b(?:computer\s*use|usa\s+il\s+(?:computer|pc)|controlla\s+il\s+(?:computer|pc)|automatizza(?:re)?|browser\s+cdp|uia|set[\s-]of[\s-]mark)\b/i.test(text)) {
     return true;
@@ -718,6 +765,13 @@ export function useChat(open: boolean) {
     setEgmPassesState(next);
     try { localStorage.setItem("prism.egm.passes", String(next)); } catch { /* ignore */ }
   }
+  const [agentReasoning, setAgentReasoningState] = useState<boolean>(() => {
+    try { return localStorage.getItem("prism.agent.reasoning") === "1"; } catch { return false; }
+  });
+  function setAgentReasoning(next: boolean) {
+    setAgentReasoningState(next);
+    try { localStorage.setItem("prism.agent.reasoning", next ? "1" : "0"); } catch { /* ignore */ }
+  }
   const [memoryEngine, setMemoryEngineState] = useState<MemoryEngineChoice>(loadMemoryEngine);
   const [memoryTokenBudget, setMemoryTokenBudgetState] = useState<number>(() => {
     const saved = loadNumber(memoryBudgetKey, 1600);
@@ -793,7 +847,8 @@ export function useChat(open: boolean) {
   const visualBlocked = !!model && !visionFor(model) && files.some(visualKind);
 
   const maxModelCtx = model?.maxContext && model.maxContext >= 4096 ? model.maxContext : contextSize;
-  const effectiveLimit = external ? Math.min(contextSize, 32768) : Math.min(contextSize, maxModelCtx);
+  const grantedCtx = external || selectedCloudModel ? contextSize : grantedContext(runtimeStatus, contextSize, model?.id);
+  const effectiveLimit = external ? Math.min(contextSize, 32768) : Math.min(grantedCtx, maxModelCtx);
 
   const contextUsage: ContextUsage = useMemo(() => {
     let system = project?.source.kind === "folder" ? 310 : 150;
@@ -1237,18 +1292,30 @@ export function useChat(open: boolean) {
 
   function showAgentFiles(steps: AgentProgress["steps"], source: ProjectSource | null) {
     if (source?.kind !== "folder") return;
-    const paths = [...new Set(steps.flatMap(step =>
-      step.status === "executed" && step.saved_file && ["write_file", "edit_file"].includes(step.tool) ? [step.saved_file] : []))];
-    if (paths.length) setSavedArtifacts(current =>
-      current.length === paths.length && current.every((item, index) => item.path === paths[index])
-        ? current : paths.map(path => ({ path, fullPath: `${source.location}/${path}`, pages: 0 })));
+    const byPath = new Map<string, number>();
+    for (const step of steps) {
+      if (step.status === "executed" && step.saved_file && ["write_file", "edit_file", "export_pdf", "export_docx"].includes(step.tool)) {
+        const prev = byPath.get(step.saved_file) ?? 0;
+        byPath.set(step.saved_file, Math.max(prev, step.pages ?? 0));
+      }
+    }
+    const items = [...byPath.entries()].map(([path, pages]) => ({
+      path,
+      fullPath: `${source.location}/${path}`,
+      pages,
+    }));
+    if (items.length) setSavedArtifacts(current =>
+      current.length === items.length && current.every((item, index) => item.path === items[index]?.path && item.pages === items[index]?.pages)
+        ? current : items);
   }
 
   function commitAgentCompletion(
     resp: AgentRunResponse,
     ctxInfo: NonNullable<typeof pendingAgentCtx.current>,
   ) {
-    const finalText = (resp.answer || "").trim() || (resp.steps.length ? "✓ Operazione completata." : "");
+    const rawAnswer = (resp.answer || "").trim();
+    const cleanedAnswer = rawAnswer.replace(/<!--\s*SAVE_PDF:\s*[^\r\n>]+?\s*-->/gi, "").trim();
+    const finalText = cleanedAnswer || (resp.steps.length ? "✓ Operazione completata." : "");
     const assistantMsg: Message = {
       role: "assistant",
       content: finalText,
@@ -1278,9 +1345,33 @@ export function useChat(open: boolean) {
     if (ctxInfo.source?.kind === "folder") {
       const folderSource = ctxInfo.source;
       showAgentFiles(resp.steps, folderSource);
-      void invoke<ProjectSnapshot>("project_snapshot", { source: folderSource })
-        .then(refreshed => setProject(curr => curr?.source.location === folderSource.location ? { ...curr, snapshot: refreshed } : curr))
-        .catch(() => undefined);
+      const alreadyHasPdf = resp.steps.some(
+        step => step.status === "executed" && !!step.saved_file?.toLowerCase().endsWith(".pdf"),
+      );
+      const pdfFallback = !alreadyHasPdf && rawAnswer
+        ? parseSaveDirectives(ctxInfo.message, rawAnswer).directives.find(d => d.kind === "pdf")
+        : undefined;
+      if (pdfFallback && !looksLikeRefusal(pdfFallback.body)) {
+        void (async () => {
+          try {
+            const saved = await invoke<SavedArtifact>("project_export_pdf", {
+              source: folderSource,
+              path: pdfFallback.path,
+              title: extractTitle(pdfFallback.body, pdfFallback.path.replace(/\.pdf$/i, "")),
+              content: pdfFallback.body,
+            });
+            setSavedArtifacts(curr => [saved, ...curr.filter(item => item.path !== saved.path)]);
+            const refreshed = await invoke<ProjectSnapshot>("project_snapshot", { source: folderSource });
+            setProject(curr => curr?.source.location === folderSource.location ? { ...curr, snapshot: refreshed } : curr);
+          } catch (saveErr) {
+            setError(String(saveErr));
+          }
+        })();
+      } else {
+        void invoke<ProjectSnapshot>("project_snapshot", { source: folderSource })
+          .then(refreshed => setProject(curr => curr?.source.location === folderSource.location ? { ...curr, snapshot: refreshed } : curr))
+          .catch(() => undefined);
+      }
     }
     if (!ctxInfo.isCloud && resp.decode_tps && resp.completion_tokens >= 16) {
       const speed = resp.decode_tps;
@@ -1456,6 +1547,7 @@ export function useChat(open: boolean) {
       && /^\s*[.!?]?\s*$/.test(message.slice(skillLink.index + skillLink[0].length));
     const createsProject = /\b(?:crea(?:re)?|genera(?:re)?|realizza(?:re)?|sviluppa(?:re)?|costruisci|build|create|generate|implementa)\b/i.test(message)
       && /\b(?:browser|app|gioco|game|sito|website|file|progetto|script|pagina|html|blender)\b/i.test(message);
+    const wantsPdf = wantsPdfDocument(message);
     const wantsBob = /\bbob 3d\b|\b(?:usa|use|con|with)\s+bob\b|\.pipe\b/i.test(message);
     const includeBlender = wantsBlenderTools(message, !!messages.at(-1)?.scenePath);
     const wantsCU = wantsComputerUseTools(message);
@@ -1504,7 +1596,7 @@ export function useChat(open: boolean) {
       if (prepared.images.length > 6) throw new Error("invalid_attachments");
       conversation = [...messages, { role: "user", content: message, images: prepared.images }];
 
-      if (nativeChat && (skillUrl || createsProject) && turnProject?.source.kind !== "folder") {
+      if (nativeChat && (skillUrl || createsProject || wantsPdf) && turnProject?.source.kind !== "folder") {
         const location = await invoke<string>("project_workspace", { session: sessionId });
         const source = { kind: "folder" as const, location };
         const snapshot = await invoke<ProjectSnapshot>("project_snapshot", { source });
@@ -1581,7 +1673,7 @@ export function useChat(open: boolean) {
       const outputReserve = external ? 2048 : 4096;
       const memoryTokensEst = estimateTokens(memoryPinned) + estimateTokens(memoryRetrieved);
       const fixedTokens = estimateTokens(projectInventory) + sources.reduce((sum, s) => sum + estimateTokens(s), 0) + memoryTokensEst + (blender !== null ? 260 : 48);
-      const historyBudget = Math.max(1024, contextSize - fixedTokens - outputReserve);
+      const historyBudget = Math.max(1024, grantedCtx - fixedTokens - outputReserve);
       const workingHistory = [...conversation];
       const historyToks = (list: Message[]) => list.reduce((sum, m) => sum + estimateTokens(m.content) + 8, 0);
 
@@ -1645,10 +1737,9 @@ export function useChat(open: boolean) {
           setPhase("generating");
         } else {
           setPhase("loading");
-          modelSpec = {
-            mode: "managed", model_id: selected, models_dir: catalog?.directory,
-            ctx_size: contextSize, native_timings: backend === "llama.cpp",
-          };
+          modelSpec = managedAgentSpec({
+            modelId: selected, modelsDir: catalog?.directory, ctxSize: contextSize, backend, reasoning: agentReasoning,
+          });
         }
         const agentMessages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
         const liveBlender = includeBlender && !wantsBob
@@ -1685,7 +1776,8 @@ export function useChat(open: boolean) {
           egm_passes: egmPasses,
           visual_review: false,
           vision_capable: visionFor(model),
-          max_steps: 12,
+          needs_vision: visionFor(model) && !!workspace
+            && messagesForEngine.some(turn => turn.role === "user" && wantsProjectImages(turn.content)),
           progress_id: id,
         }));
         const ctxInfo = {
@@ -1767,7 +1859,7 @@ export function useChat(open: boolean) {
         const cmdAction = pcActions.find(a => a.action === "run_command");
         if (cmdAction) setPendingPcCommand(cmdAction.target);
 
-        const parsed = nativeChat && project?.source.kind === "folder"
+        const parsed = nativeChat && turnProject?.source.kind === "folder"
           ? parseSaveDirectives(message, pcParsed.cleanAnswer)
           : { directives: [], cleanAnswer: pcParsed.cleanAnswer };
 
@@ -1830,8 +1922,8 @@ export function useChat(open: boolean) {
             await refreshMemoryState(writeSessionId, writeProjectKey);
           })();
         }
-        if (parsed.directives.length && project?.source.kind === "folder") {
-          const folderSource = project.source;
+        if (parsed.directives.length && turnProject?.source.kind === "folder") {
+          const folderSource = turnProject.source;
           void (async () => {
             try {
               const created: SavedArtifact[] = [];
@@ -2087,6 +2179,7 @@ export function useChat(open: boolean) {
     savedArtifacts, exportLastAsPdf, openSavedFile, revealInExplorer, runFolderPython,
     computerResults, pendingPcCommand, runComputerAction, computerUseEnabled, setComputerUseEnabled,
     egmEnabled, setEgmEnabled, egmPasses, setEgmPasses,
+    agentReasoning, setAgentReasoning, agentReasoningAvailable: supportsAgentReasoning(backend, !!selectedCloudModel, !!external),
     memoryEngine, setMemoryEngine, memoryTokenBudget, setMemoryTokenBudget, memoryProjectKey,
     lastMemoryBundle, liveGraphEvent, memoryInspectState, memoryOverviewState, memoryBusy,
     consolidateMemory, refreshMemoryState, mutateGraphEntity, saveMemoryNote,

@@ -1,26 +1,32 @@
 """Safe Agentic Tool Executor with Risk Classification (LOW / MEDIUM / HIGH) & Approval Gates.
 
 Every file tool is strictly confined to the active project workspace; every tool call is
-classified before execution so HIGH-risk actions (deleting files, overwriting pre-existing
-user files, destructive PowerShell/git) pause for explicit human approval in Prism's UI.
+classified before execution so HIGH-risk actions (deleting the user's files, touching secrets,
+destructive PowerShell/git) pause for explicit human approval in Prism's UI. Ordinary project
+files are changed without asking because a copy is kept first (`file_copies.py`, `restore_file`).
 """
 
 from __future__ import annotations
 
+import ast
+import base64
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from . import cad3d, computer_use, freecad_engine
+from . import cad3d, computer_use, documents, file_copies, freecad_engine, pdf_export
+from .file_search import SKIPPED_DIRS
 from .paths import redact_text
 
 COMPUTER_USE_TOOLS = frozenset(
@@ -44,6 +50,10 @@ COMPUTER_USE_TOOLS = frozenset(
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_OUTPUT = 12_000
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+COMMAND_TIMEOUT_S = 120
+MAX_COMMAND_TIMEOUT_S = 600
+MAX_COMMAND_BYTES = 64 * 1024 * 1024
 
 RiskLevel = Literal["low", "medium", "high"]
 
@@ -56,6 +66,13 @@ _HIGH_PS_RE = re.compile(
 )
 _LOW_PS_RE = re.compile(
     r"(?i)^\s*(?:Get-ChildItem|Get-Content|Get-Item|Get-Location|Select-String|dir|ls|pwd|type|cat|where|echo|Write-Output)\b"
+)
+# Popen is as harmless as the other ways to start a program: what matters is what may be lost.
+_RISKY_PY_RE = re.compile(r"\b(?:rmtree|unlink|remove|os\.system|shutil\.move)\b")
+_SENSITIVE_FILE_RE = re.compile(
+    r"(?:^|/)(?:\.git|\.ssh|\.aws|\.gnupg)/"
+    r"|(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]*)?|\.npmrc|\.pypirc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]*\.(?:pem|key|pfx|p12))$",
+    re.IGNORECASE,
 )
 _LOW_GIT_SUBS = frozenset({"status", "diff", "log", "branch", "show", "rev-parse", "ls-files", "remote", "tag"})
 _HIGH_GIT_RE = re.compile(
@@ -70,6 +87,7 @@ class ToolClassification(BaseModel):
     requires_approval: bool
     never_bypass: bool = False
     hard_blocked: bool = False
+    once_per_target: bool = False
 
 
 class ToolExecutionResult(BaseModel):
@@ -79,9 +97,11 @@ class ToolExecutionResult(BaseModel):
     output: str
     duration_ms: float
     saved_file: str | None = None
+    pages: int | None = None
     exit_code: int | None = None
     test_passed: bool | None = None
     preview_data_url: str | None = None
+    image_data_url: str | None = None
 
 
 class PendingApproval(BaseModel):
@@ -96,6 +116,7 @@ class PendingApproval(BaseModel):
     decision: Literal["pending", "approved", "approved_session", "denied"] = "pending"
     comment: str = ""
     never_bypass: bool = False
+    once_per_target: bool = False
     preview_data_url: str | None = None
 
 
@@ -104,6 +125,89 @@ def _truncate(text: str, limit: int = MAX_OUTPUT) -> str:
     if len(clean) <= limit:
         return clean
     return clean[:limit] + f"\n... [troncato: altri {len(clean) - limit} caratteri]"
+
+
+def _image_type(head: bytes) -> str | None:
+    for magic, mime in ((b"\x89PNG", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF8", "image/gif")):
+        if head.startswith(magic):
+            return mime
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/bmp" if head[:2] == b"BM" and b"\x00" in head else None
+
+
+def _split_git_args(text: str) -> list[str]:
+    """Split like a shell, except that on Windows a backslash is part of the path (only \\" is an escape)."""
+    if os.name != "nt":
+        return shlex.split(text)
+    lexer = shlex.shlex(text.replace('\\"', "\0"), posix=True, punctuation_chars=False)
+    lexer.whitespace_split = True
+    lexer.commenters = lexer.escape = ""
+    return [part.replace("\0", '"') for part in lexer]
+
+
+def _command_timeout(args: dict[str, Any]) -> int:
+    try:
+        wanted = int(args.get("timeout") or 0)
+    except (TypeError, ValueError):
+        wanted = 0
+    return min(wanted, MAX_COMMAND_TIMEOUT_S) if wanted > 0 else COMMAND_TIMEOUT_S
+
+
+def _run_command(
+    tool: str, risk: RiskLevel, command: list[str], workspace: Path, args: dict[str, Any], cancelled: Callable[[], bool],
+) -> ToolExecutionResult:
+    """Run a command until it ends, runs out of time or is stopped by the person; never leaves its children behind.
+
+    Output goes to temporary files: with pipes, a process started in the background would keep the command waiting.
+    """
+    started = time.perf_counter()
+    limit = _command_timeout(args)
+    stopped = ""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(
+            command,
+            cwd=str(workspace.resolve()),
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            creationflags=NO_WINDOW,
+            start_new_session=os.name != "nt",
+        )
+        while not stopped:
+            try:
+                proc.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if cancelled():
+                stopped = "comando interrotto dall'utente."
+            elif time.perf_counter() - started >= limit:
+                stopped = (
+                    f"comando interrotto dopo {limit} s. Se gli serve solo piu tempo rilancialo con \"timeout\" piu alto "
+                    f"(massimo {MAX_COMMAND_TIMEOUT_S}); se e un server o un processo che non finisce, avvialo in background."
+                )
+            elif os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size > MAX_COMMAND_BYTES:
+                stopped = "comando interrotto: sta stampando troppo. Salva i dati in un file o riduci l'output."
+        if stopped:
+            computer_use._kill_process_tree(proc)
+        texts = []
+        for stream in (out, err):
+            stream.seek(0)
+            texts.append(stream.read(MAX_COMMAND_BYTES).decode("utf-8", errors="replace").replace("\r\n", "\n"))
+    label = "\n[stderr]\n" if tool == "run_python" else "\n"
+    combined = (texts[0] + (label + texts[1] if texts[1] else "")).strip()
+    heading = f"ERROR: {stopped}\nOutput fino a quel momento:" if stopped else f"exit code {proc.returncode}"
+    ok = not stopped and proc.returncode == 0
+    return ToolExecutionResult(
+        ok=ok,
+        tool=tool,
+        risk=risk,
+        output=_truncate(f"{heading}\n{combined}"),
+        exit_code=None if stopped else proc.returncode,
+        test_passed=ok if tool == "run_tests" else None,
+        duration_ms=round((time.perf_counter() - started) * 1000, 1),
+    )
 
 
 def resolve_confined(workspace: Path, raw_path: str) -> Path:
@@ -117,12 +221,57 @@ def resolve_confined(workspace: Path, raw_path: str) -> Path:
     raise ValueError(f"Percorso '{raw_path}' fuori dal workspace autorizzato ({root}).")
 
 
+def _made_by_prism(path: Path, created: set[str], commands: list[tuple[float, float]]) -> bool:
+    """Written by Prism in this conversation, or born while one of its commands was running."""
+    if str(path).lower() in created:
+        return True
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    born = getattr(info, "st_birthtime", info.st_ctime if os.name == "nt" else None)
+    return born is not None and any(start <= born <= end for start, end in commands)
+
+
+def _python_removals(code: str, workspace: Path | None) -> list[Path] | None:
+    """The files a script removes, when each one is written out in the script. None when it may remove anything else."""
+    risky = _RISKY_PY_RE.findall(code)
+    if not risky:
+        return []
+    if workspace is None or "chdir" in code:
+        return None
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    os_names = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names if alias.name == "os"}
+    files: list[Path] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute) or node.func.attr not in ("remove", "unlink"):
+            continue
+        owner = node.func.value
+        if isinstance(owner, ast.Name) and owner.id in os_names:
+            named = node.args
+        elif isinstance(owner, ast.Call) and getattr(owner.func, "id", getattr(owner.func, "attr", "")) == "Path":
+            named = owner.args
+        else:
+            return None
+        if len(named) != 1 or not isinstance(named[0], ast.Constant) or not isinstance(named[0].value, str):
+            return None
+        try:
+            files.append(resolve_confined(workspace, named[0].value))
+        except ValueError:
+            return None
+    return files if len(files) == len(risky) else None
+
+
 def classify_tool(
     tool: str,
     arguments: dict[str, Any],
     *,
     workspace: Path | None = None,
     created_in_session: set[str] | None = None,
+    commands: list[tuple[float, float]] | None = None,
     trust_session: bool = False,
 ) -> ToolClassification:
     """Classify a tool call as LOW, MEDIUM, or HIGH risk from its actual arguments."""
@@ -138,9 +287,10 @@ def classify_tool(
             requires_approval=dec.requires_approval,
             never_bypass=dec.never_bypass,
             hard_blocked=dec.hard_blocked,
+            once_per_target=dec.once_per_target,
         )
 
-    if t in ("list_dir", "read_file", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
+    if t in ("list_dir", "read_file", "grep", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
         return ToolClassification(tool=t, risk="low", reason="Lettura in sola consultazione.", requires_approval=False)
 
     if t == "sculta_eval":
@@ -158,7 +308,16 @@ def classify_tool(
     if t == "blender_execute":
         return ToolClassification(tool=t, risk="medium", reason="Esecuzione script Python su Scene.blend isolata.", requires_approval=False)
 
+    if t == "restore_file":
+        return ToolClassification(tool=t, risk="medium", reason=f"Ripristino della copia di '{args.get('path', '')}'.", requires_approval=False)
+
     if t == "delete_file":
+        try:
+            target = resolve_confined(workspace, str(args.get("path") or "")) if workspace else None
+        except ValueError:
+            target = None
+        if target is not None and target.is_file() and _made_by_prism(target, created_in_session or set(), commands or []):
+            return ToolClassification(tool=t, risk="medium", reason=f"Eliminazione di un file creato da Prism: '{args.get('path', '')}'.", requires_approval=False)
         return ToolClassification(
             tool=t,
             risk="high",
@@ -166,15 +325,22 @@ def classify_tool(
             requires_approval=not trust_session,
         )
 
-    if t == "write_file":
+    if t in ("write_file", "edit_file", *documents.EXPORT_TOOLS):
         raw = str(args.get("path") or "").strip()
+        suffix = documents.EXPORT_TOOLS.get(t, "")
+        if raw and not raw.lower().endswith(suffix):
+            raw = f"{raw}{suffix}"
         created = created_in_session or set()
-        overwrites_existing = False
+        needs_ok = ""
         if workspace and raw:
             try:
                 p = resolve_confined(workspace, raw)
                 if p.is_file() and str(p).lower() not in created:
-                    overwrites_existing = True
+                    # Any other project file is copied first (file_copies), so the change can be undone.
+                    if _SENSITIVE_FILE_RE.search(p.relative_to(workspace.resolve()).as_posix()):
+                        needs_ok = "di un file con credenziali o interno a git"
+                    elif p.stat().st_size > file_copies.MAX_COPY_BYTES:
+                        needs_ok = "di un file troppo grande per salvarne una copia"
             except ValueError:
                 return ToolClassification(
                     tool=t,
@@ -182,28 +348,27 @@ def classify_tool(
                     reason=f"Tentativo di scrittura fuori dal workspace: {raw}",
                     requires_approval=True,
                 )
-        if overwrites_existing:
+        if needs_ok:
             return ToolClassification(
                 tool=t,
                 risk="high",
-                reason=f"Sovrascrittura di un file preesistente: '{raw}'.",
+                reason=f"{'Modifica' if t == 'edit_file' else 'Sovrascrittura'} {needs_ok}: '{raw}'.",
                 requires_approval=not trust_session,
             )
         return ToolClassification(
             tool=t,
             risk="medium",
-            reason=f"Creazione/aggiornamento file '{raw}'.",
+            reason=f"Creazione/aggiornamento { {'export_pdf': 'PDF', 'export_docx': 'documento Word'}.get(t, 'file') } '{raw}'.",
             requires_approval=False,
         )
 
     if t == "run_python":
-        code = str(args.get("code") or "")
-        risky_py = bool(re.search(r"\b(?:rmtree|unlink|remove|os\.system|subprocess\.Popen|shutil\.move)\b", code))
-        if risky_py:
+        removals = _python_removals(str(args.get("code") or ""), workspace)
+        if removals is None or any(p.exists() and not _made_by_prism(p, created_in_session or set(), commands or []) for p in removals):
             return ToolClassification(
                 tool=t,
                 risk="high",
-                reason="Script Python contiene chiamate di sistema o rimozione file.",
+                reason="Script Python che può eliminare o spostare file non creati da Prism, o eseguire comandi di sistema.",
                 requires_approval=not trust_session,
             )
         return ToolClassification(tool=t, risk="medium", reason="Esecuzione script Python nel workspace.", requires_approval=False)
@@ -221,6 +386,10 @@ def classify_tool(
 
     if t == "git":
         git_args = str(args.get("args") or "").strip()
+        try:
+            git_args = " ".join(_split_git_args(git_args))
+        except ValueError:
+            pass  # Unbalanced quotes: the command itself will be refused.
         sub = git_args.split()[0].lower() if git_args.split() else ""
         if sub in _LOW_GIT_SUBS and not _HIGH_GIT_RE.search(git_args):
             return ToolClassification(tool=t, risk="low", reason=f"Comando git in sola lettura (`git {sub}`).", requires_approval=False)
@@ -254,6 +423,12 @@ def classify_tool(
     return ToolClassification(tool=t, risk="high", reason=f"Tool sconosciuto: {t}", requires_approval=True)
 
 
+_TIMEOUT_SCHEMA = {
+    "type": "integer",
+    "description": f"Seconds to wait (default {COMMAND_TIMEOUT_S}, max {MAX_COMMAND_TIMEOUT_S}). Raise it for slow commands.",
+}
+
+
 def get_openai_tool_schemas(
     *,
     include_blender: bool = False,
@@ -278,7 +453,7 @@ def get_openai_tool_schemas(
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a UTF-8 text file inside the workspace (supports offset for long files).",
+                "description": "Read a UTF-8 text file inside the workspace (supports offset for long files), or look at an image file if you can see images.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -293,7 +468,7 @@ def get_openai_tool_schemas(
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Create or overwrite a text file inside the workspace. Parent folders are created automatically.",
+                "description": "Create or overwrite a text file inside the workspace. Parent folders are created automatically. To change part of an existing file use edit_file. Write files longer than about 300 lines in several calls: the first part, then the rest with append=true.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -308,11 +483,92 @@ def get_openai_tool_schemas(
         {
             "type": "function",
             "function": {
+                "name": "edit_file",
+                "description": "Replace an exact piece of text in an existing file, leaving the rest untouched.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative path to the file."},
+                        "old_string": {"type": "string", "description": "Exact text to replace, with enough lines around it to be unique in the file."},
+                        "new_string": {"type": "string", "description": "Replacement text."},
+                        "replace_all": {"type": "boolean", "description": "Replace every occurrence."},
+                    },
+                    "required": ["path", "old_string", "new_string"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "grep",
+                "description": "Search file contents in the workspace with a regular expression. Returns path:line: text.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string", "description": "Python regular expression, e.g. 'def \\w+_total'."},
+                        "path": {"type": "string", "description": "Relative file or folder to search (empty for the whole workspace)."},
+                        "glob": {"type": "string", "description": "File name filter, e.g. '*.py'."},
+                    },
+                    "required": ["pattern"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "export_pdf",
+                "description": "Render and save a real multi-page A4 Enterprise PDF document inside the workspace from Markdown content (supports headings, tables, bash/yaml code blocks, callouts, lists). Write long documents in parts: one call per part, append=true after the first. Never write a Python script to create PDFs — use this tool or reply with Markdown.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative .pdf filename inside workspace (e.g. 'guida-rancher-cluster.pdf')."},
+                        "title": {"type": "string", "description": "Document title shown in the cover banner and page header."},
+                        "content": {"type": "string", "description": "Complete Markdown document body."},
+                        "subtitle": {"type": "string", "description": "Optional subtitle for the enterprise cover banner."},
+                        "append": {"type": "boolean", "description": "true to add content to the end of the document you already exported to this path."},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "export_docx",
+                "description": "Create and save a real Word document (.docx) inside the workspace from Markdown content: cover, clickable index, headings, page numbers, tables, lists and code blocks are made for you, so write neither an index nor a cover. Write long documents in parts: one call per part, append=true after the first. Never write a Python script to create Word files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative .docx filename inside the workspace."},
+                        "title": {"type": "string", "description": "Document title for the cover and the page header."},
+                        "content": {"type": "string", "description": "Markdown body, or its next part."},
+                        "subtitle": {"type": "string", "description": "Optional subtitle for the cover."},
+                        "append": {"type": "boolean", "description": "true to add content to the end of the document you already exported to this path."},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "delete_file",
-                "description": "Delete a file inside the workspace (HIGH risk — requires user approval).",
+                "description": "Delete a file inside the workspace. Prism asks the user when needed.",
                 "parameters": {
                     "type": "object",
                     "properties": {"path": {"type": "string", "description": "Relative path to delete."}},
+                    "required": ["path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "restore_file",
+                "description": "Undo your changes: put back a file as it was before you changed or deleted it in this conversation. Call it again to swap back.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string", "description": "Relative path to the file."}},
                     "required": ["path"],
                 },
             },
@@ -324,7 +580,10 @@ def get_openai_tool_schemas(
                 "description": "Run a Python snippet inside the workspace and return stdout/stderr.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"code": {"type": "string", "description": "Python code to execute."}},
+                    "properties": {
+                        "code": {"type": "string", "description": "Python code to execute."},
+                        "timeout": _TIMEOUT_SCHEMA,
+                    },
                     "required": ["code"],
                 },
             },
@@ -336,7 +595,10 @@ def get_openai_tool_schemas(
                 "description": "Run the project's test suite (pytest, npm test, or cargo test).",
                 "parameters": {
                     "type": "object",
-                    "properties": {"command": {"type": "string", "description": "Optional explicit test command, e.g. 'pytest tests/test_x.py'."}},
+                    "properties": {
+                        "command": {"type": "string", "description": "Optional explicit test command, e.g. 'pytest tests/test_x.py'."},
+                        "timeout": _TIMEOUT_SCHEMA,
+                    },
                     "required": [],
                 },
             },
@@ -360,7 +622,10 @@ def get_openai_tool_schemas(
                 "description": "Run a PowerShell command inside the workspace (HIGH risk commands require user approval).",
                 "parameters": {
                     "type": "object",
-                    "properties": {"command": {"type": "string", "description": "PowerShell command line."}},
+                    "properties": {
+                        "command": {"type": "string", "description": "PowerShell command line."},
+                        "timeout": _TIMEOUT_SCHEMA,
+                    },
                     "required": ["command"],
                 },
             },
@@ -516,7 +781,7 @@ def get_openai_tool_schemas(
                     "type": "function",
                     "function": {
                         "name": "browser_click",
-                        "description": "Click a browser element by ref (e.g. 'e3') from the latest browser_snapshot.",
+                        "description": "Click a browser element by ref (e.g. 'e3') from the latest page tree, wait for the page to settle and return the new tree. Also picks suggestions, calendar days and list entries.",
                         "parameters": {
                             "type": "object",
                             "properties": {"ref": {"type": "string", "description": "Element reference ID such as 'e3'."}},
@@ -528,7 +793,7 @@ def get_openai_tool_schemas(
                     "type": "function",
                     "function": {
                         "name": "browser_type",
-                        "description": "Type text into a browser input by ref (e.g. 'e1'). Password/critical fields require single-shot user approval.",
+                        "description": "Type text into a browser input by ref (e.g. 'e1') and return the new page tree. If suggestions appear, click the right one: many forms accept only a value picked from the list. For a dropdown (combobox with options=[...]) pass the option to choose as text. Date inputs (role date) take 2026-12-31. Password/critical fields require single-shot user approval.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -560,10 +825,13 @@ def get_openai_tool_schemas(
                     "type": "function",
                     "function": {
                         "name": "browser_extract",
-                        "description": "Extract clean visible text from the active browser page or an optional CSS selector.",
+                        "description": "Read the visible text of the active browser page (prices, results, articles, messages: the page tree only lists the controls), or of an optional CSS selector.",
                         "parameters": {
                             "type": "object",
-                            "properties": {"selector": {"type": "string", "description": "Optional CSS selector."}},
+                            "properties": {
+                                "selector": {"type": "string", "description": "Optional CSS selector."},
+                                "offset": {"type": "integer", "description": "Where to resume a long page (default 0)."},
+                            },
                             "required": [],
                         },
                     },
@@ -576,7 +844,7 @@ def get_openai_tool_schemas(
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "with_som": {"type": "boolean", "description": "Overlay numbered Set-of-Mark boxes (default true)."},
+                                "with_som": {"type": "boolean", "description": "Overlay numbered Set-of-Mark boxes (default false)."},
                                 "highlight_ref": {"type": "string", "description": "Optional ref to highlight in cyan."},
                             },
                             "required": [],
@@ -692,6 +960,7 @@ class ApprovalManager:
         self._events: dict[str, threading.Event] = {}
         self._trusted_sessions: set[str] = set()
         self._created_files: dict[str, set[str]] = {}
+        self._commands: dict[str, list[tuple[float, float]]] = {}
 
     def is_trusted(self, session_id: str) -> bool:
         with self._lock:
@@ -711,6 +980,14 @@ class ApprovalManager:
     def created_for(self, session_id: str) -> set[str]:
         with self._lock:
             return set(self._created_files.get(session_id, set()))
+
+    def mark_command(self, session_id: str, start: float, end: float) -> None:
+        with self._lock:
+            self._commands.setdefault(session_id, []).append((start, end))
+
+    def commands_for(self, session_id: str) -> list[tuple[float, float]]:
+        with self._lock:
+            return list(self._commands.get(session_id, []))
 
     def create_request(
         self,
@@ -733,6 +1010,7 @@ class ApprovalManager:
             workspace=str(workspace),
             created_at=time.time(),
             never_bypass=classification.never_bypass,
+            once_per_target=classification.once_per_target,
             preview_data_url=preview_data_url,
         )
         with self._lock:
@@ -783,6 +1061,8 @@ def execute_workspace_tool(
     approvals: ApprovalManager | None = None,
     session_id: str = "default",
     timeout_s: float = 60.0,
+    sees_images: bool = False,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> ToolExecutionResult:
     """Execute one workspace tool safely after risk checks/approval."""
     t0 = time.perf_counter()
@@ -793,8 +1073,22 @@ def execute_workspace_tool(
         args,
         workspace=workspace,
         created_in_session=approvals.created_for(session_id) if approvals else None,
+        commands=approvals.commands_for(session_id) if approvals else None,
         trust_session=True,
     )
+
+    def copy_first(target: Path) -> str:
+        """Must succeed before the file changes: an error here leaves it untouched."""
+        copied = target.is_file() and file_copies.save(session_id, target)
+        return " Copia dell'originale salvata: restore_file la ripristina." if copied else ""
+
+    def run_command(argv: list[str], cwd: Path) -> ToolExecutionResult:
+        started = time.time()
+        try:
+            return _run_command(t, cls.risk, argv, cwd, args, cancelled)
+        finally:
+            if approvals is not None:
+                approvals.mark_command(session_id, started, time.time())
 
     try:
         if t == "photoreal_3d_build":
@@ -817,8 +1111,13 @@ def execute_workspace_tool(
                 if res.get("diff"):
                     d = res["diff"]
                     out_text += f"\n[DIFF] +{d.get('added_count',0)} -{d.get('removed_count',0)} ~{d.get('changed_count',0)}"
+            elif preview:
+                out_text = (
+                    "Immagine della schermata nel prossimo messaggio." if sees_images
+                    else f"Schermata mostrata all'utente, ma il modello in uso non vede le immagini: usa {t.split('_')[0]}_snapshot."
+                )
             else:
-                compact = {k: v for k, v in res.items() if k not in ("data_url", "elements")}
+                compact = {k: v for k, v in res.items() if k != "elements"}
                 out_text = json.dumps(compact, ensure_ascii=False)
             return ToolExecutionResult(
                 ok=bool(res.get("ok", True)),
@@ -827,6 +1126,7 @@ def execute_workspace_tool(
                 output=_truncate(out_text),
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
                 preview_data_url=preview,
+                image_data_url=preview if sees_images else None,
             )
 
         if t == "list_dir":
@@ -835,7 +1135,7 @@ def execute_workspace_tool(
                 raise ValueError(f"Cartella non trovata: {args.get('path') or '.'}")
             rows: list[str] = []
             for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:150]:
-                if entry.name in (".git", "node_modules", "__pycache__", "target", ".venv"):
+                if entry.name in SKIPPED_DIRS:
                     continue
                 tag = "[DIR]" if entry.is_dir() else f"[{entry.stat().st_size} B]"
                 rows.append(f"{tag:12s} {entry.name}")
@@ -848,7 +1148,22 @@ def execute_workspace_tool(
                 raise ValueError(f"File non trovato: {args.get('path')}")
             with target.open("rb") as fh:
                 head = fh.read(4096)
-            if b"\x00" in head or head.startswith((b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"%PDF", b"PK\x03\x04", b"GGUF")):
+            mime = _image_type(head)
+            if mime:
+                size = target.stat().st_size
+                if not sees_images:
+                    raise ValueError(f"'{args.get('path')}' e un'immagine e il modello in uso non vede le immagini.")
+                if size > MAX_IMAGE_BYTES:
+                    raise ValueError(f"'{args.get('path')}' e troppo grande ({size} B, massimo {MAX_IMAGE_BYTES} B): riducila e riprova.")
+                return ToolExecutionResult(
+                    ok=True,
+                    tool=t,
+                    risk=cls.risk,
+                    output=f"Immagine {args.get('path')} ({mime}, {size} B): la trovi nel prossimo messaggio.",
+                    image_data_url=f"data:{mime};base64,{base64.b64encode(target.read_bytes()).decode('ascii')}",
+                    duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+                )
+            if b"\x00" in head or head.startswith((b"%PDF", b"PK\x03\x04", b"GGUF")):
                 raise ValueError(
                     f"'{args.get('path')}' e un file binario ({target.suffix or 'bin'}, {target.stat().st_size} B): "
                     "read_file legge solo file di testo."
@@ -861,13 +1176,98 @@ def execute_workspace_tool(
                 chunk += f"\n... [altri {rest} caratteri: richiama read_file con offset={offset + len(chunk)}]"
             return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=redact_text(chunk), duration_ms=round((time.perf_counter() - t0) * 1000, 1))
 
+        if t == "grep":
+            pattern = str(args.get("pattern") or "")
+            start = resolve_confined(workspace, str(args.get("path") or ""))
+            if not pattern:
+                raise ValueError("Pattern di ricerca mancante.")
+            if not start.exists():
+                raise ValueError(f"Percorso non trovato: {args.get('path')}")
+            request = {"root": str(workspace.resolve()), "start": str(start), "pattern": pattern, "glob": str(args.get("glob") or "")}
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-X", "utf8", str(Path(__file__).with_name("file_search.py"))],
+                    input=json.dumps(request),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=min(timeout_s, 30.0),
+                    creationflags=NO_WINDOW,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                raise ValueError("Ricerca troppo lunga: usa una regex piu semplice o restringi path e glob.") from None
+            if proc.returncode != 0:
+                raise ValueError(proc.stderr.strip()[-400:] or "Ricerca non riuscita.")
+            return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=_truncate(proc.stdout), duration_ms=round((time.perf_counter() - t0) * 1000, 1))
+
+        if t == "edit_file":
+            target = resolve_confined(workspace, str(args.get("path") or ""))
+            if not target.is_file():
+                raise ValueError(f"File non trovato: {args.get('path')}")
+            old, new = args.get("old_string"), args.get("new_string")
+            if not isinstance(old, str) or not isinstance(new, str) or not old or old == new:
+                raise ValueError("Servono old_string (testo esatto da sostituire) e new_string, diversi tra loro.")
+            try:
+                text = target.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError(f"'{args.get('path')}' non e un file di testo UTF-8: non modificato.") from None
+            if "\r\n" in text:
+                # read_file shows \n: match the file's own newlines so an edit never mixes them.
+                old, new = (part.replace("\r\n", "\n").replace("\n", "\r\n") for part in (old, new))
+            count = text.count(old)
+            if count == 0:
+                raise ValueError("old_string non trovato: rileggi il file con read_file e copia il testo esatto, spazi compresi.")
+            if count > 1 and args.get("replace_all") is not True:
+                raise ValueError(f"old_string compare {count} volte: aggiungi righe di contesto o usa replace_all=true.")
+            undo = copy_first(target)
+            target.write_bytes(text.replace(old, new).encode("utf-8"))
+            file_copies.wrote(session_id, target)
+            rel = target.relative_to(workspace.resolve()).as_posix()
+            return ToolExecutionResult(
+                ok=True,
+                tool=t,
+                risk=cls.risk,
+                output=f"Modificato {rel} ({count} sostituzion{'e' if count == 1 else 'i'}).{undo}",
+                saved_file=rel,
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+
+        def save_document(tool_name: str, raw: str) -> ToolExecutionResult:
+            suffix = documents.EXPORT_TOOLS[tool_name]
+            content = str(args.get("content") or "")
+            target = resolve_confined(workspace, raw if raw.lower().endswith(suffix) else f"{raw}{suffix}")
+            existed, undo = target.exists(), copy_first(target)
+            res = documents.export(
+                workspace, raw, content, suffix=suffix, title=str(args.get("title") or ""),
+                subtitle=str(args.get("subtitle") or ""), append=args.get("append") is True,
+            )
+            file_copies.wrote(session_id, target)
+            if not existed and approvals is not None:
+                approvals.mark_created(session_id, target)
+            return ToolExecutionResult(
+                ok=True,
+                tool=tool_name,
+                risk=cls.risk,
+                output=f"{'PDF enterprise' if suffix == '.pdf' else 'Documento Word'} salvato: {res['path']} ({res['summary']}).{undo}",
+                saved_file=res["path"],
+                pages=res["pages"],
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+
+        if t in documents.EXPORT_TOOLS:
+            return save_document(t, str(args.get("path") or "").strip().lstrip("/\\") or pdf_export.slug_pdf_filename(str(args.get("content") or ""))[:-4])
+
         if t == "write_file":
             raw = str(args.get("path") or "").strip()
             content = str(args.get("content") or "")
             target = resolve_confined(workspace, raw)
             if raw.endswith(("/", "\\")) or (not content and not target.suffix and not target.exists()):
                 raise ValueError("write_file scrive un file reale con contenuto, non una cartella vuota. Le cartelle padre vengono create automaticamente.")
-            existed = target.exists()
+            if target.suffix.lower() in documents.SUFFIXES and not content.lstrip().startswith("%PDF-"):
+                return save_document(next(k for k, v in documents.EXPORT_TOOLS.items() if v == target.suffix.lower()), raw)
+            existed, undo = target.exists(), copy_first(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             append = bool(args.get("append", False)) and target.is_file()
             if append:
@@ -875,6 +1275,7 @@ def execute_workspace_tool(
                     fh.write(content)
             else:
                 target.write_text(content, encoding="utf-8")
+            file_copies.wrote(session_id, target)
             if not existed and approvals is not None:
                 approvals.mark_created(session_id, target)
             rel = target.relative_to(workspace.resolve()).as_posix()
@@ -882,7 +1283,7 @@ def execute_workspace_tool(
                 ok=True,
                 tool=t,
                 risk=cls.risk,
-                output=f"{'Aggiunto a' if append else 'Scritto'} {rel} ({len(content)} caratteri).",
+                output=f"{'Aggiunto a' if append else 'Scritto'} {rel} ({len(content)} caratteri).{undo}",
                 saved_file=rel,
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
@@ -892,12 +1293,26 @@ def execute_workspace_tool(
             if not target.is_file():
                 raise ValueError(f"File non trovato: {args.get('path')}")
             rel = target.relative_to(workspace.resolve()).as_posix()
+            file_copies.save(session_id, target, always=True)
             target.unlink()
             return ToolExecutionResult(
                 ok=True,
                 tool=t,
-                risk="high",
+                risk=cls.risk,
                 output=f"Eliminato {rel}.",
+                saved_file=rel,
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
+
+        if t == "restore_file":
+            target = resolve_confined(workspace, str(args.get("path") or ""))
+            older = file_copies.restore(session_id, target)
+            rel = target.relative_to(workspace.resolve()).as_posix()
+            return ToolExecutionResult(
+                ok=True,
+                tool=t,
+                risk=cls.risk,
+                output=f"Ripristinato {rel}: ora c'e la versione precedente alle modifiche. Richiamando restore_file torna quella di prima.{older}",
                 saved_file=rel,
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
@@ -906,27 +1321,10 @@ def execute_workspace_tool(
             code = str(args.get("code") or "")
             if not code.strip():
                 raise ValueError("Codice Python vuoto.")
-            proc = subprocess.run(
-                [sys.executable, "-X", "utf8", "-c", code],
-                cwd=str(workspace.resolve()),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_s,
-                creationflags=NO_WINDOW,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-            combined = (proc.stdout or "") + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")
-            return ToolExecutionResult(
-                ok=proc.returncode == 0,
-                tool=t,
-                risk=cls.risk,
-                output=_truncate(f"exit code {proc.returncode}\n{combined.strip()}"),
-                exit_code=proc.returncode,
-                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
-            )
+            for target in _python_removals(code, workspace) or []:
+                if target.is_file():
+                    file_copies.save(session_id, target, always=True)
+            return run_command([sys.executable, "-X", "utf8", "-c", code], workspace)
 
         if t == "run_tests":
             cmd_raw = str(args.get("command") or "").strip()
@@ -941,82 +1339,20 @@ def execute_workspace_tool(
                 cmd = ["cargo", "test"]
             else:
                 raise ValueError("Nessun runner test rilevato (specifica `command`).")
-            proc = subprocess.run(
-                cmd,
-                cwd=str(root),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=max(timeout_s, 120.0),
-                creationflags=NO_WINDOW,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-            combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-            return ToolExecutionResult(
-                ok=proc.returncode == 0,
-                tool=t,
-                risk=cls.risk,
-                output=_truncate(f"exit code {proc.returncode}\n{combined.strip()}"),
-                exit_code=proc.returncode,
-                test_passed=(proc.returncode == 0),
-                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
-            )
+            return run_command(cmd, root)
 
         if t == "git":
             git_args = str(args.get("args") or "").strip()
             if not git_args:
                 raise ValueError("Argomenti git mancanti.")
-            import shlex
-            parts = shlex.split(git_args, posix=os.name != "nt")
-            proc = subprocess.run(
-                ["git", *parts],
-                cwd=str(workspace.resolve()),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_s,
-                creationflags=NO_WINDOW,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-            combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-            return ToolExecutionResult(
-                ok=proc.returncode == 0,
-                tool=t,
-                risk=cls.risk,
-                output=_truncate(f"exit code {proc.returncode}\n{combined.strip()}"),
-                exit_code=proc.returncode,
-                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
-            )
+            return _run_command(t, cls.risk, ["git", *_split_git_args(git_args)], workspace, args, cancelled)
 
         if t == "powershell":
             ps_cmd = str(args.get("command") or "").strip()
             if not ps_cmd:
                 raise ValueError("Comando PowerShell mancante.")
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                cwd=str(workspace.resolve()),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_s,
-                creationflags=NO_WINDOW,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-            combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-            return ToolExecutionResult(
-                ok=proc.returncode == 0,
-                tool=t,
-                risk=cls.risk,
-                output=_truncate(f"exit code {proc.returncode}\n{combined.strip()}"),
-                exit_code=proc.returncode,
-                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
-            )
+            command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd]
+            return run_command(command, workspace)
 
         raise ValueError(f"Tool non supportato: {tool}")
     except Exception as exc:

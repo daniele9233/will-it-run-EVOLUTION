@@ -351,10 +351,9 @@ impl MemorySidecar {
             "DELETE" => self.client.delete(&full),
             _ => return Err("unsupported_method".into()),
         };
-        let timeout = if clean.starts_with("/v1/cad3d/") || clean.starts_with("/v1/studio3d/") { 810 } else { 300 };
         let resp = req
             .bearer_auth(&token)
-            .timeout(Duration::from_secs(timeout))
+            .timeout(core_timeout(clean))
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -635,10 +634,7 @@ pub async fn core_request(
     if method.eq_ignore_ascii_case("POST") && clean == "/v1/agent/turn" {
         let mut payload = body.ok_or("agent_body_required")?;
         if payload.pointer("/model_spec/mode").and_then(Value::as_str) == Some("managed") {
-            let uses_vision = payload.get("messages").and_then(Value::as_array).is_some_and(|messages| {
-                messages.iter().filter_map(|message| message.get("content").and_then(Value::as_array))
-                    .flatten().any(|part| part.get("type").and_then(Value::as_str) == Some("image_url"))
-            });
+            let uses_vision = agent_uses_vision(&payload);
             let spec = payload.get_mut("model_spec").and_then(Value::as_object_mut).ok_or("agent_model_required")?;
             let model = spec.remove("model_id").and_then(|value| value.as_str().map(str::to_owned))
                 .ok_or("agent_model_required")?;
@@ -651,11 +647,19 @@ pub async fn core_request(
             for key in ["endpoint", "token", "model"] {
                 spec.insert(key.into(), runtime[key].clone());
             }
+            if let Some(actual_ctx) = runtime.get("ctxSize").and_then(Value::as_u64) {
+                spec.insert("ctx_size".into(), json!(actual_ctx));
+            }
             let result = state.request_json(&app, &method, &path, Some(payload)).await;
             engine.touch();
             return result;
         }
         return state.request_json(&app, &method, &path, Some(payload)).await;
+    }
+    if method.eq_ignore_ascii_case("POST") && clean == "/v1/agent/resume" {
+        let engine = app.state::<crate::chat::ChatEngine>();
+        let resumed = state.request_json(&app, &method, &path, body);
+        return crate::chat::keep_awake(&engine, Duration::from_secs(60), resumed).await;
     }
     if method.eq_ignore_ascii_case("POST") && clean == "/v1/cad3d/generate" {
         let mut payload = body.ok_or("cad3d_body_required")?;
@@ -691,14 +695,28 @@ pub async fn core_request(
             .and_then(|fields| fields.remove("models_dir"))
             .and_then(|v| v.as_str().map(str::to_owned));
         if let Some(model_id) = model {
-            let uses_vision = payload
+            let refs_array_count = payload
+                .get("references")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                        .count()
+                })
+                .unwrap_or(0);
+            let single_ref = payload
                 .get("reference")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.trim().is_empty());
+            let ref_count = refs_array_count.max(usize::from(single_ref));
+            let uses_vision = ref_count > 0;
+            // 16K holds up to 5 resized 768px photos (~4.5K prompt tokens) + 4 Blender steps (~4K output tokens)
+            // while keeping 30B vision models 100% resident in 16 GiB VRAM without WDDM KV-cache paging spikes.
+            let plan_ctx = 16_384;
             let engine = app.state::<crate::chat::ChatEngine>();
             let lease = crate::chat::StudioExecution::acquire(&engine)?;
             let result = async {
-                let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model_id, Some(16384), uses_vision).await?;
+                let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model_id, Some(plan_ctx), uses_vision).await?;
                 payload["runtime"] = runtime;
                 state.request_json(&app, &method, &path, Some(payload)).await
             }.await;
@@ -764,4 +782,47 @@ pub async fn core_binary(
 ) -> Result<tauri::ipc::Response, String> {
     let bytes = state.request_bytes(&app, &path).await?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+fn agent_uses_vision(payload: &Value) -> bool {
+    payload.get("needs_vision").and_then(Value::as_bool) == Some(true)
+        || payload.get("messages").and_then(Value::as_array).is_some_and(|messages| {
+        messages.iter().filter_map(|message| message.get("content").and_then(Value::as_array))
+            .flatten().any(|part| part.get("type").and_then(Value::as_str) == Some("image_url"))
+    })
+}
+
+fn core_timeout(path: &str) -> Duration {
+    Duration::from_secs(if matches!(path, "/v1/agent/turn" | "/v1/agent/resume") {
+        // A turn can take dozens of model calls; the user can stop it at any time from the chat.
+        3600
+    } else if path.starts_with("/v1/cad3d/") || path.starts_with("/v1/studio3d/") {
+        810
+    } else {
+        300
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_vision_part_is_loaded_for_attached_and_project_images() {
+        let attached = json!({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]});
+        assert!(agent_uses_vision(&attached));
+        let text = json!([{"role": "user", "content": "guarda foto.png"}]);
+        assert!(agent_uses_vision(&json!({"messages": text, "needs_vision": true})));
+        assert!(!agent_uses_vision(&json!({"messages": text, "needs_vision": false})));
+        assert!(!agent_uses_vision(&json!({"messages": text})));
+    }
+
+    #[test]
+    fn long_agent_turns_are_not_cut_off() {
+        assert_eq!(core_timeout("/v1/agent/turn"), Duration::from_secs(3600));
+        assert_eq!(core_timeout("/v1/agent/resume"), Duration::from_secs(3600));
+        assert_eq!(core_timeout("/v1/agent/progress/run"), Duration::from_secs(300));
+        assert_eq!(core_timeout("/v1/studio3d/run"), Duration::from_secs(810));
+        assert_eq!(core_timeout("/v1/models/files"), Duration::from_secs(300));
+    }
 }

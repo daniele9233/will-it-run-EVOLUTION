@@ -126,6 +126,22 @@ CLOUD_PROVIDERS: dict[CloudProviderId, dict[str, Any]] = {
 }
 
 
+def _claude_content(content: Any) -> Any:
+    if not isinstance(content, list):
+        return content
+    blocks: list[Any] = []
+    for part in content:
+        url = str((part.get("image_url") or {}).get("url") or "")
+        if part.get("type") != "image_url":
+            blocks.append(part)
+        elif url.startswith("data:"):
+            header, data = url.split(",", 1)
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": header[5:].split(";")[0], "data": data}})
+        else:
+            blocks.append({"type": "image", "source": {"type": "url", "url": url}})
+    return blocks
+
+
 class CloudVault:
     """DPAPI-backed key vault + unified OpenAI/Anthropic chat completion client."""
 
@@ -270,7 +286,7 @@ class CloudVault:
                         blocks.append({"type": "tool_use", "id": tc.get("id") or "call_1", "name": fn.get("name"), "input": parsed_args})
                     anth_msgs.append({"role": "assistant", "content": blocks})
                 else:
-                    anth_msgs.append({"role": "assistant" if role == "assistant" else "user", "content": content})
+                    anth_msgs.append({"role": "assistant" if role == "assistant" else "user", "content": _claude_content(content)})
 
             body: dict[str, Any] = {
                 "model": model_id,
@@ -316,6 +332,7 @@ class CloudVault:
             return {
                 "content": text_out,
                 "tool_calls": tool_calls_out,
+                "finish_reason": "length" if data.get("stop_reason") == "max_tokens" else "stop",
                 "prompt_tokens": pt,
                 "completion_tokens": ct,
                 "cost_usd": self.estimate_usd(provider, model_id, pt, ct),
@@ -341,13 +358,15 @@ class CloudVault:
         )
         resp.raise_for_status()
         data = resp.json()
-        msg = (data.get("choices") or [{}])[0].get("message") or {}
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
         usage = data.get("usage") or {}
         pt = int(usage.get("prompt_tokens") or 0)
         ct = int(usage.get("completion_tokens") or 0)
         return {
             "content": str(msg.get("content") or ""),
             "tool_calls": msg.get("tool_calls") or [],
+            "finish_reason": choice.get("finish_reason"),
             "prompt_tokens": pt,
             "completion_tokens": ct,
             "cost_usd": self.estimate_usd(provider, model_id, pt, ct),

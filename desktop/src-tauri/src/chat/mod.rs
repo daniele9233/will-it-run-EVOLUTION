@@ -92,6 +92,70 @@ impl ChatEngine {
         let file_bytes = std::fs::metadata(&model).ok().map(|m| m.len());
         let is_trial = override_cfg.is_some();
 
+        let autotune_prof = if override_cfg.is_none() {
+            app.state::<crate::memory::MemorySidecar>()
+                .autotune_lookup(app, model_id_hint, &model_key)
+                .await
+        } else {
+            None
+        };
+
+        // Fast-path reuse BEFORE querying gateway_plan_ctx: if this exact model/projector/request
+        // is already loaded and healthy (not starved below 8K when user asked >= 8K), reuse it directly
+        // instead of measuring VRAM while this same model is occupying it (which falsely clamps ctx to 4K!).
+        if !is_trial && override_cfg.is_none() && autotune_prof.is_none() {
+            let mut slot = self.server.lock().unwrap();
+            if let Some(running) = slot.as_mut() {
+                let same_projector = !matches!(engine_kind, catalog::LocalEngine::LlamaCpp)
+                    || running.projector.as_deref() == projector;
+                let healthy_ctx = running.actual_ctx.unwrap_or(running.ctx_size) >= ctx_size.min(8192);
+                if running.ready
+                    && running.model == model
+                    && same_projector
+                    && !running.launch_config.from_autotune
+                    && running.requested_ctx == ctx_size
+                    && healthy_ctx
+                    && matches!(running.child.try_wait(), Ok(None))
+                {
+                    self.touch();
+                    return Ok((
+                        running.endpoint.clone(),
+                        running.served_model.clone(),
+                        running.actual_ctx.unwrap_or(running.ctx_size),
+                        running.supports_logprobs,
+                    ));
+                }
+            }
+        }
+
+        // If a different model/projector is currently loaded (or trial/override), kill it BEFORE
+        // querying gateway_plan_ctx so nvidia-smi sees the true free VRAM rather than the old model's VRAM.
+        let need_prekill = {
+            let mut slot = self.server.lock().unwrap();
+            match slot.as_mut() {
+                Some(running) => {
+                    let same_projector = !matches!(engine_kind, catalog::LocalEngine::LlamaCpp)
+                        || running.projector.as_deref() == projector;
+                    is_trial
+                        || !running.ready
+                        || running.model != model
+                        || !same_projector
+                        || !matches!(running.child.try_wait(), Ok(None))
+                        || running.requested_ctx != ctx_size
+                        || running.actual_ctx.unwrap_or(running.ctx_size) < ctx_size.min(8192)
+                }
+                None => false,
+            }
+        };
+        if need_prekill {
+            let old = self.server.lock().unwrap().take();
+            if let Some(mut runtime) = old {
+                runtime.kill_tree();
+                let _ = runtime.child.wait().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+
         let mut resolved_launch = if let Some(ov) = override_cfg {
             let draft_path = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) && projector.is_none() {
                 ov.draft_model
@@ -115,11 +179,7 @@ impl ChatEngine {
                 from_autotune: false,
             }
             .sanitized()
-        } else if let Some(prof) = app
-            .state::<crate::memory::MemorySidecar>()
-            .autotune_lookup(app, model_id_hint, &model_key)
-            .await
-        {
+        } else if let Some(prof) = autotune_prof {
             let draft_path = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) && projector.is_none() {
                 prof.draft_model
                     .as_deref()
@@ -141,10 +201,13 @@ impl ChatEngine {
             .sanitized()
         } else {
             let planned_ctx = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) {
-                app.state::<crate::memory::MemorySidecar>()
+                let gw_ctx = app.state::<crate::memory::MemorySidecar>()
                     .gateway_plan_ctx(&model_key, ctx_size, file_bytes)
                     .await
-                    .unwrap_or(ctx_size)
+                    .unwrap_or(ctx_size);
+                // With `--fit on` (gpu_layers = auto), llama-server handles dynamic VRAM fitting via `--fit-ctx`.
+                // Never hard-cap below min(requested, 16384) or multi-step agentic/PDF turns will overflow n_ctx!
+                gw_ctx.max(ctx_size.min(16_384))
             } else {
                 ctx_size
             };
@@ -207,22 +270,33 @@ impl ChatEngine {
         if let Some(ch) = events {
             send(ch, Update::Loading)?;
         }
-        let mut fallback: Option<(PathBuf, PathBuf, LaunchConfig)> = None;
+        let mut fallbacks: std::collections::VecDeque<(PathBuf, PathBuf, Option<PathBuf>, LaunchConfig)> =
+            std::collections::VecDeque::new();
         let mut running = match engine_kind {
             catalog::LocalEngine::LlamaCpp => {
-                let executable = catalog::runtime(app).ok_or("runtime_missing")?;
+                let executable = catalog::runtime_for_model(app, &model).ok_or("runtime_missing")?;
+                let safe_cfg = LaunchConfig {
+                    gpu_layers: "auto".to_owned(),
+                    kv_cache: "q8_0".to_owned(),
+                    flash_attn: "auto".to_owned(),
+                    ctx_size: target_ctx.min(16_384),
+                    draft_model: None,
+                    spec_type: "none".to_owned(),
+                    spec_draft_n_max: 4,
+                    from_autotune: false,
+                };
                 if !is_trial && (resolved_launch.from_autotune || resolved_launch.spec_type != "none") {
-                    let safe_cfg = LaunchConfig {
-                        gpu_layers: "auto".to_owned(),
-                        kv_cache: "q8_0".to_owned(),
-                        flash_attn: "auto".to_owned(),
-                        ctx_size: target_ctx.min(16_384),
-                        draft_model: None,
-                        spec_type: "none".to_owned(),
-                        spec_draft_n_max: 4,
-                        from_autotune: false,
-                    };
-                    fallback = Some((executable.clone(), model.clone(), safe_cfg));
+                    fallbacks.push_back((
+                        executable.clone(),
+                        model.clone(),
+                        projector.map(Path::to_path_buf),
+                        safe_cfg.clone(),
+                    ));
+                }
+                if !is_trial && projector.is_some() {
+                    // Last-resort fallback: if a vision projector fails to load on the current runtime,
+                    // retry text-only so Studio 3D / Chat remain usable instead of hard-crashing.
+                    fallbacks.push_back((executable.clone(), model.clone(), None, safe_cfg));
                 }
                 Runtime::spawn(&executable, model, projector, resolved_launch.clone())?
             }
@@ -266,11 +340,14 @@ impl ChatEngine {
                 let mut slot = self.server.lock().unwrap();
                 let server = slot.as_mut().ok_or("runtime_missing")?;
                 if let Some(exit) = server.child.try_wait().map_err(|e| e.to_string())? {
-                    if let Some((executable, model, safe_cfg)) = fallback.take() {
-                        let mut retry = Runtime::spawn(&executable, model, projector, safe_cfg)?;
+                    let stderr_tail = server.read_stderr_tail();
+                    if let Some((executable, model, retry_projector, safe_cfg)) = fallbacks.pop_front() {
+                        let mut retry = Runtime::spawn(&executable, model, retry_projector.as_deref(), safe_cfg)?;
                         retry.requested_ctx = ctx_size;
                         endpoint = retry.endpoint.clone();
                         *slot = Some(retry);
+                    } else if !stderr_tail.is_empty() {
+                        return Err(format!("Local model server stopped while loading ({exit}): {stderr_tail}"));
                     } else {
                         return Err(format!("Local model server stopped while loading ({exit})."));
                     }
@@ -375,6 +452,7 @@ pub struct RuntimeStatus {
     model: Option<String>,
     draft_model: Option<String>,
     ctx_size: Option<u32>,
+    requested_ctx: Option<u32>,
     pid: Option<u32>,
     idle_seconds: u64,
     idle_unload_minutes: u64,
@@ -836,6 +914,36 @@ impl Drop for StudioExecution<'_> {
     }
 }
 
+/// An agent resumed after an approval may work for longer than the idle limit: do not unload its model meanwhile.
+pub(crate) async fn keep_awake<T>(engine: &ChatEngine, every: Duration, work: impl std::future::Future<Output = T>) -> T {
+    tokio::pin!(work);
+    loop {
+        engine.touch();
+        tokio::select! {
+            result = &mut work => {
+                engine.touch();
+                return result;
+            }
+            _ = tokio::time::sleep(every) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod keep_awake_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_agent_run_keeps_its_model_loaded() {
+        let engine = ChatEngine::new();
+        let idle = tauri::async_runtime::block_on(keep_awake(&engine, Duration::from_millis(5), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            engine.last_activity.lock().unwrap().elapsed()
+        }));
+        assert!(idle < Duration::from_millis(200), "{idle:?}");
+    }
+}
+
 impl ChatEngine {
     async fn unload_runtime(&self) -> bool {
         let previous = self.server.lock().unwrap().take();
@@ -864,6 +972,7 @@ pub fn chat_runtime_status(engine: State<'_, ChatEngine>) -> RuntimeStatus {
     let draft_model = slot.as_ref().filter(|s| s.ready).and_then(|s| s.draft_model.as_ref())
         .and_then(|path| path.file_stem()).and_then(|name| name.to_str()).map(str::to_owned);
     let ctx_size = slot.as_ref().map(|s| s.actual_ctx.unwrap_or(s.ctx_size));
+    let requested_ctx = slot.as_ref().map(|s| s.requested_ctx);
     let pid = slot.as_ref().and_then(|s| s.child.id());
     let autotune_active = slot.as_ref().is_some_and(|s| s.ready && s.launch_config.from_autotune);
     let launch_summary = slot.as_ref().filter(|s| s.ready).map(|s| s.launch_config.summary());
@@ -874,6 +983,7 @@ pub fn chat_runtime_status(engine: State<'_, ChatEngine>) -> RuntimeStatus {
         model,
         draft_model,
         ctx_size,
+        requested_ctx,
         pid,
         idle_seconds,
         idle_unload_minutes,
@@ -925,12 +1035,13 @@ async fn ensure_runtime_with_config(
     let (endpoint, served_model, actual_ctx, _) = engine
         .start(&app, &root, &model, model_path, projector.as_deref(), requested, tune_config, None)
         .await?;
-    let (pid, autotune_active, launch_summary) = {
+    let (pid, actual_vision, autotune_active, launch_summary) = {
         let slot = engine.server.lock().unwrap();
         let pid = slot.as_ref().and_then(|s| s.child.id());
+        let vis = slot.as_ref().is_some_and(|s| s.projector.is_some());
         let at = slot.as_ref().is_some_and(|s| s.launch_config.from_autotune);
         let summary = slot.as_ref().map(|s| s.launch_config.summary());
-        (pid, at, summary)
+        (pid, vis, at, summary)
     };
     Ok(serde_json::json!({
         "endpoint": endpoint.url,
@@ -938,7 +1049,7 @@ async fn ensure_runtime_with_config(
         "model": served_model,
         "ctxSize": actual_ctx,
         "pid": pid,
-        "vision": projector.is_some(),
+        "vision": actual_vision,
         "autotuneActive": autotune_active,
         "launchSummary": launch_summary,
     }))

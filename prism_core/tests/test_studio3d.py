@@ -10,8 +10,10 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from prism_core import studio3d
 
@@ -403,6 +405,222 @@ class TestStudio3DCore(unittest.TestCase):
                     os.environ.pop("PRISM_DATA_DIR", None)
                 else:
                     os.environ["PRISM_DATA_DIR"] = old_env
+
+    def test_a_finished_job_leaves_the_gpu_free_for_the_next_render(self) -> None:
+        for expected in ("completed", "failed", "cancelled"):
+            with self.subTest(status=expected), tempfile.TemporaryDirectory() as tmp:
+                calls: list[str] = []
+
+                def fake_blender(_code: str, *, glb_path: Path, blend_path: Path, render_path: Path | None = None, **_kw: object) -> dict[str, object]:
+                    for target in (glb_path, blend_path, render_path):
+                        if target is not None:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(b"x")
+                    calls.append("blender")
+                    if len(calls) == 1 and expected == "failed":
+                        raise RuntimeError("Blender si è chiuso")
+                    if len(calls) == 1 and expected == "cancelled":
+                        raise InterruptedError("Operazione Studio 3D annullata.")
+                    return {"stats": {"triangles": 12}, "render_device": "test"}
+
+                orch = studio3d.Studio3DOrchestrator()
+                save = orch._persist_manifest
+
+                def slow_final_save(job: studio3d.Studio3DJob) -> None:
+                    if job.status not in ("queued", "running"):
+                        time.sleep(0.4)  # a busy disk: the job must not look finished while it still holds the GPU
+                    save(job)
+
+                with (
+                    patch.dict(os.environ, {"PRISM_DATA_DIR": tmp}),
+                    patch.object(studio3d, "find_blender_executable", return_value=Path(tmp) / "blender"),
+                    patch.object(studio3d, "execute_step_headless", fake_blender),
+                    patch.object(orch, "_persist_manifest", slow_final_save),
+                ):
+                    job = orch.start_job(
+                        prompt="Cubo", style="low-poly", mode="box", skill_id="box-hardsurface", transport="headless",
+                        steps=[{"id": "cubo", "title": "Cubo", "code": "pass"}], render_final=False,
+                    )
+                    deadline = time.monotonic() + 10.0
+                    snap = orch.get_job(job.job_id)
+                    while snap and snap["status"] in ("queued", "running") and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                        snap = orch.get_job(job.job_id)
+                    assert snap is not None
+                    self.assertEqual(snap["status"], expected, snap["error"])
+
+                    rendered = orch.render_project(job.project_id)
+                    for worker in threading.enumerate():
+                        if worker.name == f"studio3d-{job.job_id[:8]}":
+                            worker.join(timeout=5.0)
+                    # The finished job must not overwrite what the new render has just saved.
+                    manifest_path = studio3d.project_dir(job.project_id, create=False) / "scene_manifest.json"
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    self.assertEqual((manifest["status"], manifest["latest_render"]), (expected, rendered["render_path"]))
+
+    def test_sanitize_bpy_script_fixes_blender53_and_preserves_security(self) -> None:
+        raw = "\n".join([
+            "import subprocess",
+            "import shutil",
+            "bpy.ops.wm.read_factory_settings(use_empty=True)",
+            "bpy.context.scene.render.engine = 'BLENDER_EEVEE_NEXT'",
+            "obj.data.use_auto_smooth = True",
+            "bpy.ops.object.shade_smooth(use_auto_smooth=True)",
+            "bsdf.inputs['Specular'].default_value = 0.4",
+            "for fc in cam.animation_data.action.fcurves:",
+            "    fc.interpolation = 'BEZIER'",
+            "    for kp in fc.keyframe_points: kp.handle_type = 'AUTO'",
+            "bpy.ops.render.render(animation=True)",
+        ])
+        sanitized = studio3d.sanitize_bpy_script(raw)
+        self.assertIn("studio_clear_scene()", sanitized)
+        self.assertIn("'BLENDER_EEVEE'", sanitized)
+        self.assertNotIn("BLENDER_EEVEE_NEXT", sanitized)
+        self.assertIn("Specular IOR Level", sanitized)
+        self.assertIn("studio_iter_fcurves(cam.animation_data.action)", sanitized)
+        self.assertIn("for _kp in fc.keyframe_points: _kp.interpolation = 'BEZIER'", sanitized)
+        self.assertIn("kp.handle_left_type = 'AUTO'; kp.handle_right_type = 'AUTO'", sanitized)
+        self.assertNotIn("bpy.ops.render.render", sanitized)
+        self.assertNotIn("import subprocess", sanitized)
+        # Sanitized script passes strict AST validation
+        validated = studio3d.validate_bpy_script(sanitized, live_mode=True)
+        self.assertTrue(bool(validated))
+
+        # Used forbidden import MUST STILL BE BLOCKED by validate_bpy_script!
+        malicious = "import subprocess\nsubprocess.run(['echo', 'hi'])"
+        san_bad = studio3d.sanitize_bpy_script(malicious)
+        with self.assertRaises(studio3d.ScriptSafetyError):
+            studio3d.validate_bpy_script(san_bad, live_mode=False)
+
+    def test_extract_previs_spec_detects_cinematic_and_skips_static(self) -> None:
+        from prism_core import studio3d_previs
+
+        self.assertIsNone(studio3d_previs.extract_previs_spec("Macchina espresso minimalista in alluminio"))
+        spec = studio3d_previs.extract_previs_spec(
+            "Realizza in Blender una previsualizzazione cinematografica 3D del Colosseo "
+            "della durata massima di 12 secondi, piano sequenza FPV con speed ramp, "
+            "30 FPS, 360 fotogrammi, 1920 × 1080, Architectural Greybox / Clay Render Previs, "
+            "Video MP4, Depth Map, Normal Map EXR, JSON camera, Storyboard, scrolling web."
+        )
+        assert spec is not None
+        self.assertEqual(spec["fps"], 30)
+        self.assertEqual(spec["frames"], 360)
+        self.assertLessEqual(spec["duration_s"], 12.0)
+        self.assertEqual((spec["width"], spec["height"]), (1920, 1080))
+        self.assertTrue(spec["clay_previs"])
+        self.assertTrue(spec["want_depth"])
+        self.assertTrue(spec["want_normal"])
+        self.assertTrue(spec["want_storyboard"])
+        self.assertTrue(spec["want_web_scroll"])
+
+    def test_plan_with_local_llm_sends_multiple_references_and_falls_back(self) -> None:
+        from unittest.mock import patch
+
+        seen_image_counts: list[int] = []
+        valid_reply = (
+            "=== SUMMARY ===\nColosseo previs.\n"
+            "=== STEP 1: blockout | Blockout ===\nBase\n```python\nstudio_clear_scene()\nx = 1\n```\n"
+            "=== STEP 2: detail | Dettagli ===\nArchi\n```python\ny = 2\n```\n"
+            "=== STEP 3: materials | Materiali ===\nClay\n```python\nz = 3\n```\n"
+            "=== STEP 4: lighting | Luci ===\nCamera\n```python\nstudio_ensure_camera()\n```"
+        )
+
+        def _fake_post(_url, _headers, payload, **_kwargs):
+            user_content = payload["messages"][1]["content"]
+            imgs = [p for p in user_content if isinstance(p, dict) and p.get("type") == "image_url"] if isinstance(user_content, list) else []
+            seen_image_counts.append(len(imgs))
+            if len(imgs) > 1:
+                raise RuntimeError("simulated multi-image limit")
+            return {"choices": [{"message": {"content": valid_reply}}], "usage": {"completion_tokens": 120}}
+
+        refs = [f"data:image/jpeg;base64,REF{i}" for i in range(5)]
+        with patch.object(studio3d, "_post_chat_completion", side_effect=_fake_post):
+            plan = studio3d.plan_with_local_llm(
+                runtime={"endpoint": "http://127.0.0.1:8080", "model": "prism-local", "vision": True},
+                prompt="Costruisci il Colosseo",
+                style="cycles",
+                mode="box",
+                skill_id="full-asset",
+                reference=refs[0],
+                references=refs,
+            )
+        # Tried all 5 photos first, then cleanly fell back to 1 photo
+        self.assertEqual(seen_image_counts, [5, 1])
+        self.assertEqual(len(plan["steps"]), 4)
+
+    def test_blender53_animated_camera_preserved_and_fast_previs_bundle_export(self) -> None:
+        from prism_core import studio3d_previs
+
+        blender_bin = studio3d.find_blender_executable()
+        if blender_bin is None:
+            self.skipTest("Blender executable not installed on test host")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            blend_path = t / "master" / "scene.blend"
+            step_code = "\n".join([
+                "studio_clear_scene()",
+                "bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=10.0, depth=6.0, location=(0, 0, 3.0))",
+                "ring = bpy.context.active_object",
+                "ring.name = 'Arena_Ring'",
+                "studio_link(ring)",
+                "mat = studio_material('ClayGrey', (0.72, 0.70, 0.66), roughness=0.85)",
+                "studio_assign_material(ring, mat)",
+                "cam_data = bpy.data.cameras.new('FPV_Cam')",
+                "cam_data.lens = 20.0",
+                "cam = bpy.data.objects.new('FPV_Cam', cam_data)",
+                "studio_link(cam)",
+                "bpy.context.scene.camera = cam",
+                "bpy.context.scene.frame_start = 1",
+                "bpy.context.scene.frame_end = 6",
+                "for fr, loc in ((1, (-28.0, -28.0, 18.0)), (6, (28.0, -24.0, 16.0))):",
+                "    cam.location = loc",
+                "    cam.rotation_euler = (Vector((0, 0, 3.0)) - Vector(loc)).to_track_quat('-Z', 'Y').to_euler()",
+                "    cam.keyframe_insert('location', frame=fr)",
+                "    cam.keyframe_insert('rotation_euler', frame=fr)",
+                "for fc in studio_iter_fcurves(cam.animation_data.action):",
+                "    for kp in fc.keyframe_points:",
+                "        kp.interpolation = 'BEZIER'",
+                "studio_ensure_camera()",
+            ])
+            out = studio3d.execute_step_headless(
+                step_code,
+                glb_path=t / "steps" / "001.glb",
+                blend_path=blend_path,
+                open_existing_blend=False,
+            )
+            self.assertTrue(out.get("ok"))
+            self.assertTrue(blend_path.is_file())
+
+            previs = studio3d_previs.export_previs_bundle_headless(
+                blend_path=blend_path,
+                project_dir=t,
+                spec={
+                    "fps": 30,
+                    "frames": 6,
+                    "duration_s": 0.2,
+                    "width": 640,
+                    "height": 360,
+                    "lens_mm": 20.0,
+                    "clay_previs": True,
+                },
+                blender_bin=blender_bin,
+            )
+            self.assertTrue(previs["ok"])
+            self.assertEqual(previs["rgb_count"], 6)
+            self.assertEqual(previs["depth_count"], 6)
+            self.assertEqual(previs["normal_count"], 6)
+            self.assertTrue((t / "previs" / "camera_trajectory.json").is_file())
+            self.assertTrue((t / "previs" / "storyboard.png").is_file())
+            self.assertTrue((t / "previs" / "web_scroll_manifest.json").is_file())
+            if studio3d_previs.find_ffmpeg_executable() is not None:
+                self.assertTrue((t / "previs" / "previs.mp4").is_file())
+                self.assertTrue((t / "previs" / "previs_web_scroll.mp4").is_file())
+            traj = json.loads((t / "previs" / "camera_trajectory.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(traj["frames"]), 6)
+            # Animated camera must have been preserved (NOT overwritten by studio_ensure_camera!)
+            self.assertFalse(traj["qa"]["synthesized_camera"])
+            self.assertGreater(traj["qa"]["total_travel_m"], 20.0)
 
 
 if __name__ == "__main__":

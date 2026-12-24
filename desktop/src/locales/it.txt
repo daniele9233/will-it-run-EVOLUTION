@@ -683,6 +683,8 @@ Isolated CDP browser stopped. ||| Browser CDP isolato arrestato.
 Desktop UIA snapshot ||| Snapshot Desktop UIA
 Compact Action Tree (0 VRAM) ||| Action Tree compatto (0 VRAM)
 Goldfish EGM ||| Goldfish EGM
+Agent reasoning ||| Ragionamento agente
+The agent thinks before each step: more accurate, but slower. ||| L'agente ragiona prima di ogni passo: più preciso, ma più lento.
 Elephant-Goldfish Mode: ON ||| Modalità Elephant-Goldfish: ON
 Elephant-Goldfish Mode: OFF ||| Modalità Elephant-Goldfish: OFF
 Goldfish review passes ||| Passaggi revisione Goldfish
@@ -723,3 +725,6 @@ Focus Lock ||| Blocco finestra (Focus Lock)
 Refresh windows ||| Aggiorna finestre
 Save a persistent note to memory… ||| Salva una nota persistente in memoria…
 Save note ||| Salva nota
+Open previs .mp4 ||| Apri previs .mp4
+Open storyboard ||| Apri storyboard
+Camera .json ||| Camera .json

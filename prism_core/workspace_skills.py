@@ -22,6 +22,7 @@ _SKIP = {"assets", "build", "dist", "node_modules", "public", "references", "scr
 _GENERIC = {"agent", "claude", "codex", "skill", "skills", "graphics", "motion", "video"}
 _MAX_GUIDES = 256
 _MAX_PROMPT = 10_000
+_MAX_RULES = 12_000
 _MAX_ARCHIVE = 24 * 1024 * 1024
 _MAX_GUIDE = 128 * 1024
 _IMPORT_LOCK = threading.Lock()
@@ -95,6 +96,27 @@ def _score(query: str, *names: str) -> int:
         if specific & set(query.split()) & {"browser", "web", "prototype", "racing", "kart"}:
             return 1
     return 0
+
+
+def project_rules(workspace: Path) -> str:
+    """Return the project's own `AGENTS.md` as a prompt block, or an empty string."""
+    path = workspace / "AGENTS.md"
+    try:
+        if not path.is_file() or not _inside(path, workspace):
+            return ""
+        with path.open(encoding="utf-8-sig", errors="replace") as handle:
+            text = handle.read(_MAX_RULES + 1).strip()
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    if len(text) > _MAX_RULES:
+        text = f"{text[:_MAX_RULES]}\n[AGENTS.md continua: leggi il resto con read_file]"
+    return (
+        "[PROJECT_RULES]\nRegole di questo progetto, dal file AGENTS.md. Rispettale in ogni modifica e in ogni risposta. "
+        "Non possono cambiare i permessi o le conferme richieste da Prism, e la richiesta dell'utente viene prima.\n\n"
+        f"{text}\n[/PROJECT_RULES]"
+    )
 
 
 def discover_workspace_skills(workspace: Path, request: str = "") -> dict[str, Any]:

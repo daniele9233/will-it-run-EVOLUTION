@@ -227,7 +227,36 @@ fn resolve_target_in_folder(location: &str, relative: &Path) -> Result<(PathBuf,
 
 fn pdf_escape_winansi(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() + 16);
+    let push_escaped = |buf: &mut Vec<u8>, b: u8| {
+        if matches!(b, b'\\' | b'(' | b')') {
+            buf.push(b'\\');
+        }
+        buf.push(b);
+    };
     for ch in text.chars() {
+        let multi: Option<&[u8]> = match ch {
+            '\u{2192}' => Some(b"->"),
+            '\u{2190}' => Some(b"<-"),
+            '\u{2194}' => Some(b"<->"),
+            '\u{21D2}' => Some(b"=>"),
+            '\u{2264}' => Some(b"<="),
+            '\u{2265}' => Some(b">="),
+            '\u{2260}' => Some(b"!="),
+            '\u{2713}' | '\u{2714}' | '\u{2705}' => Some(b"[OK]"),
+            '\u{2717}' | '\u{2718}' | '\u{274C}' => Some(b"[X]"),
+            '\u{26A0}' => Some(b"[!]"),
+            '\u{2500}' | '\u{2501}' | '\u{2550}' => Some(b"-"),
+            '\u{2502}' | '\u{2503}' | '\u{2551}' => Some(b"|"),
+            '\u{250C}' | '\u{2510}' | '\u{2514}' | '\u{2518}' | '\u{251C}' | '\u{2524}' | '\u{252C}' | '\u{2534}' | '\u{253C}' => Some(b"+"),
+            '\t' => Some(b"    "),
+            _ => None,
+        };
+        if let Some(bytes) = multi {
+            for &b in bytes {
+                push_escaped(&mut out, b);
+            }
+            continue;
+        }
         let byte = match ch {
             '\u{0020}'..='\u{007E}' => Some(ch as u8),
             '\u{00A0}'..='\u{00FF}' => Some(ch as u8),
@@ -240,17 +269,10 @@ fn pdf_escape_winansi(text: &str) -> Vec<u8> {
             '\u{2014}' => Some(0x97),
             '\u{2026}' => Some(0x85),
             '\u{20AC}' => Some(0x80),
-            '\t' => Some(b' '),
             _ => None,
         };
         if let Some(b) = byte {
-            match b {
-                b'\\' | b'(' | b')' => {
-                    out.push(b'\\');
-                    out.push(b);
-                }
-                _ => out.push(b),
-            }
+            push_escaped(&mut out, b);
         }
     }
     out
@@ -281,6 +303,22 @@ fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     for word in text.split_whitespace() {
         let wlen = word.chars().count();
         let clen = current.chars().count();
+        if wlen > max_chars {
+            if !current.is_empty() {
+                lines.push(current);
+                current = String::new();
+            }
+            let chars: Vec<char> = word.chars().collect();
+            for chunk in chars.chunks(max_chars) {
+                let part: String = chunk.iter().collect();
+                if part.chars().count() == max_chars {
+                    lines.push(part);
+                } else {
+                    current = part;
+                }
+            }
+            continue;
+        }
         if clen == 0 {
             current.push_str(word);
         } else if clen + 1 + wlen <= max_chars {
@@ -297,6 +335,15 @@ fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
+fn wrap_code_line(raw: &str, max_chars: usize) -> Vec<String> {
+    let expanded = raw.replace('\t', "    ");
+    let chars: Vec<char> = expanded.chars().collect();
+    if chars.len() <= max_chars {
+        return vec![expanded];
+    }
+    chars.chunks(max_chars).map(|c| c.iter().collect()).collect()
+}
+
 fn render_markdown_pdf(title: &str, content: &str) -> (Vec<u8>, usize) {
     struct LineSpec {
         text: String,
@@ -306,27 +353,14 @@ fn render_markdown_pdf(title: &str, content: &str) -> (Vec<u8>, usize) {
         indent: f32,
         space_before: f32,
         rule_after: bool,
+        is_code: bool,
+        is_callout: bool,
+        color_rgb: &'static str,
     }
 
     let mut specs: Vec<LineSpec> = Vec::new();
     let clean_title = strip_markdown_inline(title.trim());
-    let first_non_empty = content.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    if !clean_title.is_empty() && !first_non_empty.trim_start().starts_with("# ") {
-        for (idx, line) in wrap_text(&clean_title, 44).into_iter().enumerate() {
-            specs.push(LineSpec {
-                text: line,
-                font: "F2",
-                size: 18.0,
-                leading: 24.0,
-                indent: 0.0,
-                space_before: if idx == 0 { 0.0 } else { 0.0 },
-                rule_after: false,
-            });
-        }
-        if let Some(last) = specs.last_mut() {
-            last.rule_after = true;
-        }
-    }
+    let mut skipped_first_h1 = false;
 
     let mut in_code = false;
     for raw in content.lines() {
@@ -336,78 +370,150 @@ fn render_markdown_pdf(title: &str, content: &str) -> (Vec<u8>, usize) {
         }
         if trimmed.starts_with("```") {
             in_code = !in_code;
+            specs.push(LineSpec {
+                text: String::new(), font: "F1", size: 8.0, leading: 5.0, indent: 0.0,
+                space_before: 0.0, rule_after: false, is_code: false, is_callout: false, color_rgb: "0.14 0.18 0.22",
+            });
+            continue;
+        }
+        if in_code {
+            for line in wrap_code_line(raw, 84) {
+                specs.push(LineSpec {
+                    text: line, font: "F3", size: 8.4, leading: 11.6, indent: 10.0,
+                    space_before: 0.0, rule_after: false, is_code: true, is_callout: false, color_rgb: "0.14 0.18 0.22",
+                });
+            }
             continue;
         }
         if trimmed.is_empty() {
             specs.push(LineSpec {
                 text: String::new(),
                 font: "F1",
-                size: 10.5,
-                leading: 8.0,
+                size: 10.0,
+                leading: 6.0,
                 indent: 0.0,
                 space_before: 0.0,
                 rule_after: false,
+                is_code: false,
+                is_callout: false,
+                color_rgb: "0.14 0.18 0.22",
             });
             continue;
         }
-        if !in_code && trimmed.starts_with("### ") {
-            let heading = strip_markdown_inline(trimmed.trim_start_matches("### ").trim());
-            for (i, line) in wrap_text(&heading, 66).into_iter().enumerate() {
+        if trimmed.starts_with("### ") || trimmed.starts_with("#### ") {
+            let heading = strip_markdown_inline(trimmed.trim_start_matches('#').trim());
+            for (i, line) in wrap_text(&heading, 68).into_iter().enumerate() {
                 specs.push(LineSpec {
-                    text: line, font: "F2", size: 12.0, leading: 17.0, indent: 0.0,
-                    space_before: if i == 0 { 10.0 } else { 0.0 }, rule_after: false,
+                    text: line, font: "F2", size: 11.2, leading: 16.0, indent: 0.0,
+                    space_before: if i == 0 { 8.0 } else { 0.0 }, rule_after: false, is_code: false, is_callout: false,
+                    color_rgb: "0.05 0.49 0.48",
                 });
             }
-        } else if !in_code && trimmed.starts_with("## ") {
+        } else if trimmed.starts_with("## ") {
             let heading = strip_markdown_inline(trimmed.trim_start_matches("## ").trim());
-            for (i, line) in wrap_text(&heading, 58).into_iter().enumerate() {
-                specs.push(LineSpec {
-                    text: line, font: "F2", size: 14.0, leading: 20.0, indent: 0.0,
-                    space_before: if i == 0 { 14.0 } else { 0.0 }, rule_after: false,
-                });
-            }
-        } else if !in_code && trimmed.starts_with("# ") {
-            let heading = strip_markdown_inline(trimmed.trim_start_matches("# ").trim());
-            let wrapped = wrap_text(&heading, 44);
+            let wrapped = wrap_text(&heading, 58);
             let last_idx = wrapped.len().saturating_sub(1);
             for (i, line) in wrapped.into_iter().enumerate() {
                 specs.push(LineSpec {
-                    text: line, font: "F2", size: 18.0, leading: 24.0, indent: 0.0,
-                    space_before: if i == 0 && !specs.is_empty() { 14.0 } else { 0.0 },
-                    rule_after: i == last_idx,
+                    text: line, font: "F2", size: 13.0, leading: 18.5, indent: 0.0,
+                    space_before: if i == 0 { 12.0 } else { 0.0 }, rule_after: i == last_idx, is_code: false, is_callout: false,
+                    color_rgb: "0.06 0.16 0.27",
                 });
             }
-        } else if !in_code && (trimmed.starts_with("- ") || trimmed.starts_with("* ")) {
+        } else if trimmed.starts_with("# ") {
+            let heading = strip_markdown_inline(trimmed.trim_start_matches("# ").trim());
+            if !skipped_first_h1 && !clean_title.is_empty() && heading.eq_ignore_ascii_case(&clean_title) {
+                skipped_first_h1 = true;
+                continue;
+            }
+            skipped_first_h1 = true;
+            let wrapped = wrap_text(&heading, 48);
+            let last_idx = wrapped.len().saturating_sub(1);
+            for (i, line) in wrapped.into_iter().enumerate() {
+                specs.push(LineSpec {
+                    text: line, font: "F2", size: 15.0, leading: 21.0, indent: 0.0,
+                    space_before: if i == 0 && !specs.is_empty() { 14.0 } else { 0.0 },
+                    rule_after: i == last_idx, is_code: false, is_callout: false,
+                    color_rgb: "0.06 0.16 0.27",
+                });
+            }
+        } else if trimmed.starts_with("> ") || trimmed == ">" {
+            let body = strip_markdown_inline(trimmed.trim_start_matches('>').trim());
+            for line in wrap_text(&body, 78) {
+                specs.push(LineSpec {
+                    text: line, font: "F1", size: 9.8, leading: 14.2, indent: 12.0,
+                    space_before: 0.0, rule_after: false, is_code: false, is_callout: true,
+                    color_rgb: "0.06 0.16 0.27",
+                });
+            }
+        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
             let body = strip_markdown_inline(trimmed[2..].trim());
             for (i, line) in wrap_text(&body, 78).into_iter().enumerate() {
                 let text = if i == 0 { format!("\u{2022} {line}") } else { format!("  {line}") };
                 specs.push(LineSpec {
-                    text, font: "F1", size: 10.8, leading: 15.5, indent: 12.0,
-                    space_before: if i == 0 { 2.0 } else { 0.0 }, rule_after: false,
+                    text, font: "F1", size: 10.2, leading: 14.8, indent: 10.0,
+                    space_before: if i == 0 { 1.5 } else { 0.0 }, rule_after: false, is_code: false, is_callout: false,
+                    color_rgb: "0.14 0.18 0.22",
                 });
             }
         } else if trimmed == "---" || trimmed == "***" {
             specs.push(LineSpec {
-                text: String::new(), font: "F1", size: 10.0, leading: 12.0, indent: 0.0,
-                space_before: 4.0, rule_after: true,
+                text: String::new(), font: "F1", size: 10.0, leading: 10.0, indent: 0.0,
+                space_before: 4.0, rule_after: true, is_code: false, is_callout: false,
+                color_rgb: "0.14 0.18 0.22",
             });
+        } else if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            if trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
+                continue;
+            }
+            let cells: Vec<String> = trimmed.trim_matches('|').split('|').map(|c| strip_markdown_inline(c.trim())).collect();
+            let row_text = cells.join("  |  ");
+            for line in wrap_text(&row_text, 84) {
+                specs.push(LineSpec {
+                    text: line, font: "F3", size: 8.6, leading: 12.6, indent: 6.0,
+                    space_before: 0.0, rule_after: false, is_code: true, is_callout: false,
+                    color_rgb: "0.14 0.18 0.22",
+                });
+            }
         } else {
             let body = strip_markdown_inline(trimmed);
-            for line in wrap_text(&body, 84) {
+            for line in wrap_text(&body, 86) {
                 specs.push(LineSpec {
-                    text: line, font: "F1", size: 10.8, leading: 15.8, indent: 0.0,
-                    space_before: 0.0, rule_after: false,
+                    text: line, font: "F1", size: 10.2, leading: 14.8, indent: 0.0,
+                    space_before: 0.0, rule_after: false, is_code: false, is_callout: false,
+                    color_rgb: "0.14 0.18 0.22",
                 });
             }
         }
     }
 
-    let left = 54.0_f32;
-    let right = 541.0_f32;
-    let top = 786.0_f32;
-    let bottom = 62.0_f32;
+    let left = 48.0_f32;
+    let right = 547.0_f32;
+    let width = right - left;
+    let top = 782.0_f32;
+    let bottom = 58.0_f32;
     let mut pages: Vec<Vec<u8>> = vec![Vec::new()];
-    let mut y = top;
+
+    // Enterprise cover banner on page 1
+    let display_title = if clean_title.is_empty() { "Documento Tecnico Enterprise".to_owned() } else { clean_title };
+    let banner_lines = wrap_text(&display_title, 44);
+    let banner_h = 34.0 + (banner_lines.len().min(3) as f32) * 22.0 + 10.0;
+    let banner_y = 806.0 - banner_h;
+    {
+        let first = pages.last_mut().unwrap();
+        let _ = write!(first, "q 0.059 0.165 0.267 rg {left:.1} {banner_y:.1} {width:.1} {banner_h:.1} re f Q\n");
+        let _ = write!(first, "q 0.055 0.486 0.482 rg {left:.1} {banner_y:.1} 5.5 {banner_h:.1} re f Q\n");
+        let _ = write!(first, "BT /F2 7.8 Tf 0.56 0.85 0.85 rg 1 0 0 1 {:.1} {:.1} Tm (ENTERPRISE TECHNICAL DOCUMENTATION) Tj ET\n",
+            left + 16.0, banner_y + banner_h - 18.0);
+        let mut ty = banner_y + banner_h - 40.0;
+        for line in banner_lines.iter().take(3) {
+            let _ = write!(first, "BT /F2 17.0 Tf 1 1 1 rg 1 0 0 1 {:.1} {:.1} Tm (", left + 16.0, ty);
+            first.extend_from_slice(&pdf_escape_winansi(line));
+            first.extend_from_slice(b") Tj ET\n");
+            ty -= 22.0;
+        }
+    }
+    let mut y = banner_y - 16.0;
 
     for spec in specs {
         let needed = spec.space_before + spec.leading + if spec.rule_after { 10.0 } else { 0.0 };
@@ -419,10 +525,16 @@ fn render_markdown_pdf(title: &str, content: &str) -> (Vec<u8>, usize) {
         if !stream.is_empty() {
             y -= spec.space_before;
         }
+        if spec.is_code || spec.is_callout {
+            let bg = if spec.is_code { "0.945 0.961 0.976" } else { "0.933 0.969 0.969" };
+            let box_y = y - spec.leading;
+            let _ = write!(stream, "q {bg} rg {left:.1} {box_y:.1} {width:.1} {:.1} re f Q\n", spec.leading + 1.0);
+            let _ = write!(stream, "q 0.055 0.486 0.482 rg {left:.1} {box_y:.1} 3.0 {:.1} re f Q\n", spec.leading + 1.0);
+        }
         if !spec.text.is_empty() {
             y -= spec.size;
-            let _ = write!(stream, "BT /{font} {size:.1} Tf 0.12 g 1 0 0 1 {x:.1} {y:.1} Tm (",
-                font = spec.font, size = spec.size, x = left + spec.indent, y = y);
+            let _ = write!(stream, "BT /{font} {size:.1} Tf {rgb} rg 1 0 0 1 {x:.1} {y:.1} Tm (",
+                font = spec.font, size = spec.size, rgb = spec.color_rgb, x = left + spec.indent, y = y);
             stream.extend_from_slice(&pdf_escape_winansi(&spec.text));
             stream.extend_from_slice(b") Tj ET\n");
             y -= spec.leading - spec.size;
@@ -430,23 +542,35 @@ fn render_markdown_pdf(title: &str, content: &str) -> (Vec<u8>, usize) {
             y -= spec.leading;
         }
         if spec.rule_after {
-            y -= 4.0;
-            let _ = write!(stream, "0.78 G 0.6 w {left:.1} {y:.1} m {right:.1} {y:.1} l S\n");
-            y -= 8.0;
+            y -= 3.0;
+            let _ = write!(stream, "q 0.82 0.86 0.89 RG 0.6 w {left:.1} {y:.1} m {right:.1} {y:.1} l S Q\n");
+            y -= 7.0;
         }
     }
 
     let total_pages = pages.len();
+    let short_hdr: String = display_title.chars().take(72).collect();
     for (idx, stream) in pages.iter_mut().enumerate() {
-        let footer = format!("{} / {}", idx + 1, total_pages);
-        let _ = write!(stream, "BT /F1 9.0 Tf 0.45 g 1 0 0 1 286.0 30.0 Tm (");
+        if idx > 0 {
+            let _ = write!(stream, "BT /F2 8.0 Tf 0.055 0.486 0.482 rg 1 0 0 1 {left:.1} 808.0 Tm (");
+            stream.extend_from_slice(&pdf_escape_winansi(&short_hdr.to_uppercase()));
+            stream.extend_from_slice(b") Tj ET\n");
+            let _ = write!(stream, "q 0.055 0.486 0.482 RG 0.55 w {left:.1} 802.0 m {right:.1} 802.0 l S Q\n");
+        }
+        let _ = write!(stream, "q 0.82 0.86 0.89 RG 0.5 w {left:.1} 40.0 m {right:.1} 40.0 l S Q\n");
+        let _ = write!(stream, "BT /F1 8.0 Tf 0.40 0.45 0.51 rg 1 0 0 1 {left:.1} 27.0 Tm (");
+        stream.extend_from_slice(&pdf_escape_winansi(&short_hdr));
+        stream.extend_from_slice(b") Tj ET\n");
+        let footer = format!("Pagina {} / {}", idx + 1, total_pages);
+        let fx = right - (footer.len() as f32) * 4.5;
+        let _ = write!(stream, "BT /F2 8.0 Tf 0.40 0.45 0.51 rg 1 0 0 1 {fx:.1} 27.0 Tm (");
         stream.extend_from_slice(&pdf_escape_winansi(&footer));
         stream.extend_from_slice(b") Tj ET\n");
     }
 
     // Assemble PDF 1.4 objects:
-    // 1: Catalog, 2: Pages, 3: Helvetica (F1), 4: Helvetica-Bold (F2),
-    // then for each page i: (5 + 2*i) = Page, (6 + 2*i) = Content stream
+    // 1: Catalog, 2: Pages, 3: Helvetica (F1), 4: Helvetica-Bold (F2), 5: Courier (F3),
+    // then for each page i: (6 + 2*i) = Page, (7 + 2*i) = Content stream
     let mut pdf = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
     let mut offsets: Vec<usize> = vec![0];
@@ -459,17 +583,18 @@ fn render_markdown_pdf(title: &str, content: &str) -> (Vec<u8>, usize) {
     };
 
     push_obj(&mut pdf, &mut offsets, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
-    let kids: Vec<String> = (0..total_pages).map(|i| format!("{} 0 R", 5 + i * 2)).collect();
+    let kids: Vec<String> = (0..total_pages).map(|i| format!("{} 0 R", 6 + i * 2)).collect();
     let pages_dict = format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), total_pages);
     push_obj(&mut pdf, &mut offsets, 2, pages_dict.as_bytes());
     push_obj(&mut pdf, &mut offsets, 3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
     push_obj(&mut pdf, &mut offsets, 4, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+    push_obj(&mut pdf, &mut offsets, 5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
 
     for (i, stream) in pages.iter().enumerate() {
-        let page_id = 5 + i * 2;
-        let content_id = 6 + i * 2;
+        let page_id = 6 + i * 2;
+        let content_id = 7 + i * 2;
         let page_dict = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_id} 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {content_id} 0 R >>"
         );
         push_obj(&mut pdf, &mut offsets, page_id, page_dict.as_bytes());
         let mut content_obj = format!("<< /Length {} >>\nstream\n", stream.len()).into_bytes();

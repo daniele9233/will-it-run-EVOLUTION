@@ -29,7 +29,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from . import neural_3d, rigging_3d, solidcraft_engine, studio3d_runtimes
+from . import neural_3d, rigging_3d, solidcraft_engine, studio3d_previs, studio3d_runtimes
 from .paths import prism_local_dir, redact_text
 
 try:
@@ -438,6 +438,123 @@ def _dotted_name(node: ast.AST) -> str:
     return ""
 
 
+def _strip_unused_forbidden_imports(code: str) -> str:
+    """Remove unused top-level imports of forbidden modules without weakening AST security.
+
+    If a forbidden module (e.g. `subprocess` or `shutil`) is actually referenced anywhere
+    in the script, it is left untouched so `validate_bpy_script` still rejects it.
+    """
+    try:
+        tree = ast.parse(code, filename="<studio3d_sanitize>", mode="exec")
+    except SyntaxError:
+        return code
+
+    used_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            used_names.add(node.id)
+
+    remove_lines: set[int] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            if all(
+                alias.name.split(".", 1)[0] in _FORBIDDEN_IMPORTS
+                and (alias.asname or alias.name.split(".", 1)[0]) not in used_names
+                for alias in stmt.names
+            ):
+                for ln in range(stmt.lineno, (stmt.end_lineno or stmt.lineno) + 1):
+                    remove_lines.add(ln)
+        elif isinstance(stmt, ast.ImportFrom):
+            root_mod = (stmt.module or "").split(".", 1)[0]
+            if root_mod in _FORBIDDEN_IMPORTS and all(
+                (alias.asname or alias.name) not in used_names for alias in stmt.names
+            ):
+                for ln in range(stmt.lineno, (stmt.end_lineno or stmt.lineno) + 1):
+                    remove_lines.add(ln)
+    if not remove_lines:
+        return code
+    lines = code.splitlines()
+    return "\n".join(line for idx, line in enumerate(lines, start=1) if idx not in remove_lines)
+
+
+def sanitize_bpy_script(code: str) -> str:
+    """Auto-repair common Blender 4.x -> 5.3 incompatibilities before strict AST validation."""
+    text = (code or "").strip()
+    if not text:
+        return text
+
+    # 1. Blender 5.0+ renamed BLENDER_EEVEE_NEXT back to BLENDER_EEVEE
+    text = text.replace("'BLENDER_EEVEE_NEXT'", "'BLENDER_EEVEE'").replace('"BLENDER_EEVEE_NEXT"', '"BLENDER_EEVEE"')
+
+    # 2. Replace forbidden factory reset with safe Studio 3D scene clear
+    text = re.sub(r"\bbpy\.ops\.wm\.read_factory_settings\s*\([^)]*\)", "studio_clear_scene()", text)
+
+    # 3. Prevent LLM step scripts from blocking headless workers with manual render/save calls
+    text = re.sub(
+        r"^([ \t]*)bpy\.ops\.render\.render\s*\([^)]*\).*$",
+        r"\1pass  # Render e previs gestiti automaticamente da Studio 3D",
+        text,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(
+        r"^([ \t]*)bpy\.ops\.wm\.save_as_mainfile\s*\([^)]*\).*$",
+        r"\1pass  # Salvataggio master/scene.blend gestito automaticamente da Studio 3D",
+        text,
+        flags=re.MULTILINE,
+    )
+
+    # 4. Removed in Blender 4.1+ / 5.3: mesh.use_auto_smooth & shade_smooth(use_auto_smooth=...)
+    text = re.sub(
+        r"^([ \t]*)(?:[a-zA-Z_][\w.\[\]'\"()]*\.)?use_auto_smooth\s*=.*$",
+        r"\1pass  # use_auto_smooth rimosso in Blender 4.1+/5.3",
+        text,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(
+        r"\bbpy\.ops\.object\.shade_smooth\s*\([^)]*use_auto_smooth[^)]*\)",
+        "bpy.ops.object.shade_smooth()",
+        text,
+    )
+
+    # 5. Blender 4.0+/5.3 Principled BSDF renamed sockets
+    bsdf_renames = (
+        ("Specular", "Specular IOR Level"),
+        ("Transmission", "Transmission Weight"),
+        ("Subsurface", "Subsurface Weight"),
+        ("Coat", "Coat Weight"),
+        ("Sheen", "Sheen Weight"),
+    )
+    for old_sock, new_sock in bsdf_renames:
+        text = re.sub(
+            rf"(\.inputs\s*(?:\[\s*|\.\s*get\s*\(\s*))(['\"]){old_sock}\2",
+            rf"\1\2{new_sock}\2",
+            text,
+        )
+
+    # 6. Blender 5.0+ Layered Actions removed `action.fcurves` -> use `studio_iter_fcurves(action)`
+    text = re.sub(
+        r"([a-zA-Z_][\w.]*\.action)\.fcurves\b",
+        r"studio_iter_fcurves(\1)",
+        text,
+    )
+    # 6b. Common LLM FCurve / Keyframe API mistakes (`fc.interpolation = ...`, `kp.handle_type = ...`)
+    text = re.sub(
+        r"^([ \t]*)(\b(?:fc|fcurve|f_curve)\b)\.interpolation\s*=\s*([^\n#]+)",
+        r"\1for _kp in \2.keyframe_points: _kp.interpolation = \3",
+        text,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(
+        r"\b([a-zA-Z_]\w*)\.handle_type\s*=\s*([^\n;#]+)",
+        r"\1.handle_left_type = \2; \1.handle_right_type = \2",
+        text,
+    )
+
+    # 7. Strip strictly unused forbidden boilerplate imports (used ones remain blocked by validate_bpy_script)
+    text = _strip_unused_forbidden_imports(text)
+    return text.strip()
+
+
 def validate_bpy_script(code: str, *, live_mode: bool = False) -> str:
     """Validate Python/bpy code using AST inspection before executing in Blender."""
     cleaned = (code or "").strip()
@@ -732,6 +849,12 @@ def studio_clear_scene():
     for cam in list(bpy.data.cameras):
         if cam.users == 0:
             bpy.data.cameras.remove(cam)
+    for crv in list(bpy.data.curves):
+        if crv.users == 0:
+            bpy.data.curves.remove(crv)
+    for act in list(bpy.data.actions):
+        if act.users == 0:
+            bpy.data.actions.remove(act)
     hint = globals().get("__studio_cfg_blend_hint")
     if hint:
         vars_path = os.path.join(os.path.dirname(hint), "step_vars.json")
@@ -963,6 +1086,45 @@ def studio_export_rigged_fbx(fbx_rel_path="master/rigged.fbx"):
                 pass
 
 
+def studio_iter_fcurves(action):
+    if action is None:
+        return []
+    if hasattr(action, "fcurves"):
+        return list(action.fcurves)
+    out = []
+    for layer in getattr(action, "layers", []):
+        for strip in getattr(layer, "strips", []):
+            for bag in getattr(strip, "channelbags", []):
+                out.extend(list(getattr(bag, "fcurves", [])))
+    return out
+
+
+def studio_smooth_action(action, interpolation="BEZIER", handle_type="AUTO_CLAMPED"):
+    for fc in studio_iter_fcurves(action):
+        for kp in fc.keyframe_points:
+            kp.interpolation = interpolation
+            kp.handle_left_type = handle_type
+            kp.handle_right_type = handle_type
+    return action
+
+
+def _studio_camera_is_animated(cam):
+    if cam is None:
+        return False
+    if cam.animation_data and (cam.animation_data.action or cam.animation_data.drivers):
+        return True
+    if len(cam.constraints) > 0:
+        return True
+    par = cam.parent
+    while par is not None:
+        if par.animation_data and (par.animation_data.action or par.animation_data.drivers):
+            return True
+        if len(par.constraints) > 0:
+            return True
+        par = par.parent
+    return False
+
+
 def studio_ensure_camera(camera_pose=None):
     scene = bpy.context.scene
     cam = scene.camera
@@ -986,7 +1148,13 @@ def studio_ensure_camera(camera_pose=None):
             if camera_pose.get("fov"):
                 cam.data.lens_unit = "FOV"
                 cam.data.angle = math.radians(max(18.0, min(90.0, float(camera_pose["fov"]))))
+            cam.data.clip_end = max(float(cam.data.clip_end), 2500.0)
             return cam
+    if _studio_camera_is_animated(cam):
+        # Preserve animated FPV / spline cameras without clobbering keyframes or constraints!
+        cam.data.clip_start = min(float(cam.data.clip_start), 0.1)
+        cam.data.clip_end = max(float(cam.data.clip_end), 2500.0)
+        return cam
     stats = studio_scene_stats()
     # Frame around the actual subject, excluding wide ground/floor planes (EN + IT) so hero renders stay tight!
     _floor_tokens = (
@@ -1031,6 +1199,8 @@ def studio_ensure_camera(camera_pose=None):
     target = Vector((cx, cy, max(cz, radius * 0.25)))
     cam.location = target + Vector((radius * 1.35, -radius * 1.75, radius * 0.85))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+    cam.data.clip_start = min(float(cam.data.clip_start), 0.1)
+    cam.data.clip_end = max(float(cam.data.clip_end), radius * 15.0, 500.0)
     return cam
 
 
@@ -1051,7 +1221,7 @@ def studio_configure_render(style="cycles", samples=32, width=1024, height=640, 
             pass
     device_used = "CPU"
     if style == "anime":
-        for engine_name in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
+        for engine_name in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"):
             try:
                 scene.render.engine = engine_name
                 device_used = engine_name
@@ -1910,6 +2080,7 @@ def plan_with_local_llm(
     include_blender_lookdev: bool = True,
     auto_rig: bool = False,
     reference: str | None = None,
+    references: list[str] | None = None,
 ) -> dict[str, Any]:
     """Ask Prism's local LLM runtime (loopback only) for a validated Studio 3D plan (Blender or SolidCraft B-Rep)."""
     if httpx is None:
@@ -1935,6 +2106,7 @@ def plan_with_local_llm(
             auto_rig=want_rig,
         )
     skill = get_skill_by_id(skill_id)
+    previs_spec = studio3d_previs.extract_previs_spec(prompt)
 
     if resolved_engine == "solidcraft":
         system_prompt = (
@@ -1956,6 +2128,20 @@ def plan_with_local_llm(
             "Genera i 2 step incrementali SolidCraft B-Rep (`cad_base` e `cad_features`)."
         )
     else:
+        previs_rules = ""
+        if previs_spec is not None:
+            previs_rules = (
+                "\nCINEMATIC PREVIS & ANIMATED CAMERA MODE (ACTIVE):\n"
+                f"- Use REAL architectural proportions and scale matching the prompt (grounded at Z=0, centered at X=0, Y=0) "
+                f"with REAL open pass-through arches/entrances/corridors and generous interior clearance.\n"
+                f"- In STEP 4 (`lighting`), set `bpy.context.scene.frame_start = 1`, `bpy.context.scene.frame_end = {previs_spec['frames']}`, "
+                f"`bpy.context.scene.render.fps = {previs_spec['fps']}`, create a 3D Bezier/spline camera path + animated wide-angle FPV camera "
+                f"(`lens = {previs_spec['lens_mm']}`, `clip_end = 2500.0`) with smooth non-linear speed-ramp keyframes, continuous banking, and "
+                f"collision-free passage through real openings.\n"
+                "- NEVER call `bpy.ops.render.render(...)`, NEVER touch `scene.node_tree`, and NEVER write files/JSON/MP4 manually: "
+                "Prism Studio 3D automatically executes Step 5 (3D collision QA + EEVEE 1080p RGB PNG, Normalized Depth PNG, Normal EXR, MP4, "
+                "Web-Scroll MP4, Camera Trajectory JSON, and Storyboard) immediately after Step 4!\n"
+            )
         system_prompt = (
             "You are a Principal Blender 5.3 Technical Director inside Kikkoderiso Prism Studio 3D.\n"
             "Respond ONLY using this exact delimited format (DO NOT wrap Python code in JSON):\n\n"
@@ -1975,28 +2161,32 @@ def plan_with_local_llm(
             "=== STEP 3: materials | Materiali PBR ===\n"
             "<1 short Italian description>\n"
             "```python\n"
-            "# Python bpy code assigning PBR materials with studio_material() & studio_assign_material()\n"
+            "# Python bpy code assigning PBR or neutral greybox/clay materials with studio_material() & studio_assign_material()\n"
             "```\n\n"
-            "=== STEP 4: lighting | Illuminazione & Render ===\n"
+            "=== STEP 4: lighting | Illuminazione, Camera & Render ===\n"
             "<1 short Italian description>\n"
             "```python\n"
-            "# Python bpy code adding grounded floor, studio/sun lights, and calling studio_ensure_camera()\n"
+            "# Python bpy code adding grounded floor, sun/studio lights, animated camera if requested, and calling studio_ensure_camera()\n"
             "```\n\n"
             "STRICT BLENDER 5.3 RULES:\n"
-            "1. NEVER call `bpy.ops.wm.read_factory_settings()`, `os.system`, `subprocess`, `shutil`, `socket`, `eval`, `exec`.\n"
+            "1. NEVER call `bpy.ops.wm.read_factory_settings()`, `bpy.ops.render.render()`, `bpy.ops.wm.save_as_mainfile()`, "
+            "`os.system`, `subprocess`, `shutil`, `socket`, `eval`, `exec`.\n"
             "2. Helpers already in scope: `bpy`, `bmesh`, `math`, `random`, `Vector`, `Euler`, `Matrix`, "
-            "`studio_clear_scene()`, `studio_link(obj)`, "
+            "`studio_clear_scene()`, `studio_link(obj)`, `studio_iter_fcurves(action)`, `studio_smooth_action(action)`, "
             "`studio_material(name, rgb, roughness=0.45, metallic=0.0, transmission=0.0, emission=0.0, subsurface=0.0, coat=0.0)`, "
             "`studio_assign_material(obj, mat)`, `studio_smooth(obj, smooth=True)`, `studio_ensure_camera()`.\n"
-            "3. Blender 5.3 compatibility: NEVER access `mesh.use_auto_smooth` (removed in Blender 4.1+; use `studio_smooth(obj)`). "
-            "Prefer `studio_material(...)` over manual BSDF socket lookups.\n"
+            "3. Blender 5.3 compatibility: NEVER access `mesh.use_auto_smooth` (removed in 4.1+), NEVER use `'BLENDER_EEVEE_NEXT'` "
+            "(renamed to `'BLENDER_EEVEE'`), NEVER access `action.fcurves`, `fc.interpolation`, or `kp.handle_type` directly "
+            "(always call `studio_smooth_action(cam.animation_data.action)`), "
+            "NEVER access `scene.node_tree` (removed in 5.0+). Prefer `studio_material(...)` over manual BSDF socket lookups.\n"
             "4. Faithfully model the ACTUAL subject requested by the user with distinct named parts (`obj.name = '...'`) "
-            "linked via `studio_link(obj)`, grounded flush at Z=0, centered on X=0, Y=0, realistic metric scale (~2m to 12m). "
-            "Compute exact flush contact Z coordinates so walls, columns, roofs, steps, and details touch cleanly with zero floating parts.\n"
-            "5. Keep each step concise (25–85 lines of clean Python) so all 4 steps complete cleanly with zero syntax errors.\n"
+            "linked via `studio_link(obj)`, grounded flush at Z=0, centered on X=0, Y=0. "
+            "Compute exact flush contact Z coordinates so walls, columns, arches, roofs, steps, and details touch cleanly with zero floating parts.\n"
+            "5. Keep each step concise (25–110 lines of clean Python) so all 4 steps complete cleanly with zero syntax errors.\n"
             "6. Each step executes in an isolated Python process opening the `.blend` saved by the previous step: always retrieve "
             "objects/materials via `bpy.data.objects` / `bpy.data.materials.get(...)` or `studio_material(...)` and never rely on "
             "custom helper functions defined only in an earlier step."
+            f"{previs_rules}"
         )
         user_text = (
             f"Prompt utente: {prompt}\n"
@@ -2005,12 +2195,14 @@ def plan_with_local_llm(
             f"Skill selezionata ({skill['name']}): {skill['prompt_guidance']}\n"
             "Genera tutti e 4 gli step incrementali nel formato `=== STEP N: id | Titolo ===` con codice Python pulito."
         )
-    content: Any = user_text
-    if reference and runtime.get("vision"):
-        content = [
-            {"type": "text", "text": user_text},
-            {"type": "image_url", "image_url": {"url": reference}},
-        ]
+
+    merged_refs: list[str] = []
+    for candidate in ([reference] if reference else []) + list(references or []):
+        cleaned_ref = (candidate or "").strip()
+        if cleaned_ref and cleaned_ref not in merged_refs:
+            merged_refs.append(cleaned_ref)
+        if len(merged_refs) >= 5:
+            break
 
     chat_url = endpoint if endpoint.endswith("/v1") else f"{endpoint}/v1"
     headers = {"Content-Type": "application/json"}
@@ -2018,27 +2210,59 @@ def plan_with_local_llm(
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
+    def _build_user_content(imgs: list[str]) -> Any:
+        if not imgs or not runtime.get("vision"):
+            return user_text
+        parts: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+        for img_uri in imgs:
+            parts.append({"type": "image_url", "image_url": {"url": img_uri}})
+        return parts
+
+    image_attempts: list[list[str]] = [merged_refs] if (merged_refs and runtime.get("vision")) else [[]]
+    if len(merged_refs) > 1 and runtime.get("vision"):
+        image_attempts.append([merged_refs[0]])
+        image_attempts.append([])
+    elif len(merged_refs) == 1 and runtime.get("vision"):
+        image_attempts.append([])
+
     started = time.perf_counter()
-    data = _post_chat_completion(
-        chat_url,
-        headers,
-        {
-            "model": runtime.get("model") or "prism-local",
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": content},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 6144,
-        },
-        disable_thinking=True,
-        timeout=180.0,
-    )
+    data: dict[str, Any] | None = None
+    last_http_exc: Exception | None = None
+    for attempt_imgs in image_attempts:
+        try:
+            data = _post_chat_completion(
+                chat_url,
+                headers,
+                {
+                    "model": runtime.get("model") or "prism-local",
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": _build_user_content(attempt_imgs)},
+                    ],
+                    "temperature": 0.2,
+                    "max_tokens": 8192,
+                },
+                disable_thinking=True,
+                timeout=240.0,
+            )
+            break
+        except Exception as exc:
+            last_http_exc = exc
+            if not attempt_imgs:
+                raise
+    if data is None:
+        raise last_http_exc or RuntimeError("Impossibile ottenere una risposta dal modello locale.")
     elapsed = max(0.01, time.perf_counter() - started)
-    msg = data["choices"][0]["message"].get("content") or ""
+    choice_msg = data["choices"][0]["message"]
+    msg = choice_msg.get("content") or ""
     if isinstance(msg, list):
         msg = "".join(str(part.get("text") or "") for part in msg if isinstance(part, dict))
-    parsed = _extract_json_object(str(msg)) if resolved_engine == "solidcraft" else _parse_llm_blender_plan(str(msg))
+    msg_str = str(msg).strip()
+    if not msg_str:
+        reasoning_fallback = str(choice_msg.get("reasoning_content") or "").strip()
+        if reasoning_fallback and ("=== STEP" in reasoning_fallback or "```python" in reasoning_fallback):
+            msg_str = reasoning_fallback
+    parsed = _extract_json_object(msg_str) if resolved_engine == "solidcraft" else _parse_llm_blender_plan(msg_str)
     raw_steps = parsed.get("steps")
     if not isinstance(raw_steps, list) or len(raw_steps) < 1:
         raise ValueError("Il piano generato dal modello locale non contiene step validi.")
@@ -2082,7 +2306,7 @@ def plan_with_local_llm(
             sid = str(step.get("id") or expected_ids[min(idx, 3)])
             if sid not in expected_ids:
                 sid = expected_ids[min(idx, 3)]
-            raw_code = str(step.get("code") or "").strip()
+            raw_code = sanitize_bpy_script(str(step.get("code") or "").strip())
             if idx == 0 and "studio_clear_scene" not in raw_code:
                 raw_code = "studio_clear_scene()\n" + raw_code
             if idx == len(step_slice) - 1 and "studio_ensure_camera" not in raw_code:
@@ -2343,6 +2567,7 @@ def execute_step_headless(
         cad_glb_path=cad_glb_path,
     )
 
+    blend_path.parent.mkdir(parents=True, exist_ok=True)
     script_fd, script_file = tempfile.mkstemp(prefix="prism_studio3d_", suffix=".py", dir=str(blend_path.parent))
     try:
         with os.fdopen(script_fd, "w", encoding="utf-8") as fh:
@@ -2475,6 +2700,7 @@ class Studio3DJob:
     critic_passes: int = 0
     memory_saved: bool = False
     cad_metrics: dict[str, Any] | None = None
+    previs_artifacts: dict[str, Any] | None = None
     worker_pids: list[int] = field(default_factory=list)
     live_events: list[dict[str, Any]] = field(default_factory=list)
     render_device: str | None = None
@@ -2516,6 +2742,7 @@ class Studio3DJob:
             "critic_passes": self.critic_passes,
             "memory_saved": self.memory_saved,
             "cad_metrics": self.cad_metrics,
+            "previs_artifacts": self.previs_artifacts,
             "worker_pids": self.worker_pids,
             "live_events": self.live_events[-80:],
             "render_device": self.render_device,
@@ -2838,7 +3065,10 @@ class Studio3DOrchestrator:
                     "error": None,
                 })
             else:
-                code = validate_bpy_script(str(raw_step.get("code") or ""), live_mode=(chosen_transport == "live"))
+                code = validate_bpy_script(
+                    sanitize_bpy_script(str(raw_step.get("code") or "")),
+                    live_mode=(chosen_transport == "live"),
+                )
                 validated_steps.append({
                     "index": idx + 1,
                     "id": str(raw_step.get("id") or f"step_{idx + 1}"),
@@ -2928,6 +3158,20 @@ class Studio3DOrchestrator:
         images = input_images or []
         _, vram_total_mb, _, cuda_available, _ = self._hardware_caps()
         low_vram_neural = (vram_total_mb == 0.0) or ((vram_total_mb / 1024.0) < 22.0)
+
+        def _release_gpu() -> None:
+            """Call under `self._lock`, in the same block that sets the final status and saves the manifest.
+
+            Whoever sees the job finished can then start the next one, and this job no longer writes to the project.
+            """
+            nonlocal holds_gpu_lease
+            if job.active_proc is not None:
+                _kill_process_tree(job.active_proc)
+                job.active_proc = None
+            if holds_gpu_lease:
+                holds_gpu_lease = False
+                self._gpu_lease_lock.release()
+
         try:
             append_project_log(job.project_id, {
                 "event": "job_start",
@@ -3286,6 +3530,70 @@ class Studio3DOrchestrator:
                 })
                 self._persist_manifest(job)
 
+            previs_spec = studio3d_previs.extract_previs_spec(job.prompt)
+            blender_bin = find_blender_executable()
+            if previs_spec is not None and blend_path.is_file() and blender_bin is not None:
+                previs_step: dict[str, Any] = {
+                    "index": len(job.steps) + 1,
+                    "id": "previs_export",
+                    "kind": "blender",
+                    "title": "Previs Cinematografica · MP4 / Depth / Normal / JSON",
+                    "description": (
+                        f"{previs_spec['frames']} frame @ {previs_spec['fps']} FPS "
+                        f"({previs_spec['width']}x{previs_spec['height']}) · RGB, Depth, Normal EXR, MP4, Storyboard, QA collisioni."
+                    ),
+                    "code": "# Esportazione automatica previs Blender 5.3 + FFmpeg + Storyboard",
+                    "status": "running",
+                    "glb_path": job.latest_glb,
+                    "render_path": None,
+                    "triangles": job.triangles,
+                    "duration_ms": None,
+                    "error": None,
+                }
+                with self._lock:
+                    job.steps.append(previs_step)
+                    job.total_steps = len(job.steps)
+                    job.current_step = previs_step["index"]
+                    job.active_label = f"Step {previs_step['index']}/{job.total_steps} · Previs 0/{previs_spec['frames']} frame"
+                    job.gpu_lease = "Blender EEVEE Previs"
+
+                def _on_previs_progress(cur_f: int, tot_f: int) -> None:
+                    pct = int(round((cur_f / max(1, tot_f)) * 100.0))
+                    with self._lock:
+                        job.active_label = f"Step {previs_step['index']}/{job.total_steps} · Previs {cur_f}/{tot_f} ({pct}%) · RGB + Depth + Normal"
+
+                t_prev = time.perf_counter()
+                previs_out = studio3d_previs.export_previs_bundle_headless(
+                    blend_path=blend_path,
+                    project_dir=pdir,
+                    spec=previs_spec,
+                    blender_bin=blender_bin,
+                    cancel_event=job.cancel_event,
+                    register_proc=_reg,
+                    on_progress=_on_previs_progress,
+                )
+                prev_ms = round((time.perf_counter() - t_prev) * 1000.0, 1)
+                with self._lock:
+                    previs_step["status"] = "done"
+                    previs_step["duration_ms"] = prev_ms
+                    if previs_out.get("hero_preview"):
+                        previs_step["render_path"] = str(previs_out["hero_preview"])
+                        if not job.latest_render:
+                            job.latest_render = str(previs_out["hero_preview"])
+                    job.previs_artifacts = previs_out
+                append_project_log(job.project_id, {
+                    "event": "previs_export",
+                    "duration_ms": prev_ms,
+                    "frames": previs_out.get("frames"),
+                    "fps": previs_out.get("fps"),
+                    "video_mp4": previs_out.get("video_mp4"),
+                    "web_scroll_mp4": previs_out.get("web_scroll_mp4"),
+                    "storyboard_png": previs_out.get("storyboard_png"),
+                    "camera_json": previs_out.get("camera_json"),
+                    "qa": previs_out.get("qa"),
+                })
+                self._persist_manifest(job)
+
             saved_mem = self.record_memory_outcome(job)
             with self._lock:
                 job.status = "completed"
@@ -3293,8 +3601,9 @@ class Studio3DOrchestrator:
                 job.gpu_lease = "VRAM libera"
                 job.memory_saved = saved_mem
                 job.finished_at = time.time()
-            self._persist_manifest(job)
-            append_project_log(job.project_id, {"event": "done", "ok": True, "job_id": job.job_id, "memory_saved": saved_mem})
+                self._persist_manifest(job)
+                append_project_log(job.project_id, {"event": "done", "ok": True, "job_id": job.job_id, "memory_saved": saved_mem})
+                _release_gpu()
         except InterruptedError as exc:
             with self._lock:
                 job.status = "cancelled"
@@ -3305,8 +3614,9 @@ class Studio3DOrchestrator:
                 for st in job.steps:
                     if st["status"] == "running":
                         st["status"] = "cancelled"
-            self._persist_manifest(job)
-            append_project_log(job.project_id, {"event": "cancelled", "job_id": job.job_id})
+                self._persist_manifest(job)
+                append_project_log(job.project_id, {"event": "cancelled", "job_id": job.job_id})
+                _release_gpu()
         except Exception as exc:
             msg = redact_text(str(exc))
             with self._lock:
@@ -3319,15 +3629,12 @@ class Studio3DOrchestrator:
                     if st["status"] == "running":
                         st["status"] = "failed"
                         st["error"] = msg
-            self._persist_manifest(job)
-            append_project_log(job.project_id, {"event": "error", "job_id": job.job_id, "message": msg})
+                self._persist_manifest(job)
+                append_project_log(job.project_id, {"event": "error", "job_id": job.job_id, "message": msg})
+                _release_gpu()
         finally:
             with self._lock:
-                if job.active_proc is not None:
-                    _kill_process_tree(job.active_proc)
-                    job.active_proc = None
-            if holds_gpu_lease:
-                self._gpu_lease_lock.release()
+                _release_gpu()
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -3454,10 +3761,10 @@ class Studio3DOrchestrator:
         if runtime.get("token"):
             headers["Authorization"] = f"Bearer {runtime['token']}"
 
-        resp = httpx.post(
-            f"{chat_url}/chat/completions",
-            headers=headers,
-            json={
+        data_crit = _post_chat_completion(
+            chat_url,
+            headers,
+            {
                 "model": runtime.get("model") or "prism-local",
                 "messages": [
                     {"role": "system", "content": "You are a concise, precise 3D Look-Dev Vision Critic. Output ONLY valid JSON."},
@@ -3466,15 +3773,15 @@ class Studio3DOrchestrator:
                 "temperature": 0.2,
                 "max_tokens": 1800,
             },
+            disable_thinking=True,
             timeout=120.0,
         )
-        resp.raise_for_status()
-        msg = resp.json()["choices"][0]["message"]["content"]
+        msg = data_crit["choices"][0]["message"].get("content") or ""
         if isinstance(msg, list):
             msg = "".join(str(p.get("text") or "") for p in msg if isinstance(p, dict))
         parsed = _extract_json_object(str(msg))
 
-        patch_code = str(parsed.get("patch_code") or "").strip()
+        patch_code = sanitize_bpy_script(str(parsed.get("patch_code") or "").strip())
         if patch_code:
             patch_code = validate_bpy_script(patch_code, live_mode=False)
         defects = [str(d)[:220] for d in (parsed.get("defects") or [])[:4]]
@@ -3618,6 +3925,7 @@ class PlanReq(BaseModel):
     auto_rig: bool = False
     use_memory: bool = True
     reference: str | None = Field(default=None, max_length=5_000_000)
+    references: list[str] | None = Field(default=None, max_length=8)
     runtime: RuntimeSpec | None = None
 
 
@@ -3686,7 +3994,7 @@ class ExportReq(BaseModel):
 
 
 class OpenReq(BaseModel):
-    kind: Literal["blend", "glb", "step", "stl", "fbx", "folder"]
+    kind: Literal["blend", "glb", "step", "stl", "fbx", "mp4", "web_scroll_mp4", "storyboard", "camera_json", "folder"]
     rel_path: str | None = None
 
 
@@ -3760,6 +4068,7 @@ def mount(router: APIRouter, *, hardware: Any = None, memory_pool: Any = None) -
                     include_blender_lookdev=req.include_blender_lookdev,
                     auto_rig=req.auto_rig,
                     reference=req.reference,
+                    references=req.references,
                 )
             else:
                 out = build_procedural_plan(
@@ -3898,6 +4207,7 @@ def mount(router: APIRouter, *, hardware: Any = None, memory_pool: Any = None) -
         media_type = (
             "model/gltf-binary" if suffix == ".glb"
             else "image/png" if suffix == ".png"
+            else "video/mp4" if suffix == ".mp4"
             else "application/step" if suffix in (".step", ".stp")
             else "model/stl" if suffix == ".stl"
             else "application/json" if suffix == ".json"
@@ -3934,6 +4244,14 @@ def mount(router: APIRouter, *, hardware: Any = None, memory_pool: Any = None) -
                 return open_project_path(pdir / "master" / "part.stl", reveal=True)
             if req.kind == "fbx":
                 return open_project_path(pdir / "master" / "rigged.fbx", reveal=True)
+            if req.kind == "mp4":
+                return open_project_path(pdir / "previs" / "previs.mp4", reveal=False)
+            if req.kind == "web_scroll_mp4":
+                return open_project_path(pdir / "previs" / "previs_web_scroll.mp4", reveal=False)
+            if req.kind == "storyboard":
+                return open_project_path(pdir / "previs" / "storyboard.png", reveal=False)
+            if req.kind == "camera_json":
+                return open_project_path(pdir / "previs" / "camera_trajectory.json", reveal=True)
             rel = req.rel_path or "steps/004_lighting.glb"
             return open_project_path(resolve_project_artifact(project_id, rel), reveal=True)
         except FileNotFoundError as exc:

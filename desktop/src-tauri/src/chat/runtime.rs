@@ -136,7 +136,27 @@ pub struct Runtime {
     pub endpoint: Endpoint,
     pub child: Child,
     pub temp_config: Option<PathBuf>,
+    pub stderr_log: Option<PathBuf>,
     pub ready: bool,
+}
+
+fn open_stderr_capture(prefix: &str, port: u16) -> (Stdio, Option<PathBuf>) {
+    let path = std::env::temp_dir().join(format!("{prefix}-{port}-{}.log", uuid::Uuid::new_v4().simple()));
+    match fs::File::create(&path) {
+        Ok(file) => (Stdio::from(file), Some(path)),
+        Err(_) => (Stdio::null(), None),
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(cfg) = self.temp_config.take() {
+            let _ = fs::remove_file(cfg);
+        }
+        if let Some(log) = self.stderr_log.take() {
+            let _ = fs::remove_file(log);
+        }
+    }
 }
 
 fn free_port() -> Result<u16, String> {
@@ -165,6 +185,40 @@ impl Runtime {
         if let Some(cfg) = self.temp_config.take() {
             let _ = fs::remove_file(cfg);
         }
+        if let Some(log) = self.stderr_log.take() {
+            let _ = fs::remove_file(log);
+        }
+    }
+
+    pub fn read_stderr_tail(&self) -> String {
+        let Some(path) = self.stderr_log.as_deref() else {
+            return String::new();
+        };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return String::new();
+        };
+        let lines: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() {
+            return String::new();
+        }
+        let error_lines: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|l| {
+                let low = l.to_ascii_lowercase();
+                low.contains("error") || low.contains("failed") || low.contains("unknown") || low.contains("invalid")
+            })
+            .collect();
+        let chosen = if !error_lines.is_empty() {
+            error_lines[error_lines.len().saturating_sub(3)..].join(" | ")
+        } else {
+            lines[lines.len().saturating_sub(3)..].join(" | ")
+        };
+        chosen.chars().take(360).collect()
     }
 
     pub fn spawn(executable: &Path, model: PathBuf, projector: Option<&Path>, config: LaunchConfig) -> Result<Self, String> {
@@ -181,6 +235,7 @@ impl Runtime {
             command.env_remove(name);
         }
         let fit_min = ctx.min(8192).to_string();
+        let (stderr_stdio, stderr_log) = open_stderr_capture("prism-llama-stderr", port);
         command
             .arg("--model").arg(&model)
             .args([
@@ -196,7 +251,7 @@ impl Runtime {
                 "--no-webui",
             ])
             .env("LLAMA_API_KEY", &token)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
             .kill_on_drop(true);
         if cfg.gpu_layers == "auto" {
             command.args(["--fit", "on", "--fit-ctx", &fit_min]);
@@ -225,7 +280,12 @@ impl Runtime {
         }
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        let child = command.spawn().map_err(|e| format!("Cannot start llama-server: {e}"))?;
+        let child = command.spawn().map_err(|e| {
+            if let Some(ref log) = stderr_log {
+                let _ = fs::remove_file(log);
+            }
+            format!("Cannot start llama-server: {e}")
+        })?;
         let draft_model = cfg.draft_model.clone();
         Ok(Self {
             model,
@@ -239,6 +299,7 @@ impl Runtime {
             supports_logprobs: true,
             child,
             temp_config: None,
+            stderr_log,
             ready: false,
             endpoint: Endpoint { url: format!("http://127.0.0.1:{port}"), token },
         })
@@ -292,6 +353,7 @@ impl Runtime {
         fs::write(&temp_cfg, serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
             .map_err(|e| format!("Cannot write Strata config: {e}"))?;
 
+        let (stderr_stdio, stderr_log) = open_stderr_capture("prism-strata-stderr", port);
         let mut command = Command::new(python);
         command
             .current_dir(control_dir)
@@ -303,12 +365,15 @@ impl Runtime {
                 "--api-key", &token,
                 "--shutdown-timeout", "10",
             ])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         let child = command.spawn().map_err(|e| {
             let _ = fs::remove_file(&temp_cfg);
+            if let Some(ref log) = stderr_log {
+                let _ = fs::remove_file(log);
+            }
             format!("Cannot start Strata Qwen4 server: {e}")
         })?;
         Ok(Self {
@@ -332,6 +397,7 @@ impl Runtime {
             supports_logprobs: false,
             child,
             temp_config: Some(temp_cfg),
+            stderr_log,
             ready: false,
             endpoint: Endpoint { url: format!("http://127.0.0.1:{port}"), token },
         })
@@ -348,8 +414,12 @@ impl Runtime {
         ctx_size: u32,
         from_autotune: bool,
     ) -> Result<Self, String> {
-        // qwen4_fast IQ3_XXS with SM89 prefill patch supports up to 128K (93.7% experts in VRAM).
-        let ctx = ctx_size.clamp(4096, 131_072);
+        // Reserve enough VRAM on <=16 GiB WDDM GPUs so CUDA Graph capture + KV cache never hit 0.00 GiB free
+        // (which stalls startup >240s when WebView2 / desktop compositor is active).
+        let free_mib = super::catalog::nvidia_free_vram_mib().unwrap_or(14_000.0);
+        let max_safe_ctx = if free_mib < 18_000.0 { 32_768 } else { 131_072 };
+        let ctx = ctx_size.clamp(4096, max_safe_ctx);
+        let vram_reserve_mb: u32 = if free_mib < 15_500.0 { 3584 } else if free_mib < 20_000.0 { 3072 } else { 2048 };
         let port = free_port()?;
         let mut command = Command::new(python);
         command.current_dir(cwd);
@@ -358,6 +428,29 @@ impl Runtime {
         } else {
             command.args(["-I", "-B"]);
         }
+        let clean_posix = |p: &Path| -> String {
+            p.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .replace('\\', "/")
+        };
+        let iq_exe = cwd.join(if cfg!(windows) { "qwen4_fast_iq.exe" } else { "qwen4_fast_iq" });
+        let iq_dir = models_dir.join("iq3_xxs");
+        let iq_weights = iq_dir.join("qwen4_iq.q4iq");
+        let ple_gguf = iq_dir.join("Qwen4-35B-A3B-ngram-IQ4_NL.gguf");
+        let dflash = iq_dir.join("dflash2_q4.q4iq");
+        let custom_engine_cmd = if iq_exe.is_file() && iq_weights.is_file() && ple_gguf.is_file() && dflash.is_file() {
+            Some(format!(
+                "\"{}\" --model \"{}\" --ple-gguf \"{}\" --dflash \"{}\" --max-seq {} --kv int8 --vram-reserve-mb {} --serve-stdin",
+                clean_posix(&iq_exe),
+                clean_posix(&iq_weights),
+                clean_posix(&ple_gguf),
+                clean_posix(&dflash),
+                ctx,
+                vram_reserve_mb,
+            ))
+        } else {
+            None
+        };
         command
             .arg(serve_py)
             .args([
@@ -365,11 +458,19 @@ impl Runtime {
                 "--port", &port.to_string(),
                 "--models-dir",
             ])
-            .arg(models_dir)
-            .args([
+            .arg(models_dir);
+        if let Some(ref engine_cmd) = custom_engine_cmd {
+            command.args(["--engine-cmd", engine_cmd]);
+        } else {
+            command.args([
                 "--track", "iq3_xxs",
                 "--kv", "int8",
                 "--max-seq", &ctx.to_string(),
+            ]);
+        }
+        let (stderr_stdio, stderr_log) = open_stderr_capture("prism-qwen4fast-stderr", port);
+        command
+            .args([
                 "--mode", "hybrid",
                 "--reasoning-effort", "off",
                 "--model-id", MODEL_ALIAS,
@@ -377,11 +478,16 @@ impl Runtime {
             .env("HF_HUB_DISABLE_TELEMETRY", "1")
             .env("DO_NOT_TRACK", "1")
             .env("PYTHONNOUSERSITE", "1")
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        let child = command.spawn().map_err(|e| format!("Cannot start qwen4_fast server: {e}"))?;
+        let child = command.spawn().map_err(|e| {
+            if let Some(ref log) = stderr_log {
+                let _ = fs::remove_file(log);
+            }
+            format!("Cannot start qwen4_fast server: {e}")
+        })?;
         Ok(Self {
             model,
             served_model: MODEL_ALIAS.to_owned(),
@@ -403,6 +509,7 @@ impl Runtime {
             supports_logprobs: false,
             child,
             temp_config: None,
+            stderr_log,
             ready: false,
             endpoint: Endpoint { url: format!("http://127.0.0.1:{port}"), token: String::new() },
         })

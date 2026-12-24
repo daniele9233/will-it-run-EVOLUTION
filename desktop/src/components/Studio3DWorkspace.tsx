@@ -454,6 +454,7 @@ export function Studio3DWorkspace(w: PanelProps) {
         auto_rig: autoRig || skillId === "character-rig",
         use_memory: useMemory,
         reference: references[0],
+        references: references.length > 0 ? references.slice(0, 5) : undefined,
         model_id: useLlm ? plannerModelId : undefined,
         models_dir: useLlm ? w.chat.catalog?.directory : undefined,
       });
@@ -617,7 +618,7 @@ export function Studio3DWorkspace(w: PanelProps) {
     }
   }
 
-  async function handleOpen(kind: "blend" | "step" | "stl" | "fbx" | "folder") {
+  async function handleOpen(kind: "blend" | "step" | "stl" | "fbx" | "mp4" | "web_scroll_mp4" | "storyboard" | "camera_json" | "folder") {
     if (!job) return;
     try {
       await studio3dOpen(job.project_id, kind);
@@ -1133,6 +1134,39 @@ export function Studio3DWorkspace(w: PanelProps) {
             onClick={() => void handleExportArtifact(job.fbx_rel_path, "fbx", "Autodesk FBX Rigged")}
           >
             <Download size={14} /> {t("Export .fbx")}
+          </button>
+        )}
+
+        {job?.previs_artifacts?.video_mp4 && (
+          <button
+            type="button"
+            className="studio3d-btn primary"
+            disabled={isRunning}
+            onClick={() => void handleOpen("mp4")}
+          >
+            <Play size={14} /> {t("Open previs .mp4")} ({job.previs_artifacts.duration_s}s)
+          </button>
+        )}
+
+        {job?.previs_artifacts?.storyboard_png && (
+          <button
+            type="button"
+            className="studio3d-btn"
+            disabled={isRunning}
+            onClick={() => void handleOpen("storyboard")}
+          >
+            <LayoutGrid size={14} /> {t("Open storyboard")}
+          </button>
+        )}
+
+        {job?.previs_artifacts?.camera_json && (
+          <button
+            type="button"
+            className="studio3d-btn"
+            disabled={isRunning}
+            onClick={() => void handleOpen("camera_json")}
+          >
+            <Camera size={14} /> {t("Camera .json")}
           </button>
         )}
 

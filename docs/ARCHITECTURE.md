@@ -64,12 +64,14 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 | **Autenticazione Sidecar** | Token casuale per sessione passato via variabile d'ambiente da Rust al processo Python; mai esposto a JavaScript (`core_request` in `memory.rs` inietta l'header lato Rust). |
 | **CSP WebView** | `default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'` in `desktop/src-tauri/tauri.conf.json`. |
 | **Workspace Confinement** | Tutti i tool agentici (`read_file`, `write_file`, `list_files`, `search_code`, `run_tests`, `run_shell`) risolvono i path con `resolve()` verificando che restino confinati dentro la root del progetto selezionato. |
-| **Approval Gate Agentico** | I tool sono classificati per rischio (`read` vs `write` / `exec`). Le azioni di scrittura file o esecuzione comandi sospendono il loop (`status: "awaiting_approval"`) fino a conferma esplicita dell'utente. |
+| **Approval Gate Agentico** | I tool sono classificati per rischio (`low` / `medium` / `high`). Il loop si sospende (`status: "approval_required"`) prima di ciò che non si può annullare: eliminare file dell'utente, toccare credenziali o `.git`, PowerShell, git distruttivo o remoto, password e azioni critiche a schermo. Le modifiche ai file del progetto non chiedono conferma perché `file_copies.py` ne salva prima una copia (nella cartella dati di Prism, 30 giorni, max 1 GiB) che `restore_file` ripristina. In Computer Use un'approvazione vale per la stessa finestra o lo stesso sito fino alla fine della richiesta; un sito fuori allowlist si approva una volta per richiesta, mentre domini sensibili, password e azioni critiche chiedono sempre. |
+| **Lavori lunghi (`agent.py`)** | Prima di ogni chiamata `_make_room` misura i token usati: vicino al limite riassume la parte vecchia (stesso prefisso, quindi la KV-cache resta valida) e tiene parola per parola la richiesta e gli ultimi scambi. Una risposta tagliata (`finish_reason: length`) viene continuata; se non si riesce, l'utente è avvisato e «continua» riprende. `file_claims.py` confronta ciò che la risposta dice di aver letto con i file aperti dagli strumenti: se non torna, il modello viene rimandato una volta a leggere, poi la risposta porta un avviso. |
+| **Documenti (`documents.py`)** | `markdown_blocks.py` è l'unico lettore di Markdown per PDF (`pdf_export.py`) e Word (`docx_export.py`, OOXML nativo). `export_pdf` ed `export_docx` accettano `append=true` per scrivere un documento a pezzi; una parte tagliata viene conservata, mai salvata come documento finito. Il nome scritto dall'utente vince su una sua storpiatura del modello (`meant_name`). |
 | **Segreti Cloud** | Le API key cloud sono cifrate su disco con **Windows DPAPI** (`CryptProtectData`, scope utente corrente) in `prism_core/cloud.py` e mai restituite in chiaro al frontend. |
 | **GitHub Auth** | Delegato a `gh` CLI (`github.rs`); Prism non legge né memorizza token GitHub. |
 | **Disk-Safety Gate** | `prism_core/downloads.py` e `prism_core/studio3d_runtimes.py` bloccano qualsiasi download (modelli GGUF o runtime AI 3D `uv`) che lascerebbe meno di **15 GiB** liberi sul disco di destinazione. |
 | **Sicurezza Script Blender & Licenze AI 3D** | `prism_core/studio3d.py` valida via AST ogni script `bpy` (`BLENDER_MCP_SAFE_MODE`, blocco di `os.system`/`subprocess`/`shutil.rmtree` e di `read_factory_settings` in Live Mode); `studio3d_runtimes.py` richiede consenso esplicito licenza e blocca checkpoint non commerciali (`facebook/map-anything` CC-BY-NC-4.0, forzando `facebook/map-anything-apache`). |
-| **Computer Use 2.0 Guardrails** | `prism_core/computer_use.py` impone profilo browser isolato (`prism-browser`), 3 livelli di rischio (`HIGH` sempre `never_bypass=True` con anteprima target Set-of-Mark), Focus Lock verificato lato OS (`GetForegroundWindow`), Kill-Switch istantaneo (manuale o su movimento mouse utente), `<UNTRUSTED_UI_OBSERVATION>` anti-injection, mascheramento password e pausa automatica su CAPTCHA/2FA. |
+| **Computer Use 2.0 Guardrails** | `prism_core/computer_use.py` impone profilo browser isolato (`prism-browser`), 3 livelli di rischio (`HIGH` sempre `never_bypass=True` con anteprima target Set-of-Mark), Focus Lock verificato lato OS (`GetForegroundWindow`), Kill-Switch istantaneo (manuale o su movimento mouse utente), `<UNTRUSTED_UI_OBSERVATION>` anti-injection, mascheramento password e pausa automatica su CAPTCHA/2FA. Ogni controllo della pagina conserva lo stesso riferimento (`e12`) finché esiste e un riferimento sparito dà errore; dopo ogni azione si attende che pagina e richieste di rete si fermino, le finestre aperte sopra la pagina vengono elencate per prime, `window.open` e i link `_blank` restano nella scheda. |
 | **Exclusive GPU Lease** | Un solo processo GPU pesante alla volta: `memory.rs` e `studio3d.py` scaricano il runtime LLM/VLM prima di operazioni GPU 3D (saltando lo scaricamento per SolidCraft 0-VRAM) e terminano l'intero albero processi (`taskkill /F /T` / `killpg`) in `finally`. |
 
 ---
@@ -167,7 +169,7 @@ will-it-run-EVOLUTION/
 │   │   ├── system_b_hybrid.py             # Sistema B: Hybrid RAG BM25F + Dense RRF + ACT-R
 │   │   ├── system_c_graph.py              # Sistema C: Active Graphify (PPR + Multi-Hop)
 │   │   └── system_d_hybrid_bc.py          # Sistema D+: Router adattivo B+C + Neural Reranker
-│   └── tests/                             # 17 test unitari e d'integrazione (4 file)
+│   └── tests/                             # 24 test unitari e d'integrazione (4 file)
 ├── prism_core/                            # Sottosistema All-in-One Hardware/Modelli/Agent/Studio 3D/Cloud
 │   ├── paths.py                           # Risoluzione cross-platform directory dati/modelli/cache
 │   ├── hardware.py                        # Telemetria reale GPU/CPU/RAM/NVMe + spill_probe
@@ -179,6 +181,8 @@ will-it-run-EVOLUTION/
 │   ├── gateway.py                         # Smart VRAM Gateway (OLS VRAM(ctx) + anti-spill)
 │   ├── tools.py                           # Tool confinati al workspace (incl. Sculta, Bob, CAD3D)
 │   ├── agent.py & agent_stream.py         # Agentic Loop multi-step + Approval Gate + streaming stato
+│   ├── file_claims.py                     # File dichiarati letti ma mai aperti: il modello torna a leggerli
+│   ├── documents.py & docx_export.py      # Documenti a pezzi, nome richiesto, Word OOXML nativo (markdown_blocks.py: lettore Markdown comune al PDF)
 │   ├── blender_headless.py                # Blender headless Scene.blend + helper wir_* + render PNG
 │   ├── sculta_engine.py & bob_engine.py   # Motori 3D CLI pure-Rust Sculta e Bob (via sidecar/WSL)
 │   ├── cad3d.py & freecad_engine.py       # Pipeline CAD3D B-Rep FreeCAD + 9 rotte /v1/cad3d/*
@@ -204,7 +208,7 @@ will-it-run-EVOLUTION/
 │   ├── computer_use_som.py                # Codec PNG & Set-of-Mark pure-Python (0 PIL, 0 MB VRAM)
 │   ├── egm.py                             # Modalità attivabile Elephant-Goldfish (Spec + Review stateless + /v1/egm/drift)
 │   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 + egm/1 = 103)
-│   └── tests/                             # 74 test unitari ed E2E (14 file, inclusi EGM, Computer Use 2.0 e Studio 3D)
+│   └── tests/                             # 364 test unitari ed E2E (22 file, inclusi EGM, Computer Use 2.0 e Studio 3D)
 └── desktop/                               # App Desktop Tauri 2 + React 19
     ├── package.json & pack.mjs            # Dipendenze (v0.7.1) e bundler offline
     ├── src/
@@ -228,7 +232,7 @@ will-it-run-EVOLUTION/
     │   │   ├── RightPanel.tsx             # Pannelli destri contestuali activity-gated (incl. Regia 3D & Benchmark Radar)
     │   │   ├── WorkspaceBody.tsx          # Dispatcher 15 sezioni (Studio 3D, Memoria, Benchmark unificato, Log, ecc.)
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
-    │   ├── lib/                           # Client IPC, computerUse, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 43 test Vitest (10 file)
+    │   ├── lib/                           # Client IPC, computerUse, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 59 test Vitest (12 file)
     │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 551 stringhe)
     └── src-tauri/
         ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.7.1)

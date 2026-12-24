@@ -463,6 +463,7 @@ export interface PendingApproval {
   decision: "pending" | "approved" | "approved_session" | "denied";
   comment: string;
   never_bypass?: boolean;
+  once_per_target?: boolean;
   preview_data_url?: string | null;
 }
 
@@ -475,6 +476,7 @@ export interface AgentStepTrace {
   output: string;
   duration_ms: number;
   saved_file: string | null;
+  pages?: number | null;
   preview_data_url: string | null;
 }
 
@@ -1032,8 +1034,8 @@ export async function runAgentTurn(req: {
   egm_passes?: number;
   visual_review: boolean;
   vision_capable: boolean;
+  needs_vision?: boolean;
   trust_session?: boolean;
-  max_steps?: number;
   progress_id?: string;
 }): Promise<AgentRunResponse> {
   return coreRequest<AgentRunResponse>("POST", "/v1/agent/turn", req);
@@ -1044,7 +1046,7 @@ export type AgentProgress = {
   tool: string | null;
   tokens: number | null;
   decode: number | null;
-  steps: Array<Pick<AgentStepTrace, "tool" | "status" | "saved_file">>;
+  steps: Array<Pick<AgentStepTrace, "tool" | "status" | "saved_file" | "pages">>;
 };
 
 export function pollAgentProgress(id: string): Promise<AgentProgress | null> {

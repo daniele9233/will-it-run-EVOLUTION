@@ -207,8 +207,13 @@ class SmartVramGateway:
         size_bytes: int | None = None,
         free_vram_mib_override: float | None = None,
         margin_mib: float = MARGIN_MIB,
+        runtime_fits: bool = False,
     ) -> ContextPlan:
-        """Choose the largest non-spilling context length based on live VRAM & learned VRAM(ctx)."""
+        """Choose the largest non-spilling context length based on live VRAM & learned VRAM(ctx).
+
+        `runtime_fits`: the runtime splits the weights between VRAM and RAM by itself (llama.cpp `--fit on`),
+        so weights larger than the free VRAM are no reason to cut the context: only the KV cache has to fit.
+        """
         prof = self.get_profile(model_key, size_bytes=size_bytes)
         req = max(4096, min(int(requested_ctx), max(4096, int(max_model_ctx))))
 
@@ -232,6 +237,24 @@ class SmartVramGateway:
                 profile_source=prof.source,
                 clamped=req > 16384,
                 reason="Nessuna VRAM GPU dedicata rilevata: contesto limitato per CPU/RAM.",
+            )
+
+        if runtime_fits:
+            rec = max(4096, min(req, _floor_step(usable_mib / max(6.0, prof.per_1k_mib) * 1000.0)))
+            return ContextPlan(
+                model_key=model_key,
+                requested_ctx=req,
+                recommended_ctx=rec,
+                free_vram_mib=round(free_vram, 1),
+                estimated_vram_mib=round(min(usable_mib, prof.fixed_mib + prof.per_1k_mib * (rec / 1000.0)), 1),
+                margin_mib=margin_mib,
+                profile_source=prof.source,
+                clamped=rec < req,
+                reason=(
+                    f"Contesto ridotto {req // 1024}K -> {rec // 1024}K: la cache della conversazione non entra in VRAM."
+                    if rec < req
+                    else f"Contesto {req // 1024}K rispettato: il runtime divide i pesi tra VRAM e RAM."
+                ),
             )
 
         if est_at_req <= usable_mib:

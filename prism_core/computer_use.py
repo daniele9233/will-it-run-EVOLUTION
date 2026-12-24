@@ -131,6 +131,23 @@ _SENSITIVE_DOMAIN_RE = re.compile(
 )
 
 
+# When a request needs the browser. The same rules are in desktop/src/lib/chat.ts (browserRequests).
+_BROWSER_REQUEST_RES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"\b(?:vai|apri|usa|usando|avvia|lancia|naviga|open|use|using|launch|go\s+to)\b[^.\n]{0,25}\b(?:browser|chrome|firefox)\b",
+    r"\b(?:cerca\w*|ricerca|trova\w*|guarda|controlla|verifica|search|look\s+up|find|check)\b[^.\n]{0,60}"
+    r"\b(?:online|su\s+internet|in\s+internet|sul\s+web|nel\s+web|in\s+rete|su\s+google|the\s+(?:web|internet)|on\s+google)\b",
+    r"\b(?:vai|apri|visita|naviga|consulta|guarda|leggi|go\s+to|open|visit|browse|read)\b[^\n]{0,30}?(?:https?://|\bwww\.)",
+    r"\b(?:vai\s+su|visita|go\s+to|visit)\s+[\w-]+(?:\.[\w-]+)*\.(?:com|it|org|net|eu)\b",
+    r"\b(?:cerca\w*|trova\w*|find|search)\b[^.\n]{0,40}\b(?:vol[oi]|hotel|tren[oi]|bigliett[oi]|flights?|trains?|tickets?)\b"
+    r"[^.\n]{0,60}\b(?:economic\w*|prezz\w*|offert\w*|low.?cost|cheap\w*|prices?)\b",
+))
+
+
+def prompt_requests_browser(text: str) -> bool:
+    """True when what the person asks for is on the web and not in the project."""
+    return any(pattern.search(text or "") for pattern in _BROWSER_REQUEST_RES)
+
+
 _REF_RE = re.compile(r"^[ed]\d{1,4}$", re.IGNORECASE)
 
 
@@ -289,6 +306,7 @@ class ActionDecision:
     requires_approval: bool
     never_bypass: bool = False
     hard_blocked: bool = False
+    once_per_target: bool = False  # One approval may cover the same window or site for the rest of the request.
 
 
 def classify_computer_action(
@@ -377,7 +395,7 @@ def classify_computer_action(
                 never_bypass=True,
                 hard_blocked=True,
             )
-        if _SENSITIVE_DOMAIN_RE.search(host) or _SENSITIVE_DOMAIN_RE.search(raw_url):
+        if _SENSITIVE_DOMAIN_RE.search(f"{host}{urllib.parse.urlsplit(raw_url).path}") or _SENSITIVE_DOMAIN_RE.search(raw_url):
             return ActionDecision(
                 tool=t,
                 risk="high",
@@ -389,15 +407,17 @@ def classify_computer_action(
             return ActionDecision(
                 tool=t,
                 risk="high",
-                reason=f"Dominio '{host}' fuori dall'allowlist ({', '.join(policy.allowed_domains[:5])}). Conferma singola obbligatoria.",
+                reason=f"Dominio '{host}' fuori dall'allowlist ({', '.join(policy.allowed_domains[:5])}).",
                 requires_approval=True,
                 never_bypass=True,
+                once_per_target=True,
             )
         return ActionDecision(
             tool=t,
             risk="medium",
             reason=f"Navigazione su dominio in allowlist: '{host}'.",
             requires_approval=(policy.mode != "trusted_session") and not trust_session,
+            once_per_target=True,
         )
 
     # --- Browser Click / Type ---
@@ -427,6 +447,7 @@ def classify_computer_action(
             risk="medium",
             reason=f"Interazione browser su '{meta.get('name') or args.get('ref') or 'elemento'}'.",
             requires_approval=(policy.mode != "trusted_session") and not trust_session,
+            once_per_target=True,
         )
 
     # --- Desktop Focus / Click / Type / Hotkey ---
@@ -511,9 +532,10 @@ def classify_computer_action(
             return ActionDecision(
                 tool=t,
                 risk="high",
-                reason=f"Applicazione '{proc}' fuori dall'allowlist desktop: approvazione singola obbligatoria.",
+                reason=f"Applicazione '{proc}' fuori dall'allowlist desktop: serve la tua approvazione.",
                 requires_approval=True,
                 never_bypass=True,
+                once_per_target=True,
             )
 
         return ActionDecision(
@@ -521,6 +543,7 @@ def classify_computer_action(
             risk="medium",
             reason=f"Azione desktop '{t}' su '{title or proc or meta.get('name') or 'finestra attiva'}'.",
             requires_approval=(policy.mode != "trusted_session") and not trust_session,
+            once_per_target=True,
         )
 
     return ActionDecision(
@@ -584,6 +607,7 @@ def format_compact_action_tree(
     elements: list[dict[str, Any]],
     max_tokens: int = 1400,
     policy: ComputerUsePolicy | None = None,
+    positions: bool = True,
 ) -> tuple[str, int]:
     """Compress structured UI nodes into a compact, KV-cache-friendly action tree."""
     lines = [header]
@@ -592,7 +616,7 @@ def format_compact_action_tree(
     for el in elements:
         ref = el.get("ref", "?")
         role = str(el.get("role") or "node")[:18]
-        name = mask_sensitive_value(str(el.get("name") or ""), field_hint="").replace("\n", " ").strip()[:80]
+        name = mask_sensitive_value(str(el.get("name") or ""), field_hint="").replace("\n", " ").strip()[:160]
         val = mask_sensitive_value(
             str(el.get("value") or ""),
             is_password=bool(el.get("is_password")),
@@ -603,6 +627,8 @@ def format_compact_action_tree(
             flags.append("disabled")
         if el.get("checked") is True:
             flags.append("checked")
+        if el.get("covered"):
+            flags.append("covered")
         if el.get("is_password"):
             flags.append("password")
         if el.get("risk") == "high":
@@ -610,10 +636,13 @@ def format_compact_action_tree(
         elif policy and _CRITICAL_INTENT_RE.search(f"{name} {role}"):
             flags.append("RISK:HIGH")
         bbox = el.get("bbox")
-        box_s = f" @{int(bbox[0])},{int(bbox[1])},{int(bbox[2])},{int(bbox[3])}" if isinstance(bbox, (list, tuple)) and len(bbox) == 4 else ""
+        box_s = f" @{int(bbox[0])},{int(bbox[1])},{int(bbox[2])},{int(bbox[3])}" if positions and isinstance(bbox, (list, tuple)) and len(bbox) == 4 else ""
         val_s = f' val="{val}"' if val else ""
         flag_s = f" [{' '.join(flags)}]" if flags else ""
-        line = f'[{ref}] {role:<10} "{name}"{val_s}{box_s}{flag_s}'
+        opts = " | ".join(str(o) for o in el.get("options") or [])
+        opts = mask_sensitive_value(opts, field_hint="").replace("\n", " ")
+        opt_s = f" options=[{opts[:400]}{'...' if len(opts) > 400 else ''}]" if opts else ""
+        line = f'[{ref}] {role:<10} "{name}"{val_s}{opt_s}{box_s}{flag_s}'
         if used_chars + len(line) + 1 > char_budget:
             lines.append(f"... ({len(elements) - len(lines) + 1} altri elementi omessi per budget token)")
             break
@@ -670,6 +699,8 @@ class _CdpWebSocket:
         self._sock.settimeout(timeout_s)
         self._lock = threading.Lock()
         self._msg_id = 0
+        self.loading: dict[str, float] = {}  # requests of the page still without an answer, and since when
+        self.messages: list[str] = []  # what the page said in message boxes
 
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         expected_accept = base64.b64encode(
@@ -779,6 +810,20 @@ class _CdpWebSocket:
                         raise RuntimeError(f"CDP {method} errore: {err.get('message', err)}")
                     res = msg.get("result")
                     return res if isinstance(res, dict) else {}
+                self._notice(str(msg.get("method") or ""), msg.get("params") or {})
+
+    def _notice(self, method: str, params: dict[str, Any]) -> None:
+        if method == "Network.requestWillBeSent" and params.get("type") in ("Document", "Script", "XHR", "Fetch"):
+            self.loading[str(params.get("requestId"))] = time.monotonic()
+        elif method in ("Network.loadingFinished", "Network.loadingFailed"):
+            self.loading.pop(str(params.get("requestId")), None)
+        elif method == "Page.javascriptDialogOpening":
+            # The page stands still until its box is answered. Only the person may say yes to a question.
+            accept = params.get("type") in ("alert", "beforeunload")
+            answer = "chiusa" if accept else "annullata: serve la conferma dell'utente"
+            self.messages.append(f"{str(params.get('message') or '')[:300]} ({answer})")
+            self._msg_id += 1
+            self._send_frame(0x1, json.dumps({"id": self._msg_id, "method": "Page.handleJavaScriptDialog", "params": {"accept": accept}}).encode("utf-8"))
 
     def close(self) -> None:
         try:
@@ -833,63 +878,177 @@ def discover_chromium_browser() -> dict[str, Any]:
     return {"available": False, "path": None, "name": None}
 
 
+# Runs before the page's own scripts: what would open in another tab, out of Prism's sight, opens in this one.
+_STAY_IN_THIS_TAB_JS = r"""
+if (window === window.top) {
+  window.open = url => { if (url) location.href = new URL(url, document.baseURI).href; return window; };
+  const here = event => { for (const n of event.composedPath()) if (n.target && /^(?:A|AREA|FORM)$/.test(n.tagName)) n.target = '_self'; };
+  addEventListener('click', here, true);
+  addEventListener('submit', here, true);
+}
+"""
+
+# Changes whenever something appears, disappears or loads.
+_PAGE_STATE_JS = (
+    "[document.readyState, location.href, document.getElementsByTagName('*').length,"
+    " document.body ? document.body.innerText.length : 0].join('|')"
+)
+
+# Every control keeps the same reference for as long as it is in the page: `start` is the first number not used yet.
 _CDP_DOM_ENRICH_JS = r"""
-(() => {
-  const vw = window.innerWidth || 1280;
-  const vh = window.innerHeight || 800;
-  const sel = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="combobox"],[role="tab"],[role="menuitem"],[contenteditable="true"]';
-  const nodes = Array.from(document.querySelectorAll(sel));
-  const out = [];
-  for (const el of nodes) {
-    if (out.length >= 260) break;
-    const style = window.getComputedStyle(el);
-    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) continue;
+(start => {
+  const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+  const CONTROL = 'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[role="checkbox"],[role="radio"],[role="switch"],[role="combobox"],[role="spinbutton"],[role="slider"],[role="tab"],[role="option"],[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="treeitem"],[contenteditable="true"]';
+  const POPUP = '[role="dialog"],[role="alertdialog"],[role="listbox"],[role="menu"],[aria-modal="true"],dialog[open]';
+  const up = n => n.assignedSlot || n.parentElement || (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
+  const inside = (n, test) => { for (; n; n = up(n)) if (test(n)) return true; return false; };
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const text = el => clean(el.innerText || el.textContent);
+  const shown = el => {
+    const s = getComputedStyle(el), r = el.getBoundingClientRect();
+    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') !== 0 && r.width >= 2 && r.height >= 2
+      && (!el.checkVisibility || el.checkVisibility({opacityProperty: true, visibilityProperty: true}));
+  };
+  const all = [];
+  (function walk(root) {
+    for (const el of root.querySelectorAll('*')) { if (all.length >= 20000) return; all.push(el); if (el.shadowRoot) walk(el.shadowRoot); }
+  })(document);
+  // Many sites make their lists, calendars and boxes out of plain elements that only show a hand under the mouse.
+  const plain = el => {
+    if (el.tagName === 'LABEL') return !!el.control && !shown(el.control);
+    if (!el.matches('[role="gridcell"],[onclick],[tabindex]:not([tabindex="-1"])')) {
+      const parent = up(el);
+      if (getComputedStyle(el).cursor !== 'pointer' || !parent || getComputedStyle(parent).cursor === 'pointer') return false;
+    }
+    const own = text(el), control = el.querySelector(CONTROL);
+    return own.length <= 400 && !(control && text(control) === own) && !inside(up(el), n => n.matches(CONTROL));
+  };
+  const topmost = (x, y) => {
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
+    return hit;
+  };
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  const found = [];
+  for (const el of all) {
+    if (!(el.matches(CONTROL) || plain(el)) || !shown(el)) continue;
     const r = el.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) continue;
-    const tag = (el.tagName || '').toLowerCase();
+    const seen = r.bottom >= 0 && r.right >= 0 && r.top <= vh && r.left <= vw;
+    const hit = seen && topmost(Math.min(vw - 1, Math.max(0, (r.left + r.right) / 2)), Math.min(vh - 1, Math.max(0, (r.top + r.bottom) / 2)));
+    const covered = !!hit && !inside(hit, n => n === el) && !inside(el, n => n === hit) && !(el.labels && Array.from(el.labels).some(l => inside(hit, n => n === l)));
+    // First what is open on top of the page, then what is on screen, then the rest.
+    const rank = covered ? 3 : !seen ? 2 : el === active || inside(el, n => n.matches(POPUP)) ? 0 : 1;
+    found.push({el, r, seen, covered, rank});
+  }
+  found.sort((a, b) => a.rank - b.rank);
+  const refs = window.__prismRefs = window.__prismRefs || new Map(), known = window.__prismKnown = window.__prismKnown || new WeakMap();
+  const out = [];
+  for (const {el, r, seen, covered} of found.slice(0, 260)) {
+    if (!known.has(el)) { known.set(el, 'e' + start++); refs.set(known.get(el), new WeakRef(el)); }
+    const tag = el.tagName.toLowerCase();
+    const box = tag === 'label' ? el.control : el;
     const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
     const isPassword = inputType === 'password' || (el.getAttribute('autocomplete') || '').toLowerCase().includes('password');
-    const role = (el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'textarea' ? 'textbox' : tag === 'select' ? 'combobox' : tag === 'input' ? (inputType || 'textbox') : tag)).toLowerCase();
-    let label = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
-    if (!label && el.id) {
-      const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lbl) label = (lbl.innerText || lbl.textContent || '').trim();
+    const role = (el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'textarea' ? 'textbox' : tag === 'select' ? 'combobox' : tag === 'input' ? (inputType || 'textbox') : tag === 'label' ? box.type || 'label' : tag)).toLowerCase();
+    let label = clean(el.getAttribute('aria-label') || el.getAttribute('title'));
+    if (!label) label = clean((el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => id && el.getRootNode().getElementById(id)).filter(Boolean).map(text).join(' '));
+    if (!label && el.labels && el.labels.length) {
+      const lbl = el.labels[0].cloneNode(true);
+      lbl.querySelectorAll('input,select,textarea,button,script,style').forEach(n => n.remove());
+      label = clean(lbl.textContent);
     }
-    if (!label) label = (el.innerText || el.textContent || el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('value') || '').trim();
-    label = label.replace(/\s+/g, ' ').slice(0, 120);
-    const val = isPassword ? (el.value ? '[REDACTED_PASSWORD]' : '') : (typeof el.value === 'string' ? el.value.slice(0, 120) : '');
-    const idVal = el.id || '';
-    const dataTest = el.getAttribute('data-testid') || '';
-    el.setAttribute('data-prism-ref', 'e' + (out.length + 1));
+    const picture = el.querySelector('img[alt],[aria-label]');
+    if (!label) label = clean((tag === 'select' ? '' : text(el)) || el.getAttribute('placeholder') || (picture && (picture.getAttribute('alt') || picture.getAttribute('aria-label'))) || el.getAttribute('name') || el.getAttribute('value'));
+    const optText = o => clean(o.label || o.text);
+    const val = isPassword ? (el.value ? '[REDACTED_PASSWORD]' : '')
+      : tag === 'select' ? Array.from(el.selectedOptions).map(optText).join(', ').slice(0, 120)
+      : (typeof el.value === 'string' ? el.value.slice(0, 120) : '');
     out.push({
-      ref: 'e' + (out.length + 1),
+      ref: known.get(el),
       tag,
       role,
-      name: label,
+      name: label.slice(0, 200),
       value: val,
+      options: tag === 'select' ? Array.from(el.options).filter(o => !o.disabled).map(o => optText(o).slice(0, 60)).slice(0, 60) : undefined,
       input_type: inputType,
       is_password: isPassword,
       placeholder: (el.getAttribute('placeholder') || '').slice(0, 80),
       autocomplete: (el.getAttribute('autocomplete') || '').slice(0, 40),
       href: tag === 'a' ? (el.getAttribute('href') || '').slice(0, 160) : '',
       disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
-      checked: typeof el.checked === 'boolean' ? el.checked : (el.getAttribute('aria-checked') === 'true' ? true : null),
-      id: idVal,
-      data_testid: dataTest,
-      in_viewport: r.bottom >= 0 && r.right >= 0 && r.top <= vh && r.left <= vw,
+      checked: typeof box.checked === 'boolean' ? box.checked : (['aria-checked', 'aria-selected', 'aria-pressed'].some(a => el.getAttribute(a) === 'true') ? true : null),
+      id: el.id || '',
+      data_testid: el.getAttribute('data-testid') || '',
+      in_viewport: seen,
+      covered,
       bbox: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)],
     });
   }
-  const visibleText = (document.body ? (document.body.innerText || '') : '').replace(/\s+/g, ' ').trim().slice(0, 3000);
   return {
     url: location.href,
     title: document.title || '',
     viewport: [vw, vh],
     elements: out,
-    visible_text: visibleText,
+    next: start,
+    visible_text: clean(document.body && document.body.innerText).slice(0, 3000),
   };
-})()
+})
 """
+
+# The control behind a reference, or null once it has left the page.
+_BY_REF_JS = "(ref => { const n = window.__prismRefs?.get(ref)?.deref(); return n && n.isConnected ? n : null; })"
+
+# Brings a control on screen and says where to press, and whether something else is in front of it there.
+_PLACE_JS = r"""
+(n => {
+  if (!n) return null;
+  n.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+  const r = Array.from(n.getClientRects()).find(q => q.width > 1 && q.height > 1);
+  if (!r) return null;
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const hit = n.getRootNode().elementFromPoint(x, y);
+  return {x, y, free: !!hit && (n.contains(hit) || hit.contains(n))};
+})
+"""
+
+# Gets the field that really has the cursor ready for typing: on many sites pressing one field opens another in its place.
+_READY_TO_TYPE_JS = r"""
+((n, value, clear) => {
+  const focused = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  const writable = a => !!a && (a.isContentEditable || a.tagName === 'TEXTAREA'
+    || (a.tagName === 'INPUT' && !/^(?:button|submit|reset|image|checkbox|radio|file|hidden)$/.test(a.type)));
+  let a = focused();
+  if (!writable(a) && n) { n.focus(); a = focused(); }
+  if (!writable(a)) return {problem: 'not_text'};
+  if (a !== n && a.type === 'password') return {problem: 'password'};
+  if (a.readOnly || a.disabled) return {problem: 'read_only'};
+  if (/^(?:date|time|month|week|datetime-local|color|range)$/.test(a.type)) {
+    const before = a.value, set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    set.call(a, value);
+    if (value && !a.value) { set.call(a, before); return {problem: 'format', type: a.type}; }
+    a.dispatchEvent(new Event('input', {bubbles: true}));
+    a.dispatchEvent(new Event('change', {bubbles: true}));
+    return {done: true};
+  }
+  if (a.isContentEditable) {
+    const range = document.createRange();
+    range.selectNodeContents(a);
+    if (!clear) range.collapse(false);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  } else if (clear) a.select();
+  else try { a.setSelectionRange(a.value.length, a.value.length); } catch { /* number and email fields have no caret position */ }
+  return {empty: !(a.isContentEditable ? a.textContent : a.value)};
+})
+"""
+_TYPING_PROBLEMS = {
+    "not_text": "L'elemento '{ref}' non è un campo in cui scrivere: aprilo con browser_click e usa il campo o l'elenco che compare.",
+    "password": "Il cursore è passato a un campo password: non ho scritto nulla. Usa il riferimento di quel campo.",
+    "read_only": "Il campo '{ref}' è in sola lettura: scegli il valore con browser_click dal calendario o dall'elenco che apre (browser_snapshot per vederlo).",
+    "format": "Valore non accettato dal campo '{ref}' di tipo {type}: usa il formato 2026-12-31 per le date e 18:30 per le ore.",
+}
+EXTRACT_CHARS = 9000
 
 
 class BrowserCdpController:
@@ -906,6 +1065,7 @@ class BrowserCdpController:
         self._last_elements: list[dict[str, Any]] = []
         self._last_url: str = ""
         self._last_title: str = ""
+        self._next_ref = 1
         atexit.register(self.stop)
 
     @property
@@ -982,6 +1142,8 @@ class BrowserCdpController:
             self._ws.call("DOM.enable")
             self._ws.call("Accessibility.enable")
             self._ws.call("Runtime.enable")
+            self._ws.call("Network.enable")
+            self._ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": _STAY_IN_THIS_TAB_JS})
             if initial_url and initial_url != "about:blank":
                 self.navigate(initial_url)
             return self.status()
@@ -1038,18 +1200,37 @@ class BrowserCdpController:
                     return dict(el)
         return None
 
-    def navigate(self, url: str, *, wait_s: float = 0.5) -> dict[str, Any]:
+    @staticmethod
+    def _evaluate(ws: _CdpWebSocket, expression: str, timeout_s: float = 15.0) -> Any:
+        res = ws.call("Runtime.evaluate", {"expression": expression, "returnByValue": True}, timeout_s=timeout_s)
+        return (res.get("result") or {}).get("value")
+
+    def _settle(self, ws: _CdpWebSocket, *, react_s: float = 0.4, quiet_s: float = 0.35, max_s: float = 8.0) -> None:
+        """Wait until the page has finished changing and loading. `react_s` is how long it may take to begin."""
+        start = time.monotonic()
+        state: Any = None
+        changed_at, changes = start, 0
+        while (now := time.monotonic()) - start < max_s:
+            try:
+                current = self._evaluate(ws, _PAGE_STATE_JS, timeout_s=5.0)
+            except (RuntimeError, TimeoutError):  # between one page and the next
+                current = None
+            # A request open for longer than this is a channel the site keeps open, not something to wait for.
+            if current != state or any(now - since < 5.0 for since in ws.loading.values()):
+                state, changed_at, changes = current, now, changes + 1
+            ready = bool(state) and not str(state).startswith("loading")
+            if ready and now - changed_at >= quiet_s and (changes > 1 or now - start >= react_s):
+                return
+            time.sleep(0.1)
+
+    def navigate(self, url: str) -> dict[str, Any]:
         with self._lock:
             ws = self._require_ws()
-            ws.call("Page.navigate", {"url": url})
-            deadline = time.monotonic() + max(1.0, wait_s + 4.0)
-            while time.monotonic() < deadline:
-                time.sleep(0.15)
-                st = ws.call("Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True})
-                val = ((st.get("result") or {}).get("value") or "").lower()
-                if val in ("interactive", "complete"):
-                    break
-            time.sleep(min(0.4, max(0.05, wait_s)))
+            ws.loading.clear()
+            failed = str(ws.call("Page.navigate", {"url": url}).get("errorText") or "")
+            if failed and "ERR_ABORTED" not in failed:
+                raise RuntimeError(f"Pagina non raggiungibile: {failed}")
+            self._settle(ws, max_s=12.0)
             return self.snapshot()
 
     def snapshot(self, *, policy: ComputerUsePolicy | None = None) -> dict[str, Any]:
@@ -1065,14 +1246,12 @@ class BrowserCdpController:
                 ax_count = 0
 
             # 2. Enriched interactive DOM + bounding boxes + password detection
-            eval_res = ws.call(
-                "Runtime.evaluate",
-                {"expression": _CDP_DOM_ENRICH_JS, "returnByValue": True},
-                timeout_s=10.0,
-            )
-            data = (eval_res.get("result") or {}).get("value") or {}
+            data = self._evaluate(ws, f"{_CDP_DOM_ENRICH_JS}({self._next_ref})", timeout_s=10.0) or {}
             if not isinstance(data, dict):
                 data = {}
+            self._next_ref = int(data.get("next") or 1)
+            if self._next_ref > 9500:  # references have at most four digits
+                self._next_ref = 1
             max_nodes = policy.max_tree_nodes if policy else 180
             max_tokens = policy.max_tree_tokens if policy else 1400
             raw_els = list(data.get("elements") or [])[:max_nodes]
@@ -1101,8 +1280,11 @@ class BrowserCdpController:
             self._last_title = title
 
             header = f'BROWSER: "{title}" ({url}) | AX={ax_count} | Interactive={len(elements)}'
+            for message in ws.messages:
+                header += f'\nMESSAGGIO DELLA PAGINA: "{message}"'
+            ws.messages = []
             compact, est_tokens = format_compact_action_tree(
-                header=header, elements=elements, max_tokens=max_tokens, policy=policy
+                header=header, elements=elements, max_tokens=max_tokens, policy=policy, positions=False
             )
             human_gate = detect_human_gate(visible_text, elements)
             return {
@@ -1120,39 +1302,37 @@ class BrowserCdpController:
                 "human_gate": human_gate,
             }
 
-    def click(self, ref: str, *, policy: ComputerUsePolicy | None = None) -> dict[str, Any]:
+    def _known(self, ref: str) -> tuple[str, dict[str, Any]]:
         clean_ref = _validate_ref(ref)
+        el = self.get_element(clean_ref)
+        if el is None:
+            raise ValueError(f"Elemento browser '{clean_ref}' non trovato: fai un nuovo browser_snapshot e usa i riferimenti che mostra.")
+        return clean_ref, el
+
+    def _press(self, ws: _CdpWebSocket, ref: str, *, only_if_free: bool = False) -> tuple[float, float]:
+        """Click in the middle of a control, as a person would."""
+        place = self._evaluate(ws, f"{_PLACE_JS}({_BY_REF_JS}('{ref}'))")
+        if not isinstance(place, dict):
+            raise ValueError(f"L'elemento '{ref}' non è più nella pagina: fai un nuovo browser_snapshot.")
+        x, y = float(place["x"]), float(place["y"])
+        if place["free"] or not only_if_free:
+            ws.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+            ws.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
+            ws.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+        return x, y
+
+    @staticmethod
+    def _key(ws: _CdpWebSocket, name: str, code: int, text: str = "") -> None:
+        key = {"key": name, "code": name, "windowsVirtualKeyCode": code}
+        ws.call("Input.dispatchKeyEvent", {"type": "keyDown", **key, **({"text": text} if text else {})})
+        ws.call("Input.dispatchKeyEvent", {"type": "keyUp", **key})
+
+    def click(self, ref: str, *, policy: ComputerUsePolicy | None = None) -> dict[str, Any]:
         with self._lock:
             ws = self._require_ws()
-            el = self.get_element(clean_ref)
-            if el is None:
-                self.snapshot(policy=policy)
-                el = self.get_element(clean_ref)
-            if el is None:
-                raise ValueError(f"Elemento browser '{clean_ref}' non trovato nello snapshot corrente.")
-
-            # Scroll into view and obtain fresh center coordinates
-            js = f"""
-            (() => {{
-              const n = document.querySelector('[data-prism-ref="{clean_ref}"]');
-              if (!n) return null;
-              n.scrollIntoView({{block: 'center', inline: 'center'}});
-              const r = n.getBoundingClientRect();
-              return {{x: r.left + r.width / 2, y: r.top + r.height / 2}};
-            }})()
-            """
-            pos_res = ws.call("Runtime.evaluate", {"expression": js, "returnByValue": True})
-            pt = (pos_res.get("result") or {}).get("value")
-            if isinstance(pt, dict) and "x" in pt and "y" in pt:
-                cx, cy = float(pt["x"]), float(pt["y"])
-            else:
-                bx = el.get("bbox") or [0, 0, 10, 10]
-                cx, cy = (float(bx[0]) + float(bx[2])) / 2.0, (float(bx[1]) + float(bx[3])) / 2.0
-
-            ws.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
-            ws.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})
-            ws.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})
-            time.sleep(0.25)
+            clean_ref, el = self._known(ref)
+            cx, cy = self._press(ws, clean_ref)
+            self._settle(ws)
             snap = self.snapshot(policy=policy)
             snap["clicked"] = {"ref": clean_ref, "name": el.get("name", ""), "xy": [round(cx, 1), round(cy, 1)]}
             return snap
@@ -1166,41 +1346,73 @@ class BrowserCdpController:
         press_enter: bool = False,
         policy: ComputerUsePolicy | None = None,
     ) -> dict[str, Any]:
-        clean_ref = _validate_ref(ref)
         with self._lock:
             ws = self._require_ws()
-            el = self.get_element(clean_ref)
-            if el is None:
-                self.snapshot(policy=policy)
-                el = self.get_element(clean_ref)
-            if el is None:
-                raise ValueError(f"Campo browser '{clean_ref}' non trovato nello snapshot corrente.")
+            clean_ref, el = self._known(ref)
+            if el.get("tag") == "select":
+                chosen = self._select_option(ws, clean_ref, text, clear=clear)
+                self._settle(ws)
+                snap = self.snapshot(policy=policy)
+                snap["selected"] = {"ref": clean_ref, "option": chosen}
+                return snap
 
-            clear_js = "if ('value' in n) n.value = ''; n.dispatchEvent(new Event('input', {bubbles: true}));" if clear else ""
-            focus_js = f"""
-            (() => {{
-              const n = document.querySelector('[data-prism-ref="{clean_ref}"]');
-              if (!n) return false;
-              n.scrollIntoView({{block: 'center', inline: 'center'}});
-              n.focus();
-              {clear_js}
-              return true;
-            }})()
-            """
-            ok_focus = (ws.call("Runtime.evaluate", {"expression": focus_js, "returnByValue": True}).get("result") or {}).get("value")
-            if not ok_focus:
-                raise RuntimeError(f"Impossibile mettere a fuoco l'elemento '{clean_ref}'.")
-
-            if text:
-                ws.call("Input.insertText", {"text": text})
+            self._press(ws, clean_ref, only_if_free=True)
+            self._settle(ws, react_s=0.2, quiet_s=0.15, max_s=3.0)
+            field = self._evaluate(ws, f"{_READY_TO_TYPE_JS}({_BY_REF_JS}('{clean_ref}'), {json.dumps(text)}, {json.dumps(clear)})")
+            if not isinstance(field, dict):
+                raise RuntimeError(f"Impossibile scrivere nell'elemento '{clean_ref}': fai un nuovo browser_snapshot.")
+            if field.get("problem"):
+                raise ValueError(_TYPING_PROBLEMS[field["problem"]].format(ref=clean_ref, type=field.get("type")))
+            if not field.get("done"):
+                if text:
+                    ws.call("Input.insertText", {"text": text})
+                elif clear and not field.get("empty"):
+                    self._key(ws, "Backspace", 8)
+                self._settle(ws, react_s=1.2 if text else 0.4)  # suggestions take a moment to arrive
             if press_enter:
-                ws.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
-                ws.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
-            time.sleep(0.2)
+                self._key(ws, "Enter", 13, "\r")
+                self._settle(ws)
             snap = self.snapshot(policy=policy)
             masked = mask_sensitive_value(text, is_password=bool(el.get("is_password")), field_hint=str(el.get("name") or ""))
             snap["typed"] = {"ref": clean_ref, "text": masked, "press_enter": press_enter}
             return snap
+
+    @staticmethod
+    def _select_option(ws: _CdpWebSocket, ref: str, wanted: str, *, clear: bool) -> str:
+        """Choose a `<select>` entry by its text, its value, or an unambiguous part of its text."""
+        js = f"""
+        (() => {{
+          const n = {_BY_REF_JS}('{ref}');
+          if (!n || n.tagName !== 'SELECT') return null;
+          const norm = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          const text = o => (o.label || o.text || '').replace(/\\s+/g, ' ').trim();
+          const free = Array.from(n.options).filter(o => !o.disabled && !(o.parentElement.tagName === 'OPTGROUP' && o.parentElement.disabled));
+          const want = norm({json.dumps(wanted)});
+          let hit = null;
+          if (want && !n.disabled) {{
+            hit = free.find(o => norm(text(o)) === want) || free.find(o => norm(o.value) === want);
+            if (!hit) {{
+              const near = free.filter(o => norm(text(o)).includes(want));
+              if (near.length === 1) hit = near[0];
+            }}
+          }}
+          if (!hit) return {{options: free.map(text).slice(0, 60)}};
+          n.scrollIntoView({{block: 'center', inline: 'center'}});
+          n.focus();
+          if (n.multiple && {json.dumps(clear)}) Array.from(n.options).forEach(o => {{ o.selected = false; }});
+          hit.selected = true;
+          n.dispatchEvent(new Event('input', {{bubbles: true}}));
+          n.dispatchEvent(new Event('change', {{bubbles: true}}));
+          return {{chosen: text(hit)}};
+        }})()
+        """
+        res = (ws.call("Runtime.evaluate", {"expression": js, "returnByValue": True}).get("result") or {}).get("value")
+        if not isinstance(res, dict):
+            raise RuntimeError(f"Il menu '{ref}' non è più nella pagina: fai un nuovo browser_snapshot.")
+        if "chosen" not in res:
+            available = ", ".join(str(o) for o in res.get("options") or []) or "nessuna"
+            raise ValueError(f"Nessuna voce unica corrisponde a '{wanted}' nel menu '{ref}'. Voci disponibili: {available}.")
+        return str(res["chosen"])
 
     def scroll(self, direction: str = "down", amount: int = 420, *, policy: ComputerUsePolicy | None = None) -> dict[str, Any]:
         with self._lock:
@@ -1216,10 +1428,10 @@ class BrowserCdpController:
             elif d == "right":
                 dx, dy = abs(int(amount)), 0
             ws.call("Runtime.evaluate", {"expression": f"window.scrollBy({dx}, {dy});"})
-            time.sleep(0.15)
+            self._settle(ws)
             return self.snapshot(policy=policy)
 
-    def extract_text(self, selector: str = "") -> dict[str, Any]:
+    def extract_text(self, selector: str = "", offset: int = 0) -> dict[str, Any]:
         with self._lock:
             ws = self._require_ws()
             if selector.strip():
@@ -1227,14 +1439,17 @@ class BrowserCdpController:
                 expr = f"(() => {{ const n = document.querySelector({safe_sel}); return n ? (n.innerText || n.textContent || '') : ''; }})()"
             else:
                 expr = "document.body ? (document.body.innerText || '') : ''"
-            res = ws.call("Runtime.evaluate", {"expression": expr, "returnByValue": True})
-            txt = str((res.get("result") or {}).get("value") or "").strip()[:10000]
+            whole = str(self._evaluate(ws, expr) or "").strip()
+            start = max(0, offset)
+            txt = whole[start : start + EXTRACT_CHARS]
+            left = len(whole) - start - len(txt)
+            more = f"\n[Mancano {left} caratteri: usa browser_extract con offset={start + len(txt)}]" if left > 0 else ""
             return {
                 "ok": True,
                 "url": self._last_url,
                 "selector": selector,
                 "text": txt,
-                "untrusted_observation": wrap_untrusted_observation(self._last_url or "browser", txt),
+                "untrusted_observation": wrap_untrusted_observation(self._last_url or "browser", txt) + more,
             }
 
     def screenshot(
@@ -1285,8 +1500,15 @@ class BrowserCdpController:
 _WIN_UIA_PS = r"""
 param([int]$Hwnd, [int]$MaxNodes = 160, [int]$MaxDepth = 6)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+# UIA fails silently to load its readers for classic Win32/WinForms controls when PowerShell calls it directly:
+# every control becomes a generic "pane", empty text boxes vanish and passwords are not recognised.
+# Going through reflection loads them. If this ever fails, stop: an empty tree is safer than a visible password.
+$noProviders = New-Object object[] 1
+$noProviders[0] = [Array]::CreateInstance([System.Windows.Automation.ClientSideProviderDescription], 0)
+[void][System.Windows.Automation.ClientSettings].GetMethod('RegisterClientSideProviders').Invoke($null, $noProviders)
 if ($Hwnd -gt 0) {
   $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Hwnd)
 } else {
@@ -1403,6 +1625,19 @@ class DesktopAccessibilityController:
         if os.name == "nt":
             return int(ctypes.windll.user32.GetForegroundWindow())
         return 0
+
+    def window_at(self, x: int, y: int) -> int:
+        """The window a click at this point would really reach, which may be one lying on top."""
+        if os.name != "nt":
+            return 0
+
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        user32 = ctypes.WinDLL("user32")  # Own instance: these signatures must not leak into ctypes.windll.
+        user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [_POINT], ctypes.c_void_p
+        user32.GetAncestor.argtypes, user32.GetAncestor.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
+        return int(user32.GetAncestor(user32.WindowFromPoint(_POINT(int(x), int(y))), 2) or 0)  # GA_ROOT
 
     def get_cursor_pos(self) -> tuple[int, int]:
         if os.name == "nt":
@@ -1914,6 +2149,13 @@ class ComputerUseService:
             self._record_audit("kill_switch", "high" if active else "low", "active" if active else "resumed", {"reason": self._policy.kill_switch_reason})
             return self._policy.to_dict()
 
+    def begin_user_request(self) -> None:
+        """Forget where the agent last left the mouse, so only movements made while it is driving pause it.
+
+        A pause that is already active stays: only the person lifts it.
+        """
+        self.desktop.clear_agent_cursor_tracking()
+
     def _record_audit(self, action: str, risk: str, outcome: str, detail: dict[str, Any] | None = None) -> None:
         entry = {
             "ts": round(time.time(), 3),
@@ -1972,6 +2214,38 @@ class ComputerUseService:
                 meta["click_xy"] = [(bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0]
             return meta
         return {}
+
+    def action_target(self, tool: str, arguments: dict[str, Any]) -> tuple[str, str] | None:
+        """The window or site an action would really reach, as (key, description). None when it cannot be told."""
+        args = arguments or {}
+        if tool.startswith("browser_"):
+            url = urllib.parse.urlsplit(str(args.get("url") or "") if tool == "browser_navigate" else self.browser._last_url)
+            if url.scheme not in ("http", "https") or not url.netloc:
+                return None
+            site = url.netloc.lower().removeprefix("www.")
+            return f"{url.scheme}://{site}", f"il sito {site}"
+        if tool == "desktop_focus_window":
+            window = self.desktop.find_window(
+                hwnd=int(args["hwnd"]) if args.get("hwnd") else None,
+                title=str(args.get("title") or ""),
+                process=str(args.get("process") or ""),
+            )
+        else:
+            if args.get("ref"):
+                box = (self.desktop.get_element(str(args["ref"])) or {}).get("bbox")
+                if not isinstance(box, list) or len(box) != 4:
+                    return None
+                hwnd = self.desktop.window_at(int((box[0] + box[2]) / 2), int((box[1] + box[3]) / 2))
+            elif tool == "desktop_click":
+                if "x" not in args or "y" not in args:
+                    return None
+                hwnd = self.desktop.window_at(int(args["x"]), int(args["y"]))
+            else:
+                hwnd = self.desktop.get_foreground_hwnd()
+            window = self.desktop.find_window(hwnd=hwnd) if hwnd else None
+        if not window or _normalize_proc_name(str(window["process"])) in _SENSITIVE_APPS:
+            return None
+        return f"{window['hwnd']}:{window['pid']}", f"la finestra «{window['title']}»"
 
     def classify(self, tool: str, arguments: dict[str, Any], *, trust_session: bool = False) -> ActionDecision:
         pol = self.get_policy()
@@ -2054,7 +2328,7 @@ class ComputerUseService:
                     policy=pol,
                 )
             elif t == "browser_extract":
-                res = self.browser.extract_text(str(args.get("selector") or ""))
+                res = self.browser.extract_text(str(args.get("selector") or ""), int(args.get("offset") or 0))
             elif t == "browser_screenshot":
                 res = self.browser.screenshot(
                     with_som=bool(args.get("with_som", False)),

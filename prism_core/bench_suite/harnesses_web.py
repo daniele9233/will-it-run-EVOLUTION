@@ -157,7 +157,7 @@ def run_web_cdp_benchmark(
         browser = BrowserCdpController(profile_dir=Path(td) / "prof", artifacts_dir=attempt_dir)
         try:
             browser.start(headless=True, timeout_s=min(20.0, timeout_s))
-            browser.navigate(f"http://127.0.0.1:{port}/", wait_s=0.45)
+            browser.navigate(f"http://127.0.0.1:{port}/")
             ws = browser._require_ws()
 
             def _eval(expr: str) -> Any:

@@ -752,14 +752,35 @@ def repair_and_parse_json(raw: str) -> dict[str, Any] | None:
     text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s*```$", "", text)
 
-    # Extract outermost JSON object if surrounded by prose
+    # Extract outermost JSON object if surrounded by prose, without slicing inside a truncated string literal
     start = text.find("{")
     if start < 0:
         return None
     candidate = text[start:]
-    end = candidate.rfind("}")
-    if end >= 0:
-        candidate = candidate[: end + 1]
+    depth = 0
+    in_str = False
+    esc = False
+    last_top_close = -1
+    for idx, ch in enumerate(candidate):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                last_top_close = idx
+                break
+    if last_top_close >= 0:
+        candidate = candidate[: last_top_close + 1]
 
     # Stage 2: Direct parse
     try:

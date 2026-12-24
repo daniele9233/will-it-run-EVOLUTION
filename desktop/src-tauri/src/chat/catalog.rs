@@ -243,6 +243,49 @@ pub fn runtime(app: &AppHandle) -> Option<PathBuf> {
     ].into_iter().flatten().map(|path| path.join(SERVER)).find(|path| path.is_file())
 }
 
+pub(crate) fn bundled_runtime_for_model(model: &Path) -> Option<PathBuf> {
+    // Models bundled inside a self-contained runtime tree (e.g. `.../muse-glimmer/models/<model>/<file>.gguf`
+    // with sibling `.../muse-glimmer/runtime/llama-server(.exe)`) must run on their matching binary so
+    // custom architectures / vision projectors (like `muse-glimmer-1.5`) never crash on a generic llama-server.
+    for ancestor in model.ancestors().skip(1).take(4) {
+        if ancestor
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("models"))
+        {
+            if let Some(bundle_root) = ancestor.parent() {
+                let candidate = bundle_root.join("runtime").join(SERVER);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    if is_muse_glimmer_15(model) {
+        if let Some(libraries) = configured_model_libraries() {
+            for lib in [libraries.additional, libraries.primary] {
+                if let Some(bundle_root) = lib.parent() {
+                    let candidate = bundle_root.join("runtime").join(SERVER);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn runtime_for_model(app: &AppHandle, model: &Path) -> Option<PathBuf> {
+    if let Some(path) = env::var_os("PRISM_LLAMA_SERVER").map(PathBuf::from) {
+        return (path.is_absolute() && path.is_file()).then_some(path);
+    }
+    if let Some(bundled) = bundled_runtime_for_model(model) {
+        return Some(bundled);
+    }
+    runtime(app)
+}
+
 fn command_on_path(bin: &str) -> bool {
     let Some(paths) = env::var_os("PATH") else { return false };
     let exts: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
@@ -891,4 +934,25 @@ pub fn nvidia_free_vram_mib() -> Option<f64> {
         .lines()
         .filter_map(|ln| ln.trim().parse::<f64>().ok())
         .reduce(f64::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_runtime_prefers_sibling_runtime_dir() {
+        let root = env::temp_dir().join(format!("prism-rt-test-{}", uuid::Uuid::new_v4().simple()));
+        let model_file = root
+            .join("models")
+            .join("Muse-Glimmer-1.5-30B")
+            .join("Muse-Glimmer-1.5-30B-Uncensored-IQ3_S.gguf");
+        let rt_file = root.join("runtime").join(SERVER);
+        fs::create_dir_all(model_file.parent().unwrap()).unwrap();
+        fs::create_dir_all(rt_file.parent().unwrap()).unwrap();
+        fs::write(&model_file, b"GGUF").unwrap();
+        fs::write(&rt_file, b"bin").unwrap();
+        assert_eq!(bundled_runtime_for_model(&model_file), Some(rt_file));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

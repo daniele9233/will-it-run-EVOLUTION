@@ -9,6 +9,7 @@ CAPTCHA human-gate pausing, and Monster Benchmark UI grounding integration.
 from __future__ import annotations
 
 import http.server
+import json
 import os
 import subprocess
 import sys
@@ -66,9 +67,25 @@ _CAPTCHA_HTML = """<!doctype html>
 """
 
 
+_DROPDOWN_HTML = """<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Richiesta assistenza</title></head>
+<body>
+  <label>Nome <input name="nome"></label>
+  <label>Reparto <select name="reparto" id="reparto" onchange="document.getElementById('log').textContent += 'cambiato:' + this.value + ';'">
+    <option value="">Scegli<option value="vendite">Vendite<option value="ut">Ufficio tecnico
+    <option value="ut2">Ufficio tecnico esterno<option value="mag" disabled>Magazzino</select></label>
+  <label for="taglia">Taglia</label>
+  <select id="taglia"><option value="S">Piccola</option><option value="L">Grande</option></select>
+  <label>Turni <select id="turni" multiple><option>Mattina<option>Sera<option>Notte</select></label>
+  <button type="button" onclick="document.getElementById('log').textContent += 'nome=' + document.querySelector('[name=nome]').value + ';'">Mostra</button>
+  <div id="log"></div>
+</body></html>
+"""
+
+
 class _TestHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
-        body = _CAPTCHA_HTML if self.path.startswith("/captcha") else _TEST_HTML
+        body = _CAPTCHA_HTML if self.path.startswith("/captcha") else _DROPDOWN_HTML if self.path.startswith("/menu") else _TEST_HTML
         raw = body.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -266,6 +283,58 @@ class TestComputerUse2(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_real_windows_text_boxes_are_listed_and_passwords_stay_hidden(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Test Windows UI Automation specifico per Windows.")
+        win_title = "PrismCU2TextBoxes"
+        secret = "segreto-prova-1"
+        ps_win = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$f = New-Object System.Windows.Forms.Form; "
+            f"$f.Text = '{win_title}'; $f.Width = 420; $f.Height = 260; $f.StartPosition = 'Manual'; $f.Left = 80; $f.Top = 80; $f.TopMost = $true; "
+            "function Add-Control($type, $text, $x, $y) { $c = New-Object \"System.Windows.Forms.$type\"; "
+            "$c.Text = $text; $c.Left = $x; $c.Top = $y; $c.Width = 110; $f.Controls.Add($c); $c }; "
+            "[void](Add-Control Label 'Cliente' 20 20); [void](Add-Control TextBox '' 150 20); "
+            "[void](Add-Control Label ('Quantit' + [char]0xE0) 20 60); [void](Add-Control TextBox '12' 150 60); "
+            f"[void](Add-Control Label 'Codice' 20 100); $p = Add-Control TextBox '{secret}' 150 100; $p.UseSystemPasswordChar = $true; "
+            "[void](Add-Control Button 'Registra' 150 150); "
+            "$t = New-Object System.Windows.Forms.Timer; $t.Interval = 18000; $t.Add_Tick({ $f.Close() }); $t.Start(); "
+            "[void]$f.ShowDialog()"
+        )
+        with tempfile.TemporaryDirectory(prefix="prism_cu2_boxes_") as td:
+            svc = ComputerUseService(data_dir=Path(td))
+            win_proc = subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_win],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            try:
+                found = None
+                deadline = time.monotonic() + 8.0
+                while found is None and time.monotonic() < deadline:
+                    found = svc.desktop.find_window(title=win_title)
+                    time.sleep(0.2)
+                assert found is not None, "Finestra di test non rilevata."
+                snap = svc.desktop.snapshot_window(hwnd=found["hwnd"], policy=svc.get_policy())
+                button = next(e for e in snap["elements"] if e["name"] == "Registra")["bbox"]
+                under_button = svc.desktop.window_at(int((button[0] + button[2]) / 2), int((button[1] + button[3]) / 2))
+            finally:
+                win_proc.terminate()
+                win_proc.wait(timeout=5)
+
+        self.assertEqual(under_button, found["hwnd"])
+        by_kind = {(e["role"], e["name"]): e for e in snap["elements"]}
+        self.assertIn(("edit", "Cliente"), by_kind, snap["compact_tree"])
+        empty_box, label = by_kind[("edit", "Cliente")], by_kind[("text", "Cliente")]
+        self.assertEqual(empty_box["value"], "")
+        self.assertGreaterEqual(empty_box["bbox"][0], label["bbox"][2])
+        self.assertEqual(by_kind[("edit", "Quantità")]["value"], "12")
+        self.assertIn(("button", "Registra"), by_kind)
+        self.assertTrue(by_kind[("edit", "Codice")]["is_password"])
+        self.assertNotIn(secret, json.dumps(snap))
+
     def test_real_windows_desktop_uia_capture_and_focus_lock(self) -> None:
         if os.name != "nt":
             self.skipTest("Test Windows UI Automation specifico per Windows.")
@@ -402,6 +471,87 @@ class TestComputerUse2(unittest.TestCase):
                 svc.browser.stop()
                 server.shutdown()
                 server.server_close()
+
+    def test_real_cdp_picks_dropdown_options_without_touching_other_fields(self) -> None:
+        if not discover_chromium_browser()["available"]:
+            self.skipTest("Nessun browser Chromium installato su questa macchina.")
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TestHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory(prefix="prism_cu2_menu_") as td:
+            svc = ComputerUseService(data_dir=Path(td))
+            svc.update_policy({"mode": "trusted_session", "allowed_domains": ["127.0.0.1"]})
+
+            def run(tool: str, **args: object) -> dict:
+                return svc.execute_tool(tool, args, approved=True, trust_session=True)
+
+            def value(expr: str) -> object:
+                res = svc.browser._require_ws().call("Runtime.evaluate", {"expression": expr, "returnByValue": True})
+                return res["result"].get("value")
+
+            try:
+                svc.browser.start(headless=True)
+                nav = run("browser_navigate", url=f"http://127.0.0.1:{server.server_address[1]}/menu")
+                els = {e["name"]: e for e in nav["elements"]}
+                # The model sees the field label and what can be chosen, not one run-on name.
+                self.assertIn("Reparto", els)
+                self.assertIn("Taglia", els)
+                self.assertIn("Nome", els)
+                self.assertEqual(els["Reparto"]["options"], ["Scegli", "Vendite", "Ufficio tecnico", "Ufficio tecnico esterno"])
+                self.assertIn("Vendite | Ufficio tecnico", nav["compact_tree"])
+
+                self.assertTrue(run("browser_type", ref=els["Nome"]["ref"], text="Giada Ferri")["ok"])
+                picked = run("browser_type", ref=els["Reparto"]["ref"], text="ufficio  TECNICO")
+                self.assertTrue(picked["ok"], picked)
+                self.assertEqual(value("document.getElementById('reparto').value"), "ut")
+                self.assertEqual(value("document.querySelector('[name=nome]').value"), "Giada Ferri")
+                self.assertIn('val="Ufficio tecnico"', picked["compact_tree"])
+                self.assertEqual(value("document.getElementById('log').textContent"), "cambiato:ut;")
+
+                # By option value, by an unambiguous part of the text, and after opening the menu with a click.
+                self.assertTrue(run("browser_type", ref=els["Taglia"]["ref"], text="L")["ok"])
+                self.assertEqual(value("document.getElementById('taglia').value"), "L")
+                self.assertTrue(run("browser_click", ref=els["Reparto"]["ref"])["ok"])
+                self.assertTrue(run("browser_type", ref=els["Reparto"]["ref"], text="esterno")["ok"])
+                self.assertEqual(value("document.getElementById('reparto').value"), "ut2")
+
+                # Unknown, ambiguous or disabled entries change nothing and list the real choices.
+                for bad in ("Contabilità", "ufficio", "Magazzino", ""):
+                    miss = run("browser_type", ref=els["Reparto"]["ref"], text=bad)
+                    self.assertFalse(miss["ok"], bad)
+                    self.assertIn("Vendite", miss["error"])
+                self.assertEqual(value("document.getElementById('reparto').value"), "ut2")
+                self.assertEqual(value("document.querySelector('[name=nome]').value"), "Giada Ferri")
+
+                # Multiple choice: clear=false adds to the selection.
+                run("browser_type", ref=els["Turni"]["ref"], text="Mattina")
+                run("browser_type", ref=els["Turni"]["ref"], text="Notte", clear=False)
+                self.assertEqual(value("[...document.getElementById('turni').selectedOptions].map(o => o.text.trim()).join()"), "Mattina,Notte")
+            finally:
+                svc.browser.stop()
+                server.shutdown()
+                server.server_close()
+
+    def test_mouse_pause_only_counts_movements_during_the_request(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="prism_cu2_mouse_") as td:
+            svc = ComputerUseService(data_dir=Path(td))
+            svc.update_policy({"mode": "trusted_session"})
+            pos = [500, 500]
+            svc.desktop.get_cursor_pos = lambda: (pos[0], pos[1])  # type: ignore[method-assign]
+            if os.name != "nt":
+                self.skipTest("Il rilevamento del mouse riguarda solo Windows.")
+
+            # Click left behind by an earlier request, then the person used the computer normally.
+            svc.desktop._last_agent_cursor = (100, 100)
+            svc.begin_user_request()
+            svc.classify("desktop_click", {"x": 10, "y": 10}, trust_session=True)
+            self.assertFalse(svc.get_policy().kill_switch_active)
+
+            # Moving the mouse while the agent is driving still pauses it...
+            svc.desktop._last_agent_cursor = (100, 100)
+            self.assertTrue(svc.classify("desktop_click", {"x": 10, "y": 10}, trust_session=True).hard_blocked)
+            # ...and only the person lifts that pause: a new request does not.
+            svc.begin_user_request()
+            self.assertTrue(svc.get_policy().kill_switch_active)
 
     def test_bench_suite_ui_grounding_with_som_and_compact_tree(self) -> None:
         spec = {
