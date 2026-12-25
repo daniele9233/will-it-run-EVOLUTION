@@ -79,6 +79,7 @@ L'elenco completo è nel [changelog](../CHANGELOG.md).
 - **Blocchi, nell'app vera:** motore congelato a metà risposta, riacceso da solo dopo circa un minuto e risposta completata; testo che si ripeteva, tagliato e ripreso.
 - **Testi ripetitivi ma giusti** (scacchiera, 120 righe CSV, matrice, 60 righe SQL): quattro su quattro interi, nessun taglio.
 - **Riga di attività:** in tutte le prove in chat nessun istante di lavoro senza la riga.
+- **Versione installata dall'installer**, provata prima di pubblicarla: file di testo, documento Word, foglio Excel e programma Python creati ed eseguiti con il Python e il motore inclusi; chat e memoria di una 0.7.2 ritrovate identiche. La prova ha fatto emergere due difetti, corretti in questa versione.
 - **Mappa del codice:** 11 risposte giuste su 12 domande con la mappa, 6 senza. Una prova per domanda.
 
 ## Limiti noti
