@@ -1,5 +1,7 @@
 # Handoff Prism Studio 3D v0.5.0
 
+> Nota storica del flusso FreeCAD (17–18 dicembre 2026). Per lo stato attuale vedi [`PRISM_HANDOFF.md`](PRISM_HANDOFF.md) e [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md).
+
 ## Aggiornamento del 18 dicembre 2026
 
 La skill integrata **Facciata architettonica da riferimento** misura i profili dei singoli archi rispetto al cornicione. Il modello può indicare la quota della sommità come frazione dell'altezza della parete. Prism la converte nella quota d'imposta usata da FreeCAD. Il piano può anche specificare la profondità reale delle nicchie, i riquadri, i getti a conchiglia e gli elementi di contesto. La seconda richiesta di generazione, se il JSON non è valido, conserva le immagini e le istruzioni originali.

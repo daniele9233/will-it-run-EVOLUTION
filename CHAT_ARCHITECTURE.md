@@ -1,33 +1,52 @@
 # Chat locale di Prism
 
-La sezione Chat di Prism usa React per l’interfaccia, Tauri per le operazioni native e `llama-server` per l’inferenza. È un’app indipendente con identificatore `com.kikkoderiso.prism`.
+Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato al 25 dicembre 2026. Per il quadro completo vedi [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 | Componente | Responsabilità |
 | --- | --- |
-| React | Selezione del modello, conversazione in memoria, invio e stop, visualizzazione in streaming. |
-| Catalogo Rust | Ricerca ricorsiva dei GGUF e risoluzione dei file all’interno della libreria. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
-| Gestore Rust | Avvio su richiesta, cambio modello, arresto del processo figlio e inoltro dello streaming via canale Tauri. |
-| Runtime `llama-server` | Caricamento e inferenza. Il servizio comunica con Rust su loopback, su una porta temporanea con credenziale generata per l’avvio. |
+| React (`LocalChat.tsx`, `lib/chat.ts`) | Selezione del modello, conversazioni, allegati, invio e stop, testo in arrivo in diretta. |
+| Catalogo Rust (`chat/catalog.rs`) | Ricerca dei GGUF nella libreria e riconoscimento di visione, livelli e contesto massimo. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
+| Gestore Rust (`chat/runtime.rs`, `chat/mod.rs`) | Avvio su richiesta, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (regolabile). |
+| Runtime | `llama-server`, `Strata` o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
+| Sidecar Python | Agente con strumenti, memoria automatica, mappa del codice, documenti, browser. |
 
-## Percorsi e configurazione
+## Due strade per una risposta
 
-Il catalogo usa la cartella selezionata in Chat, `PRISM_MODELS_DIR` se impostata o la cartella `models` nei dati applicativi. Su questo PC rileva anche `D:\Models` come percorso predefinito. Il runtime si cerca tramite `PRISM_LLAMA_SERVER`, nei dati applicativi locali, nelle risorse Tauri o nella cartella `runtime` accanto all’eseguibile. Su questo PC può usare il runtime già presente in `D:\Models\llama.cpp\runtime-b13145`. Su macOS il binario previsto è `llama-server`, mentre su Windows è `llama-server.exe`. Le librerie del runtime viaggiano nella stessa cartella del binario.
+1. **Chat semplice.** Senza cartella di progetto Prism invia i messaggi direttamente al runtime (`chat_send`).
+2. **Agente.** Con una cartella di progetto, un modello cloud, Blender o una richiesta che riguarda il browser o il computer, il turno passa a `prism_core/agent.py` (`/v1/agent/turn`), che può leggere e scrivere file, usare la mappa del codice, creare documenti e navigare. Le azioni che non si possono annullare chiedono conferma.
 
-I pesi risiedono fuori dalla cartella d'installazione. La chat usa un modello alla volta e un contesto di 4096 token. Il catalogo segnala la visione quando trova un proiettore GGUF associato al modello. I video sono inviati come tre fotogrammi senza audio. L'architettura e la quantizzazione dei pesi determinano la compatibilità con il runtime configurato.
+In entrambi i casi il messaggio della persona viene salvato subito nella memoria del progetto.
 
-Per modelli con un engine dedicato, come i file Qwen4 PLE, la sezione **Runtime del modello** collega un server locale che espone `/v1/models` e `/v1/chat/completions`. Il server va avviato con gli strumenti del suo engine. La chat abilita gli allegati visivi quando il server dichiara il supporto alle immagini. Il monitor aggiorna la velocità durante lo streaming quando il server pubblica il conteggio e i tempi dei token. Con i soli dati di utilizzo finali mostra una media a fine risposta.
+## Dove cerca i modelli
 
-## Monitor e contesto
+Nell'ordine: la cartella scelta in Chat, `PRISM_MODELS_DIR`, le librerie indicate in `model-libraries.json` accanto all'eseguibile, una cartella `models` accanto all'eseguibile, `D:\Models` se esiste (Windows), la cartella `models` nei dati dell'app. I modelli stanno sempre fuori dalla cartella d'installazione.
 
-Il selettore usa la velocità di generazione misurata durante la risposta e conserva l'ultima misura per modello e runtime. Su questo PC il riferimento iniziale di Inkling è la misura di 111,9 tok/s. Per Qwen4 Fast e Strata sono disponibili le stime dei preset di Will It Run per la RTX 4080 SUPER. Per gli altri modelli il valore compare con la prima misura. Il monitor riceve i tempi e il conteggio dei token direttamente da llama-server. Il segnale avanza durante caricamento e generazione.
+## Dove cerca `llama-server`
 
-La chat aggiorna automaticamente l'elenco di sottocartelle e file del progetto selezionato e lo include nel contesto di ogni messaggio. Il selettore dei file permette di aggiungere anche il contenuto dei file di testo. Con **GitHub**, l'app usa GitHub CLI per accedere tramite il browser e mostra i repository accessibili all'account, compresi quelli privati. La preview HTML permette di preparare bozze, allegati e file da una cartella locale. L'app desktop esegue l'inferenza e accede a GitHub e Blender MCP.
+Nell'ordine: `PRISM_LLAMA_SERVER`, il runtime che accompagna quel modello, una cartella `runtime` accanto a `models`, nei dati dell'app, nelle risorse dell'app (è il caso dell'installer), accanto all'eseguibile, e per ultimo le build in `D:\Models\llama.cpp`. Le librerie del runtime viaggiano nella stessa cartella del binario.
 
-Con Blender MCP collegato, Prism legge la scena a ogni invio e la inoltra come contesto a qualsiasi modello eseguibile dalla chat. È possibile usare il socket dell'add-on locale sulla porta 9876 o un endpoint MCP Streamable HTTP su loopback. Per applicare una modifica, l'utente apre lo script Python proposto dal modello e lo invia a Blender con il pulsante di esecuzione.
+Un modello che ha bisogno di un altro motore si collega da **Runtime del modello**: basta un server locale compatibile con OpenAI (`/v1/models` e `/v1/chat/completions`).
 
-## Distribuzione futura su GitHub
+## Contesto
 
-1. Pubblicare artefatti per piattaforma. Windows x64 può avere un runtime CPU di base e un runtime CUDA facoltativo. La build macOS per Apple Silicon può portare il runtime Metal. La UI e il contratto della chat rimangono condivisi.
-2. Separare le versioni dell’app e dei runtime con un manifest per piattaforma che riporti versione, dimensioni e SHA-256. Il pacchetto completo può includere il runtime nelle risorse Tauri. Un pacchetto più piccolo può installarlo al primo avvio, verificando l’archivio prima di attivarlo e conservando la versione già funzionante in caso di errore.
-3. Riutilizzare il catalogo locale dopo il download dei modelli. Il flusso di prima configurazione può scegliere la libreria, mostrare spazio e licenza, riprendere i download interrotti e aggiungere i pesi verificati al catalogo. App e modelli possono essere aggiornati separatamente.
-4. Verificare su CI Windows e macOS con un piccolo modello dedicato al test. Aggiungere prove su macchine reali per CUDA e Metal e la firma/notarizzazione per gli artefatti di distribuzione.
+- Finestra da `8K` a `128K`, `128K` come partenza. `llama-server` sceglie quanti livelli mettere sulla scheda grafica (`--fit on`) e usa la KV-cache `q8_0`. Con un server esterno il limite è 32K.
+- Risposte fino a 8192 token; 4096 con un server esterno.
+- Ordine fisso del prompt: istruzioni, memoria stabile del progetto, conversazione, e in coda ciò che cambia a ogni turno (allegati, ricordi ritrovati). Così il runtime riusa la parte già letta.
+- Quando la conversazione supera la finestra, la parte vecchia esce e resta nella memoria del progetto. Nell'agente la parte vecchia viene riassunta e il lavoro prosegue.
+- Le immagini usano il proiettore `mmproj`, caricato solo quando serve. I video diventano tre fotogrammi, senza audio.
+
+## Velocità mostrata
+
+Il selettore mostra solo velocità misurate durante una risposta, conservate per modello e runtime. Un modello mai provato non mostra un numero. Con `llama-server` tempi e conteggi arrivano dal runtime durante la generazione; con un server che dà solo i totali, la media compare a fine risposta.
+
+## Progetti, GitHub e Blender
+
+L'elenco di file e cartelle del progetto si aggiorna a ogni messaggio. **GitHub** usa GitHub CLI, che apre l'accesso nel browser; Prism non legge il token. **Blender** si collega da solo (`127.0.0.1:9876`) oppure lavora senza finestra.
+
+L'anteprima HTML serve a guardare l'interfaccia: modelli, GitHub, Blender e memoria funzionano solo nell'app desktop.
+
+## Distribuzione
+
+- **Windows x64: fatto.** `installer/build_windows.py` crea un unico `-setup.exe` con app, Python, librerie e `llama-server` (NVIDIA, processore e, se indicata, la build Vulkan per AMD e Intel Arc). L'installer non è ancora firmato né pubblicato.
+- **macOS Apple Silicon: da fare.** Il codice è predisposto, ma mancano runtime Metal, pacchetto, firma e una prova su un Mac.
+- **Da fare per entrambi:** verifica automatica a ogni modifica con un modello piccolo e aggiornamento separato di app e runtime.

@@ -19,7 +19,7 @@ Il sottosistema `memory_engine/` implementa un'architettura neuro-simbolica loca
          -> [Block 3: Retrieved Memory (volatile, in coda prima della query)]
            -> [USER_QUERY]
    ```
-   Nessun timestamp dinamico o blocco volatile viene inserito prima di Block 0–2. Inoltre la **Window-Echo Deduplication** rimuove da Block 3 i turni già presenti in Block 2, portando il KV-Cache Prefix Hit Rate all'**82.3%** con **0.0%** invalidazione di Block 0+1.
+   Nessun timestamp dinamico o blocco volatile viene inserito prima di Block 0–2. Inoltre la **Window-Echo Deduplication** rimuove da Block 3 i turni già presenti in Block 2, portando il KV-Cache Prefix Hit Rate all'**80.5%** (25 dicembre 2026, suite 6) con **0.0%** invalidazione di Block 0+1.
 
 2. **Task State Anchor (`ACTIVE_TASK_STATE`) — Anti-Deriva:**
    Gestito in [`memory_engine/task_state.py`](../memory_engine/task_state.py), mantiene un blocco compatto e canonico che sopravvive a decine di turni di digressione:
@@ -57,7 +57,7 @@ Tutte le architetture implementano `BaseMemorySystem` ([`memory_engine/base.py`]
 
 ---
 
-## 3. Le 4 Architetture Implementate
+## 3. I 4 motori (in uso c'è solo `hybrid_bc`)
 
 ### Sistema A — Virtual Context Manager (`system_a_vcm.py`)
 Architettura a 3 tier ispirata a OS/MemGPT:
@@ -107,18 +107,35 @@ I 3 pilastri esclusivi di **Sistema D+**:
 
 ---
 
-## 4. Riprodurre Benchmark e Torture Suite
+## 4. Quanto costa e quanto è precisa
+
+Misure del 25 dicembre 2026, 65 turni, massimo 1024 token (`benchmark_memory.py`), sullo stesso PC:
+
+| | `system_a` | `system_b` | `system_c` | `hybrid_bc` |
+| :--- | :---: | :---: | :---: | :---: |
+| Risposte corrette | 100% | 100% | 90% | **100%** |
+| Contesti lunghi, scena 3D (`benchmark_ultra_long.py`) | 91,2% | 100% | 75% | **100%** |
+| Contesti lunghi, codice (`benchmark_ultra_long.py`) | 81,2% | 87,5% | 81,2% | **100%** |
+| Tempo medio di ricerca | 3,8 ms | 2,0 ms | 7,2 ms | 111 ms |
+| Token aggiunti in media | 848 | 935 | 502 | 712 |
+
+`hybrid_bc` è l'unico sempre corretto e costa circa un decimo di secondo per messaggio: è il tempo dei due modelli di ricerca per significato sul processore. Senza quei modelli la ricerca scende a 2–3 ms, ma le domande fatte con parole diverse da quelle dette trovano risposta nel 60% dei casi invece che nel 100%. La v0.7.2, rimisurata lo stesso giorno, impiegava 130 ms: i valori più bassi scritti in passato non sono confrontabili.
+
+---
+
+## 5. Riprodurre Benchmark e Torture Suite
 
 ```bash
 # Test unitari & integrazione memoria (116 test su 5 file)
 python -m pytest memory_engine/tests/ -v
 
-# Benchmark comparativo 65 turni (A vs B vs C vs D+)
+# Benchmark comparativo 65 turni (4 motori)
 python benchmark_memory.py
 
 # Benchmark contesti ultra-lunghi (Blender 3D 22.5K tok + Codebase 52.6K tok)
 python benchmark_ultra_long.py
 
-# 6 Torture Suite estreme Sistema D+ (157K overflow, 5-domain paraphrases, cold kill/restart, concurrency, 3-project KV-Cache)
+# 6 prove estreme (157K overflow, 5-domain paraphrases, cold kill/restart, concurrency, 3-project KV-Cache, modello sulla GPU)
+# --skip-live-llm salta la suite 4, che richiede llama-server e un modello GGUF
 python stress_suite_d_plus.py
 ```

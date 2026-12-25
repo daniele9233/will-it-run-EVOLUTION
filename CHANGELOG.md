@@ -8,7 +8,16 @@
 - **Memoria più pulita.** Un messaggio salvato due volte resta uno solo, le spiegazioni del modello non riempiono più il grafo di pezzi di frase, e date, preferenze e scelte dette in modo normale ("la consegna è il 15 gennaio") compaiono fra le cose ricordate. Al riavvio la chat ritrova subito la memoria del suo progetto.
 - **Si può cambiare idea con parole proprie.** "Abbiamo deciso di passare da PostgreSQL a MySQL", "meglio MySQL invece di PostgreSQL" o "porta aggiornata a 8443" sostituiscono davvero la scelta vecchia, anche dentro le regole già salvate. Per date e importi il modello sa quale frase è la più recente. Domande, ipotesi e frasi come "non usare MySQL" non cambiano nulla, e il modello non può annullare una scelta della persona.
 - **Rimosso Goldfish EGM**, con le rotte `/v1/egm/*` e il suo pannello.
-- **Installer Windows** per utente, con Python, librerie e `llama-server` (CPU e Vulkan) già dentro.
+- **Installer Windows** per utente (`installer/build_windows.py`), con Python, librerie e `llama-server` per NVIDIA, AMD, Intel Arc e solo processore già dentro: su un altro PC resta da scaricare solo un modello.
+- **Lavori lunghi senza perdere il filo (`agent.py`).** Quando il contesto sta per riempirsi l'agente riassume la parte vecchia e continua, tenendo parola per parola la richiesta. Le risposte tagliate vengono continuate invece di passare per finite; se non si riesce, Prism lo dice e «continua» riprende da lì. I turni lunghi non vengono più interrotti.
+- **Documenti Word e PDF nativi (`documents.py`, `docx_export.py`, `pdf_export.py`).** Copertina, indice cliccabile, numeri di pagina e tabelle intere. Un documento lungo si scrive a pezzi (`append`) e conserva il nome richiesto.
+- **Niente file letti per finta (`file_claims.py`).** Se la risposta dice di aver letto un file mai aperto, il modello viene rimandato a leggerlo; se insiste, la risposta porta un avviso.
+- **Meno conferme, più rimedi (`file_copies.py`).** Le modifiche ai file del progetto procedono da sole perché prima se ne salva una copia ripristinabile. Una sola conferma per sito in ogni richiesta; eliminazioni, credenziali, PowerShell e azioni critiche chiedono sempre.
+- **Browser affidabile (`computer_use.py`).** Parte da frasi normali come "vai sul browser e cerca". Riferimenti stabili ai controlli, moduli con suggerimenti, calendari, finestre di dialogo, avvisi dei cookie e risultati in ritardo.
+- **Studio 3D.** Video di anteprima con camera animata, storyboard e controllo delle collisioni (`studio3d_previs.py`); correzione automatica degli script scritti per versioni vecchie di Blender; la parte visiva del modello si carica anche per le immagini del progetto.
+- **Correzioni alla documentazione.** Comandi IPC (36, non 40), prove del benchmark (32, non 26), nomi veri degli strumenti dell'agente, misure della memoria rifatte, spiegato che cosa serve all'exe pubblicato.
+
+Verifiche: 547 test Python, 66 Vitest e 13 Rust superati; TypeScript ed ESLint senza errori.
 
 ## v0.7.2 · 20 dicembre 2026
 

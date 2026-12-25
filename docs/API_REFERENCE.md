@@ -79,12 +79,24 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`pr
 ### Tools & Agentic Loop (con Approval Gate)
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` | `/v1/tools/schemas` | Schema JSON dei tool confinati al workspace (inclusi `sculta_spec`/`sculta_eval`, `bob_spec`/`bob_eval`, `photoreal_3d_build`) e relativo livello di rischio |
+| `GET` | `/v1/tools/schemas` | Schema JSON dei tool dell'agente e relativo livello di rischio (elenco qui sotto) |
 | `POST` | `/v1/tools/execute` | Esecuzione diretta di un singolo tool confinato al workspace |
-| `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi su `awaiting_approval` per tool rischiosi) |
+| `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi con `status: "approval_required"` per tool rischiosi) |
 | `POST` | `/v1/agent/resume` | Riprende un turno sospeso dopo decisione utente (`approved: true/false`) |
 | `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata |
 | `POST` | `/v1/agent/cancel/{progress_id}` | Interrompe il turno attivo prima del successivo passo agente |
+
+**Strumenti dell'agente (37).** I primi quattro gruppi sono sempre disponibili quando c'è una cartella di progetto; gli altri si accendono da soli quando la richiesta li riguarda.
+
+| Gruppo | Strumenti |
+| :--- | :--- |
+| File | `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_file`, `restore_file` |
+| Codice | `find_code` (mappa del codice), `grep`, `run_python`, `run_tests`, `git`, `powershell` |
+| Documenti | `export_pdf`, `export_docx` |
+| Memoria | `memory_recall`, `memory_remember` |
+| 3D | `blender_scene_info`, `blender_execute`, `bob_spec`, `bob_eval`, `sculta_spec`, `sculta_eval`, `photoreal_3d_build` |
+| Browser | `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_scroll`, `browser_extract`, `browser_screenshot` |
+| Desktop | `desktop_list_windows`, `desktop_snapshot`, `desktop_focus_window`, `desktop_click`, `desktop_type`, `desktop_hotkey`, `desktop_screenshot` |
 
 ### Blender MCP Universale & Headless + Visual Review
 | Metodo | Endpoint | Descrizione |
@@ -115,7 +127,7 @@ Montato su `/v1/studio3d/*` da [`prism_core/routes.py`](../prism_core/routes.py)
 | `POST` | `/v1/studio3d/runtimes/jobs/{job_id}/cancel` | Annulla un'installazione runtime in corso e termina il processo figlio |
 | `DELETE` | `/v1/studio3d/runtimes/{pack_id}` | Rimuove il runtime isolato dal disco liberando spazio |
 | `GET` | `/v1/studio3d/projects` | Elenca i progetti Studio 3D persistiti (`limit` opzionale, default `20`) |
-| `POST` | `/v1/studio3d/plan` | Genera il piano DAG strutturato (stile, modalità Sculpting/Box Modeling/CAD, skill e contesto da `Sistema D+`) |
+| `POST` | `/v1/studio3d/plan` | Genera il piano DAG strutturato (stile, modalità Sculpting/Box Modeling/CAD, skill e contesto dalla memoria del progetto) |
 | `POST` | `/v1/studio3d/projects/{project_id}/critique` | Esegue il **Vision Critic** multi-vista (limite `MAX_CRITIC_PASSES = 2`) con scaricamento automatico del VLM |
 | `POST` | `/v1/studio3d/projects/{project_id}/apply_patch` | Applica una patch correttiva mirata generata dal Vision Critic preservando gli step precedenti |
 | `POST` | `/v1/studio3d/cad/build` | Costruzione CAD parametrica pure-Rust con **SolidCraft** a **0 GiB VRAM** (`uses_gpu=false`) + handoff `.glb`/`.step`/`.stl` |
@@ -160,7 +172,8 @@ Montato su `/v1/computer/*` da [`prism_core/routes.py`](../prism_core/routes.py)
 | `POST` | `/v1/cad3d/rerender` | Crea una revisione con le mesh esistenti e aggiorna stile, inquadratura, luce e terreno |
 | `GET` | `/v1/cad3d/geometry` | Recupera lo script di una scena preparata dall'agente |
 | `GET` | `/v1/cad3d/preview` | Recupera il render principale, le quattro viste o il GLB per WebGL |
-| `POST` | `/v1/cad3d/open` / `/v1/cad3d/export` | Apre la scena o la cartella e salva il GLB nel percorso scelto dall'utente |
+| `POST` | `/v1/cad3d/open` | Apre la scena in Blender o la sua cartella |
+| `POST` | `/v1/cad3d/export` | Salva il GLB nel percorso scelto dall'utente |
 | `POST` | `/v1/cad3d/cancel/{key}` | Annulla l'operazione identificata da `key` e termina l'eventuale processo di rendering o CAD |
 
 Il frontend usa `core_request`. Gli script possono aggiungere solidi a ruoli PBR mediante
@@ -226,7 +239,7 @@ o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
 
 ---
 
-## 3. Comandi IPC Rust / Tauri (40 comandi)
+## 3. Comandi IPC Rust / Tauri (36 comandi)
 
 Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs):
 

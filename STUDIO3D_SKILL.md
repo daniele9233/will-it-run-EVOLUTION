@@ -161,10 +161,14 @@ In caso di errore: `{"event":"error","stage":"...","code":"VRAM_INSUFFICIENT|CAN
   - Implementare `StudioRuntimeManager` (venv `uv` isolati + Disk-Safety Gate 15 GiB + UI consenso licenze).
   - Integrare `MapAnything` (`facebook/map-anything-apache`, CUDA + macOS MPS) con conversione camere OpenCV → Blender.
   - Integrare `Hunyuan3D-2.1` dietro `MeshGenAdapter` con esecuzione rigorosamente **2-stage** (Shape → exit → Paint con CPU offload) per stare nei 16 GiB VRAM senza spill DDR.
-- **Milestone 4 (`UniRig` + Regia Autonoma + Sistema D+):**
+- **Milestone 4 (`UniRig` + Regia Autonoma + memoria automatica):**
   - Integrare `UniRig` (Py 3.11 + `spconv` + fallback SDPA per Windows) e fallback Rigify su macOS.
   - Aggiungere `THREE.SkeletonHelper` e preview animazioni activity-gated nel viewport.
-  - Collegare Sistema D+ (memoria preferenze/progetti 3D) e Vision Critic (max 2 passaggi di auto-correzione visiva con `chat_unload` tra un passaggio e l'altro).
+  - Collegare la memoria automatica (preferenze e progetti 3D) e Vision Critic (max 2 passaggi di auto-correzione visiva con `chat_unload` tra un passaggio e l'altro).
+- **Dopo la Milestone 4 (video di anteprima, `prism_core/studio3d_previs.py`):**
+  - Quando la richiesta parla di camera animata, FPV o storyboard, consegnare `.mp4`, sequenze RGB / profondità / normali, traiettoria `.json` e tavola delle inquadrature.
+  - Eseguire tutto dentro lo stesso GPU Lease e controllare su ogni fotogramma che la camera non attraversi gli oggetti.
+  - I due `.mp4` richiedono FFmpeg (`PRISM_FFMPEG`, `PATH` o cartelle comuni). Senza FFmpeg non vengono creati; le immagini e gli altri file sì.
 
 ---
 

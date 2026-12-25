@@ -13,8 +13,8 @@ Run all checks before building the native binary:
 
 1. Rebuild Italian locale if `desktop/src/locales/it.txt` was touched:
    `python -X utf8 scripts/build_locale.py`
-2. Run Python tests (Sistema D+ & Prism Core):
-   `python -m pytest memory_engine/tests/ prism_core/tests/ -v`
+2. Run Python tests (memory, Prism Core & installer):
+   `python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v`
 3. Run TypeScript, ESLint, Vitest, and Vite checks:
    `npm --prefix desktop run typecheck`
    `npm --prefix desktop run lint`
@@ -47,3 +47,14 @@ cmd /c D:\Kikkoderiso-Preview\.build\build-chat.cmd
 5. Wait ~3 seconds and verify:
    - `Get-Process -Name KikkoderisoPrism` shows an active PID & `MainWindowTitle`.
    - `Get-Process -Name llama-server` count is `0` (no orphaned servers).
+
+## 5. Complete Windows Installer
+The loose `KikkoderisoPrism.exe` runs the Python code of the repository it sits in; it is not enough on another PC. For a PC with nothing installed build the installer, which carries its own engine, Python and `llama-server`:
+
+```bat
+python installer/build_windows.py --runtime <llama.cpp folder> --vulkan <llama.cpp Vulkan folder> --embeddings <multilingual-e5-small folder>
+```
+
+- The script downloads nothing. The result is one `-setup.exe` in `release/installer/`.
+- An installed Prism ignores the repository: any change to Python, TypeScript or Rust needs a new installer.
+- Publishing a release or a tag needs the owner's explicit approval.

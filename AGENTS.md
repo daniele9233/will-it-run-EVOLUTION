@@ -19,13 +19,13 @@ description: Architectural invariants, All-in-One cross-platform (Windows + macO
 
 ## 3. Persistent Memory & Sidecar Architecture
 - **Single authenticated loopback sidecar:** Mount all Python backend routes onto `memory_engine/server.py` (via `prism_core/routes.py`) and call them from the frontend exclusively through the Rust Tauri `core_request` command (never expose bearer tokens to JS or spawn extra HTTP daemons).
-- **Sistema D+ invariants:** Preserve KV-Cache prefix stability (`[Static System] -> [Core Memory / ACTIVE_TASK_STATE] -> [Rolling Window] -> [Retrieved Memory]`), temporal state superseding (`superseded_by`), and non-blocking Write-Path decoupled from Read-Path.
+- **Memory invariants:** Preserve KV-Cache prefix stability (`[Static System] -> [Core Memory / ACTIVE_TASK_STATE] -> [Rolling Window] -> [Retrieved Memory]`), temporal state superseding (`superseded_by`), and non-blocking Write-Path decoupled from Read-Path.
 
 ## 4. UI, Animations & Codebase Guardrails
-- **No repetitive generic `"Monitor"` right panel:** Every section must use its dedicated contextual panel (`Silicon Scan`, `Tensor Bench`, `Flusso Dati`, `Sinapsi D+`, `Telemetria`, etc.).
+- **No repetitive generic `"Monitor"` right panel:** Every section must use its dedicated contextual panel (`Silicon Scan`, `Tensor Bench`, `Flusso Dati`, `Sinapsi`, `Telemetria`, etc.).
 - **Activity-gated animations:**
   - `Hardware` (`Silicon Scan`) and `Download` (`Flusso Dati`) animations must stay **completely static in standby** (no active `requestAnimationFrame` loop) and animate **only** while a scan or download is running.
-  - `Memoria` (`Sinapsi D+`) must stay **empty/static** when there are zero real memory interconnections and animate the **real multi-branch graph** only when real nodes and edges exist.
+  - `Memoria` (`Sinapsi`) must stay **empty/static** when there are zero real memory interconnections and animate the **real multi-branch graph** only when real nodes and edges exist.
 - **Unmistakable toggle states:** Selectable option cards (such as ECC skill guides) must clearly transition from **dark/dim (OFF)** to **brightly lit (ON)**.
 - **Protected files & i18n:**
   - Keep `Guida` and `Sessioni` tabs removed unless explicitly requested.

@@ -3,16 +3,31 @@
 **Suite Desktop All-in-One per LLM Locali, Memoria Automatica dei Progetti con Mappa del Codice, Fit Engine Hardware/VRAM, Agentic Loop con Approval Gate e Studio 3D/Blender — 100% locale, zero dipendenza da LM Studio.**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon%20ready-111111?style=flat-square)](#architettura-cross-platform)
-[![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#stack-tecnologico)
+[![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#architettura-ad-alto-livello)
 [![Memory](https://img.shields.io/badge/Memory-automatica%2C%20locale-111111?style=flat-square)](#2-memoria-automatica-dei-progetti)
 [![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
 [![Version](https://img.shields.io/badge/Release-v0.7.2-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.7.2)
 
 ---
 
+## Novità dopo la 0.7.2
+
+Già nel codice di `main`, non ancora in una release:
+
+- **Una sola memoria, automatica:** Prism ricorda da solo obiettivi, regole e decisioni di ogni progetto, capisce quando cambi idea e si può cancellare progetto per progetto ([come funziona](docs/MEMORY_ENGINE.md)).
+- **Mappa del codice:** file, funzioni e chi le usa, sempre aggiornati. L'agente trova il punto giusto senza leggere tutto, e il **Grafo** mostra il progetto vero.
+- **Lavori lunghi senza perdere il filo:** quando il contesto si riempie l'agente riassume la parte vecchia e prosegue; le risposte tagliate vengono continuate.
+- **Documenti Word e PDF nativi**, scritti a pezzi, con copertina, indice e numeri di pagina.
+- **Browser più affidabile:** moduli con suggerimenti, calendari, finestre sovrapposte e risultati che arrivano in ritardo; una sola conferma per sito in ogni richiesta.
+- **Studio 3D:** video di anteprima con camera animata, storyboard e controllo delle collisioni.
+- **Installer Windows completo:** su un altro PC resta da scaricare solo un modello.
+- **Rimosso Goldfish EGM.**
+
+L'elenco completo è nel [changelog](CHANGELOG.md).
+
 ## Versione 0.7.2
 
-La release rende **Computer Use 2.0** e **Blender MCP** sempre attivi e portabili su qualsiasi PC (zero toggle in Chat, discovery cross-platform e bridge loopback `127.0.0.1:9876` incorporato), ripristina il supporto completo a **Qwen4 Vision** con `--mmproj` on-demand e fallback portabile per `qwen4_fast`, introduce **pannelli e cronologia chat ridimensionabili**, garantisce la **persistenza immediata Chat → Memoria (`GET /v1/memory/overview`)** e risolve i troncamenti JSON sui documenti enterprise lunghi (verificata dal vivo su GPU su tutti e 4 i modelli locali installati). Consulta le [note della v0.7.2](docs/RELEASE_v0.7.2.md) e il [changelog](CHANGELOG.md).
+La release rende **Computer Use 2.0** e **Blender MCP** sempre attivi e portabili su qualsiasi PC (zero toggle in Chat, discovery cross-platform e bridge loopback `127.0.0.1:9876` incorporato), ripristina il supporto completo a **Qwen4 Vision** con `--mmproj` on-demand e fallback portabile per `qwen4_fast`, introduce **pannelli e cronologia chat ridimensionabili**, garantisce la **persistenza immediata Chat → Memoria (`GET /v1/memory/overview`)** e risolve i troncamenti JSON sui documenti enterprise lunghi (verificata dal vivo su GPU sui 4 modelli locali installati allora). Consulta le [note della v0.7.2](docs/RELEASE_v0.7.2.md) e il [changelog](CHANGELOG.md).
 
 ### Versioni precedenti (0.7.1 / 0.7.0 / 0.6.0 / 0.5.1)
 
@@ -34,14 +49,14 @@ La v0.7.1 ha introdotto Goldfish EGM (ora rimosso), Audit Drift e Monster Benchm
 
 ```mermaid
 flowchart TB
-    subgraph UI["Frontend Desktop · React 19 + TypeScript + Three.js + XYFlow (15 Sezioni)"]
+    subgraph UI["Frontend Desktop · React 19 + TypeScript + Three.js + Canvas 2D (15 Sezioni)"]
         Boot["Boot Intro · Full Autoregressive Pipeline\n+ W3 Logit Probability Slot-Lock (Argmax)"]
-        Labs["3D & Visual Labs\nHome (Backbone 3D) · Studio 3D (Viewport GLB Binario + Regia 3D)\nLLM (Token Lab) · Grafo (Graphify Attivo)"]
+        Labs["3D & Visual Labs\nHome (Backbone 3D) · Studio 3D (Viewport GLB Binario + Regia 3D)\nLLM (Token Lab) · Grafo (Codice + Memoria)"]
         Chat["LocalChat + Sidebar Progetti (stile Claude Code)\nContext Window 8K–128K · Workspace · SKILL.md · tok/s"]
         CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench + Auto-Tune) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi)"]
     end
 
-    subgraph Rust["Host Nativo · Tauri 2 + Rust (40 Comandi IPC)"]
+    subgraph Rust["Host Nativo · Tauri 2 + Rust (36 Comandi IPC)"]
         Runtime["ChatEngine & Runtime Manager\nllama-server · Strata · qwen4_fast · Draft DFlash · Watchdog Auto-Unload VRAM"]
         NativeTools["Toolkit Nativo\nPDF 1.4 multipagina · Drag&Drop Universale · Python 1-clic · Computer Use 2.0 (UIA/AX) · GitHub CLI · Blender MCP"]
         Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
@@ -97,15 +112,21 @@ Per chi usa Prism la memoria è una sola frase: **ricorda da solo quello che con
 
 #### Risultati Misurati — Benchmark & Torture Suite
 
+Misure del 25 dicembre 2026 su questo codice, una prova alla volta, con i modelli di ricerca per significato (E5 + Jina) attivi sul processore.
+
 | Benchmark / Torture Suite | Carico & Condizioni | Memoria di Prism (`hybrid_bc`) | Metriche Chiave |
 | :--- | :--- | :---: | :--- |
-| **65-Turn Core Suite** ([`benchmark_memory.py`](benchmark_memory.py)) | State Superseding, Audit Bi-Temporale, Multi-Hop 3-hop, Anti-Drift, Exact Code Needle, Alias Dedup (`<= 1024` tok) | **100.0%** | `10.3 ms` media · `631` tok medi · DB `995 KB` |
-| **128K Context Overflow** ([`stress_suite_d_plus.py`](stress_suite_d_plus.py)) | **157.398 token** (220 turni) testati su budget 4K / 8K / 32K / 128K | **100.0%** (4/4) | Compressione **282×** (`558` tok max) · `14.2–28.2 ms` warm |
-| **5-Domain Zero-Overlap Paraphrases** | Blender, Medico, Legale/Finanza, RPG, Cross-Lingual IT↔EN + 40 distrattori | **100.0%** (+40 pp su D lessicale) | `0 MB` GPU VRAM per E5 + Jina INT8 ONNX |
+| **65-Turn Core Suite** ([`benchmark_memory.py`](benchmark_memory.py)) | State Superseding, Audit Bi-Temporale, Multi-Hop 3-hop, Anti-Drift, Exact Code Needle, Alias Dedup (`<= 1024` tok) | **100.0%** | `111 ms` media · `712` tok medi, `981` max · DB `854 KB` |
+| **128K Context Overflow** ([`stress_suite_d_plus.py`](stress_suite_d_plus.py)) | **157.398 token** (220 turni) testati su budget 4K / 8K / 32K / 128K | **100.0%** (4/4) | Compressione **244×** (`645` tok max) · `42–55 ms` a regime, `243 ms` la prima serie |
+| **5-Domain Zero-Overlap Paraphrases** | Blender, Medico, Legale/Finanza, RPG, Cross-Lingual IT↔EN + 40 distrattori | **100.0%** (solo parole: 60%) | `0 MB` GPU VRAM per E5 + Jina INT8 ONNX |
 | **Real Process Kill & Cold Restart** | 3 riavvii reali del sidecar, Chat #1 → Chat #2 → override → Chat #3 + isolamento progetti | **100.0%** (8/8) | Ricorda vincoli, materiali, multi-hop e grafo dopo chiusura app |
-| **Live RTX 4080 GPU LLM Reflection** | `Holo-3.1-9B.Q4_K_M` su RTX 4080 SUPER, 3 riflessioni implicite + 3 risposte live | **100.0%** (3/3) | Cattura switch impliciti e relazioni in idle senza bloccare la chat |
-| **3-Project Lifecycle + KV-Cache** | 3 progetti sullo stesso DB SQLite + 5-stage flip-flop + 16 turni chat | **100.0%** (8/8) | **KV-PrefixHit `82.3%`** · invalidazione Block 0+1 **`0.0%`** |
+| **Accessi contemporanei** | Letture, scritture e cambio di motore insieme sullo stesso database | **0 errori** | I quattro motori rispondono correttamente dopo il cambio |
+| **3-Project Lifecycle + KV-Cache** | 3 progetti sullo stesso DB SQLite + 5-stage flip-flop + 16 turni chat | **100.0%** (8/8) | **KV-PrefixHit `80.5%`** · invalidazione Block 0+1 **`0.0%`** |
 | **Ultra-Long Blender & Codebase** ([`benchmark_ultra_long.py`](benchmark_ultra_long.py)) | Quartiere 3D (161 turni, 22.5K tok) + Codebase 2.210 righe (100 turni, 52.6K tok) | **100.0%** / **100.0%** | Rispetto rigido del budget `<= 1024` token |
+
+La prova con un modello acceso sulla scheda grafica (suite 4, `Holo-3.1-9B`: 3/3 in una misura precedente) non è stata ripetuta, perché quel modello non è più installato sul PC di prova.
+
+**Mappa del codice.** 12 domande sul codice di Prism, Qwen4-35B-A3B, limite di 25 passi: **11 risposte giuste con la mappa, 6 senza**, nello stesso tempo e leggendo il 36% di testo in meno. È una sola prova per domanda, quindi un'indicazione e non una statistica.
 
 ---
 
@@ -117,7 +138,7 @@ Implementato in [`prism_core/`](prism_core/) e montato sul sidecar unico:
 - **Fit Engine & Hugging Face Model Explorer (`fit.py`, `catalog.py`):** calcolo compatibilità VRAM/MoE (`EXCELLENT` / `GOOD` / `TIGHT` / `TOO_LARGE`), ricerca live su Hugging Face con lista file `.gguf`, benchmark reali su modelli installati (`Misura installati`) con cleanup VRAM obbligatorio in `finally`.
 - **Download Manager Resumable + Disk-Safety Gate (`downloads.py`):** download HTTP chunked con `Range` resume, pausa/riprendi/annulla e **blocco obbligatorio di sicurezza disco** (riserva minima **15 GiB** liberi sul volume target).
 - **Smart VRAM Gateway & Anti-Spill (`gateway.py`):** apprende la retta empirica `VRAM(ctx) = intercept + slope · ctx` via regressione OLS per ogni modello, monitora lo spill GPU→RAM Windows tramite `spill_probe` e applica protezione automatica two-strike per impedire crolli di velocità.
-- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`read_file`, `write_file`, `list_files`, `search_code`, `run_tests`, `git_status`, `git_diff`, `run_shell`). Quando il contesto sta per riempirsi l'agente riassume la parte vecchia del lavoro e prosegue, le risposte tagliate vengono continuate, e una risposta che dice di aver letto un file mai aperto, o che ne indovina le funzioni dal nome, torna indietro una volta perché il file venga letto davvero; se insiste, porta un avviso. PDF (`export_pdf`) e Word (`export_docx`) si scrivono a pezzi, con il nome richiesto. Le modifiche ai file del progetto procedono senza domande, con una copia dell'originale sempre ripristinabile (`restore_file`); eliminazioni dei tuoi file, credenziali, shell e git distruttivo mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta). I test riparati registrano automaticamente pattern **Error → Fix** in Sistema D+.
+- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`list_dir`, `read_file`, `write_file`, `edit_file`, `delete_file`, `restore_file`, `find_code`, `grep`, `run_python`, `run_tests`, `git`, `powershell`, `memory_recall`, `memory_remember`). Quando il contesto sta per riempirsi l'agente riassume la parte vecchia del lavoro e prosegue, le risposte tagliate vengono continuate, e una risposta che dice di aver letto un file mai aperto, o che ne indovina le funzioni dal nome, torna indietro una volta perché il file venga letto davvero; se insiste, porta un avviso. PDF (`export_pdf`) e Word (`export_docx`) si scrivono a pezzi, con il nome richiesto. Le modifiche ai file del progetto procedono senza domande, con una copia dell'originale sempre ripristinabile (`restore_file`); eliminazioni dei tuoi file, credenziali, shell e git distruttivo mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta). I test riparati vengono ricordati nel progetto come coppia **errore → soluzione**.
 - **Model Auto-Tune (`autotune.py`):** testa combinazioni reali di GPU layers, KV-cache (`q8_0`/`q4_0`/`f16`), Flash Attention, context window e draft DFlash/speculativo direttamente sul proprio hardware, rileva lo spill VRAM→RAM e salva il profilo ottimale in SQLite (`model_autotune_profiles`).
 - **Headless Blender + Visual Review, Sculta 3D & Bob CLI (`blender_headless.py`, `sculta_engine.py`, `bob_engine.py`, `blender.rs`):** supporto Blender live/headless (`Scene.blend`, `wir_*`, preview PNG) affiancato dai motori pure-Rust **`Sculta 3D`** (`Sculta-Pipe` → `.glb` watertight + studio PNG 4-viste + lint `--critique` in ~15 ms a 0 VRAM) e **`Bob 3D`** (`bob_spec`, `bob_eval` tramite sidecar/WSL). Auto-rilevamento della build `llama.cpp` più recente (`v1.2.0+`).
 - **Skill del progetto:** Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
@@ -136,14 +157,14 @@ Fonde **Arena** e **Benchmark** in un'unica suite di valutazione deterministica 
   4. **Computer Use & UI Grounding (`computer_use`)**: safety gate OS su comandi distruttivi, workflow multi-finestra e grounding visuale con overlay bounding-box atteso vs predetto.
   5. **Contesto Lunghissimo (`long_context`)**: multi-needle ad alta densità e superseding bi-temporale con proposte rifiutate.
   6. **Enterprise & Documentazione (`enterprise`)**: RFC finanziari SLA con calcoli IVA verificati, trappole anti-allucinazione, contratti JSON strict e logica formale.
-  7. **Blender 3D Headless (`blender_3d`)**: 4 sfide CAD/meccaniche (riduttore epicicloidale, scala elicoidale, giroscopio, pinza robotica) eseguite davvero su Blender 5.x con 3 render studio (**Hero / Top CAD / Wireframe**), verifica geometria/PBR/contrasto e pulsante **Apri in Blender**.
-  8. **Three.js WebGL Interattivo (`threejs`)**: 3 scene animate verificate in sandbox **Node.js + Three.js**, serializzate e visualizzate **dal vivo a 60 FPS** in Galleria 3D con orbita, wireframe, play/pause ed export HTML autonomo.
+  7. **Blender 3D Headless (`blender_3d`)**: 5 prove CAD/meccaniche (lampada da scrivania, riduttore epicicloidale, scala elicoidale, giroscopio, pinza robotica) eseguite davvero su Blender 5.x con 3 render studio (**Hero / Top CAD / Wireframe**), verifica geometria/PBR/contrasto e pulsante **Apri in Blender**.
+  8. **Three.js WebGL Interattivo (`threejs`)**: 5 prove. 3 scene animate verificate in sandbox **Node.js + Three.js**, più un sito interattivo e un'animazione da codice provati dal vivo in Chrome; le scene sono serializzate e visualizzate **dal vivo a 60 FPS** in Galleria 3D con orbita, wireframe, play/pause ed export HTML autonomo.
 - **Modalità Automatica, Keepalive & Scoring Equo:**
   - Parametri calibrati automaticamente sulla VRAM GPU (`Context 32K/16K/8K`, `Seed 42`, `T=0`, budget **`6144` token** per evitare troncamenti 3D).
   - Keepalive per-task `ensureLocalRuntime(...)` anti-disconnessione e scaricamento VRAM garantito (`unloadModel()` in `finally`).
   - Scoring equo: i task interrotti da errori tecnici valgono `0%` (con badge `⚠ N err`) e non possono mai gonfiare la media di un modello incompleto.
 - **Classifica Automatica Multi-Modello, Duello 1v1 & Export Desktop:**
-  - Aprendo **Benchmark** tutti i modelli testati sullo stesso profilo (`Lampo 8 task`, `Solo 3D 7 task`, `Standard 16 task`, `Mostro 26 task`) vengono confrontati automaticamente su **Podio**, **Radar 8 Pilastri**, **Frontiera Pareto (Velocità vs Qualità)**, **Galleria 3D** (con voto umano 1–5 stelle) e **Duello 1v1 & Laboratorio Quantizzazioni** (Bootstrap 95% IC, McNemar, Holm-Bonferroni).
+  - Aprendo **Benchmark** tutti i modelli testati sullo stesso profilo (`Lampo 8 task`, `Standard 16 task`, `Mostro 32 task`, `Solo 3D & Web 10 task`) vengono confrontati automaticamente su **Podio**, **Radar 8 Pilastri**, **Frontiera Pareto (Velocità vs Qualità)**, **Galleria 3D** (con voto umano 1–5 stelle) e **Duello 1v1 & Laboratorio Quantizzazioni** (Bootstrap 95% IC, McNemar, Holm-Bonferroni).
   - **Storico pulito** con le sole scansioni reali per modello e **salvataggio nativo desktop** (`HTML`, `Markdown`, `CSV`, `JSON`) con dialogo Salva di Windows, *Apri file* e *Mostra in Explorer*.
 
 ---
@@ -159,6 +180,7 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
   - **MapAnything** (`facebook/map-anything-apache`, Apache-2.0, CUDA + macOS MPS) con conversione verificata OpenCV → glTF Y-up → Blender Z-up (`det = +1`).
   - **Hunyuan3D-2.1** opzionale con esecuzione sequenziale **2-Stage** (`Shape PID A` → exit → `Paint --low-vram PID B` → exit) per restare entro 16 GiB VRAM.
   - **UniRig** (MIT, Python 3.11 + fallback `--use-sdpa`) + **fallback Auto-Rigging nativo Blender 5.3** (15 ossa umanoide bipede o prop articolato, skin weights normalizzati, export atomico `rigged.fbx` e animazioni NLA `TPose` / `Idle_Breath`).
+- **Video di anteprima (`studio3d_previs.py`):** se la richiesta parla di camera animata, volo FPV o storyboard, Studio 3D consegna `.mp4`, sequenze RGB / profondità / normali, traiettoria della camera e tavola con le inquadrature, dopo aver controllato che la camera non attraversi gli oggetti. I video richiedono FFmpeg sul PC.
 - **Memoria, Vision Critic & `Regia 3D`:** contesto del progetto 3D ricordato in automatico, revisione visiva multi-vista con limite rigoroso di `2` passaggi (`MAX_CRITIC_PASSES = 2`), pannello destro dedicato **`Regia 3D`** ed export multi-formato (`.glb`, `.blend`, `.fbx`, `.step`, `.stl`).
 
 ---
@@ -169,10 +191,10 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 | :--- | :--- | :--- |
 | **Dipendenza LM Studio** | Presente per inferenza/catalogo | **Zero (rimossa al 100%)** — libreria e runtime gestiti nativamente |
 | **Runtime Locali** | Singolo backend | **`llama.cpp` + `Strata` + `qwen4_fast`** + multi-backend (`MLX`, `vLLM`, `Ollama`, `OpenAI-compatible`) |
-| **Benchmark & Arena** | Test separati e basici | **Monster Benchmark Suite unificata** (8 pilastri, 26 task con seed, **Blender 3D 3-viste**, **Three.js 60 FPS live**, UI Grounding, McNemar/Holm, Classifica automatica, export nativo HTML/MD/CSV/JSON) |
+| **Benchmark & Arena** | Test separati e basici | **Monster Benchmark Suite unificata** (8 pilastri, 32 task con seed, **Blender 3D 3-viste**, **Three.js 60 FPS live**, UI Grounding, McNemar/Holm, Classifica automatica, export nativo HTML/MD/CSV/JSON) |
 | **Memoria Persistente** | Episodica base | **Automatica**: una per progetto, senza impostazioni, con mappa del codice e 0 MB di VRAM |
 | **Velocità `tok/s` Modelli Installati** | Stime statiche | **Solo misure reali** persistite in SQLite + `Misura installati` con auto-unload VRAM |
-| **Interfaccia & Visualizzazione** | Dashboard classica | **Terminale unificato + Backbone 3D live + Token Lab + Active Graphify + Pannelli contestuali activity-gated + Boot W3 Argmax** |
+| **Interfaccia & Visualizzazione** | Dashboard classica | **Terminale unificato + Backbone 3D live + Token Lab + Grafo del progetto + Pannelli contestuali activity-gated + Boot W3 Argmax** |
 | **Agentic Loop & Sicurezza** | Tool base | **Approval Gate interattivo**, confinamento workspace, Computer Use, errori risolti ricordati nel progetto, Vault **DPAPI** |
 
 ---
@@ -231,7 +253,7 @@ python installer/build_windows.py --runtime <cartella> --vulkan <cartella> --emb
 
 Crea in `release/installer/` un unico `-setup.exe` che si installa senza diritti di amministratore. Dentro ci sono l'app, Python con le sue librerie, `llama-server` e le librerie Visual C++: su un altro PC resta da scaricare solo un modello, dalla pagina **Modelli**. Lo script non scarica nulla e si ferma se una libreria è diversa dalla versione prevista. Con Vulkan le schede dedicate AMD e Intel Arc vengono usate da sole; la grafica integrata nel processore no, perché è più lenta del processore stesso. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio.
 
-> **Scaricare la build pronta:** per Windows x64 puoi scaricare direttamente `KikkoderisoPrism.exe` dalla pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases) verificando lo `SHA256SUMS.txt`.
+> **Che cosa c'è nelle Releases:** la pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases) contiene per ora `KikkoderisoPrism.exe` v0.7.2 con il suo `SHA256SUMS.txt`. È solo l'app: per funzionare ha bisogno di una copia di questo repository, di Python con le librerie indicate sopra e di `llama-server`. Va messo dentro la cartella del repository (o si indica la cartella con `PRISM_MEMORY_ROOT`). Per un PC senza nulla di installato serve l'installer completo, che oggi si crea con il comando qui sopra.
 
 ---
 
@@ -244,13 +266,16 @@ python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v
 # Suite completa Frontend (66 test su 12 file: agent, pdf, memory, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
-# Benchmark comparativo 65 turni (Sistemi A, B, C, D+)
+# Test nativi Rust (13 test: strumenti di Visual Studio e Rust richiesti)
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+# Benchmark della memoria su 65 turni: il motore di Prism (hybrid_bc) contro i tre più semplici
 python benchmark_memory.py
 
 # Benchmark contesti ultra-lunghi (Blender Quartiere 3D + Codebase 2.210 righe)
 python benchmark_ultra_long.py
 
-# Torture Suite completa Sistema D+ (6 suite estreme fino a 157K token)
+# Prove estreme della memoria (6 suite fino a 157K token; --skip-live-llm salta quella con un modello sulla GPU)
 python stress_suite_d_plus.py
 ```
 
@@ -268,5 +293,7 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 - [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Come funziona dentro la memoria automatica.
 - [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **115 endpoint REST** loopback e dei **36 comandi Tauri IPC**.
 - [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
-- [`docs/RELEASE_v0.7.2.md`](docs/RELEASE_v0.7.2.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.7.2 e cronologia versioni.
+- [`docs/RELEASE_v0.7.2.md`](docs/RELEASE_v0.7.2.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.7.2 e cronologia, comprese le novità non ancora rilasciate.
+- [`CHAT_ARCHITECTURE.md`](CHAT_ARCHITECTURE.md) — Come la chat trova modelli e runtime e prepara il contesto.
+- [`PRISM_HANDOFF.md`](PRISM_HANDOFF.md) — Stato del progetto, verifiche dal vivo e limiti noti.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.

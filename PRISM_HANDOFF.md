@@ -1,6 +1,54 @@
 # Prism — passaggio di consegne
 
-Aggiornato il 16 dicembre 2026. Workspace `D:\Kikkoderiso-Preview`. Sorgenti desktop in `desktop`, backend Tauri in `desktop/src-tauri`. Il lavoro è nella copia locale del progetto. Il checkout contiene anche file già presenti prima di questa modifica. Controllare `git status --short` prima di prepararne un commit.
+Aggiornato il 25 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
+
+## Stato al 25 dicembre 2026
+
+Versione pubblicata: **v0.7.2**. Su `main` c'è altro lavoro non ancora rilasciato (elenco completo nel [changelog](CHANGELOG.md)).
+
+| Area | Che cosa c'è adesso |
+| --- | --- |
+| Memoria | Una sola, automatica, per progetto. Capisce i cambi di idea detti con parole proprie; una frase del modello non sostituisce mai una scelta della persona. Unico comando: **Elimina memoria**. |
+| Codice | Mappa di file, funzioni e usi (`code_map.py`), usata dall'agente con `find_code` e mostrata nel **Grafo**. |
+| Lavori lunghi | Riassunto della parte vecchia quando il contesto si riempie, risposte tagliate continuate, copie dei file prima di ogni modifica. |
+| Documenti | Word e PDF nativi, scritti a pezzi. |
+| Browser e computer | Moduli complessi, una conferma per sito in ogni richiesta, azioni critiche sempre da approvare. |
+| Installer | `installer/build_windows.py`: app, Python e `llama-server` in un solo file, senza diritti di amministratore. |
+| Tolto | Goldfish EGM, scelta del motore di memoria, note da gestire a mano. |
+
+### Due forme di Prism
+
+- **Exe sciolto:** esegue il Python del repository in cui si trova. Una modifica in `prism_core/` o `memory_engine/` vale dopo aver chiuso e riaperto l'app; TypeScript e Rust richiedono un nuovo exe.
+- **Installato:** porta con sé motore, Python e runtime e ignora il repository. Ogni modifica richiede un nuovo installer.
+
+Ultime copie locali, fuori dal repository: `release/memoria-automatica/KikkoderisoPrism.exe` e `release/installer/KikkoderisoPrism_0.7.2_x64-setup.exe`.
+
+### Verifiche del 25 dicembre
+
+- 547 test Python, 66 Vitest e 13 Rust superati; TypeScript ed ESLint senza errori.
+- **Memoria, nell'exe vero con dati puliti (RTX 4080 SUPER):** ricorda tra chat diverse; dopo il passaggio da PostgreSQL a MySQL risponde MySQL e tiene la regola che nominava PostgreSQL; aggiorna una data spostata; l'elenco è giusto dopo il riavvio; dopo **Elimina memoria** le chat restano e la risposta è «Non lo so». VRAM libera alla fine.
+- **Benchmark della memoria:** 100% nelle suite misurate (tabella nel [README](README.md)). La suite con un modello sulla GPU non è stata ripetuta: `Holo-3.1-9B` non è più installato.
+- **Mappa del codice:** 11 risposte giuste su 12 con la mappa, 6 senza (una prova per domanda).
+
+### Limiti noti
+
+- `Qwen4-35B-A3B-ngram` a volte risponde sul codice senza aprire i file (2 volte su 4 nelle prove, con errori). Prism lo segnala con un avviso, ma non lo impedisce. Nei progetti è anche più lento: oltre 20 secondi per risposte brevi.
+- L'ultimo installer è stato creato ma non reinstallato né provato dopo l'aggiunta della nuova memoria. Non è firmato, quindi Windows avvisa al primo avvio.
+- La release pubblicata contiene solo l'exe, che da solo non basta su un PC senza il repository, Python e `llama-server`.
+- `Strata` viene riconosciuto solo nelle cartelle `D:\Models` e `D:\Models-Runtime`, e altre ricerche tengono percorsi `D:\` come ultimo tentativo: da togliere per rispettare [`AGENTS.md`](AGENTS.md).
+- La versione per macOS è predisposta ma mai provata su un Mac.
+
+### Prossimi passi proposti
+
+1. Creare file dalla chat anche senza una cartella di progetto.
+2. Scaricare la parte visiva insieme al modello, così le immagini funzionano subito.
+3. Installare e provare l'ultimo installer su un PC pulito, poi decidere se pubblicarlo.
+
+---
+
+# Registro storico (15–16 dicembre 2026)
+
+Da qui in poi il testo descrive il lavoro com'era in quei giorni. Percorsi, numeri e schermate possono essere cambiati: vale la sezione qui sopra.
 
 ## Richiesta di Daniele
 
