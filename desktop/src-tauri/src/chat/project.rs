@@ -181,12 +181,9 @@ pub async fn project_read(source: Source, path: String) -> Result<String, String
     };
     let truncated = bytes.len() > MAX_FILE;
     bytes.truncate(MAX_FILE);
-    let text = match std::str::from_utf8(&bytes) {
-        Ok(text) => text,
-        Err(error) if truncated && error.error_len().is_none() => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap(),
-        Err(_) => return Err("invalid_project_file".into()),
-    };
-    Ok(if truncated { format!("{text}\n[truncated]") } else { text.to_owned() })
+    if !super::attachments::is_text(&bytes) { return Err("invalid_project_file".into()); }
+    let text = super::attachments::text_of(&bytes);
+    Ok(if truncated { format!("{text}\n[truncated]") } else { text })
 }
 
 #[derive(Serialize)]
@@ -636,6 +633,55 @@ pub async fn project_write(source: Source, path: String, content: String) -> Res
     }).await.map_err(|e| e.to_string())?
 }
 
+const MAX_ATTACHMENT: usize = 50 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Attachment { folder: String, name: String }
+
+/// A copy of an attached file, in the `allegati` folder of the project. It never replaces another file.
+fn save_attachment(location: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let base = name.replace('\\', "/");
+    let clean: String = base.rsplit('/').next().unwrap_or_default().chars().take(120)
+        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
+    let clean = clean.trim().trim_end_matches(['.', ' ']);
+    let clean = if clean.is_empty() { "file" } else { clean };
+    let (stem, extension) = match clean.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
+        _ => (clean.to_owned(), String::new()),
+    };
+    let device = stem.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || device.len() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.ends_with(|c: char| c.is_ascii_digit());
+    let stem = if reserved { format!("_{stem}") } else { stem };
+    for number in 1..1000 {
+        let file = if number == 1 { format!("{stem}{extension}") } else { format!("{stem} ({number}){extension}") };
+        let relative = Path::new("allegati").join(&file);
+        let (_root, target) = resolve_target_in_folder(location, &relative)?;
+        if fs::read(&target).is_ok_and(|saved| saved == bytes) { return Ok(format!("allegati/{file}")); }
+        match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(mut created) => {
+                created.write_all(bytes).map_err(|e| e.to_string())?;
+                return Ok(format!("allegati/{file}"));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("invalid_project_file".into())
+}
+
+/// The bytes of the file are the body of the request; folder and name travel in a header, as base64 JSON.
+#[tauri::command]
+pub async fn project_attach(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("invalid_project_file".into()) };
+    if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT { return Err("invalid_project_file".into()); }
+    let about: Attachment = request.headers().get("x-attachment").and_then(|value| STANDARD.decode(value.as_bytes()).ok())
+        .and_then(|json| serde_json::from_slice(&json).ok()).ok_or("invalid_project_file")?;
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || save_attachment(&about.folder, &about.name, &bytes))
+        .await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn project_export_pdf(source: Source, path: String, title: String, content: String) -> Result<SavedArtifact, String> {
     if content.trim().is_empty() || content.len() > MAX_WRITE {
@@ -765,4 +811,43 @@ pub async fn project_run_python(app: tauri::AppHandle, source: Source, code: Str
         stdout,
         stderr,
     })
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    fn project() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("prism-attach-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn an_attached_file_becomes_part_of_the_project() {
+        let root = project();
+        let folder = root.to_string_lossy();
+        assert_eq!(save_attachment(&folder, "Logo città.png", b"uno").unwrap(), "allegati/Logo città.png");
+        assert_eq!(fs::read(root.join("allegati/Logo città.png")).unwrap(), b"uno");
+        // The same file again is not copied twice; another one with the same name never replaces it.
+        assert_eq!(save_attachment(&folder, "Logo città.png", b"uno").unwrap(), "allegati/Logo città.png");
+        assert_eq!(save_attachment(&folder, "Logo città.png", b"due").unwrap(), "allegati/Logo città (2).png");
+        assert_eq!(fs::read(root.join("allegati/Logo città.png")).unwrap(), b"uno");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_name_cannot_leave_the_folder() {
+        let root = project();
+        let folder = root.to_string_lossy();
+        for name in ["../../fuori.txt", "..\\fuori.txt", "C:\\Windows\\fuori.txt", "/etc/fuori.txt"] {
+            assert!(save_attachment(&folder, name, name.as_bytes()).unwrap().starts_with("allegati/fuori"), "{name}");
+        }
+        for (name, saved) in [("..", "file"), ("", "file"), ("CON.txt", "_CON.txt"), ("a:b?.txt", "a_b_.txt"), ("fine. ", "fine")] {
+            assert_eq!(save_attachment(&folder, name, b"x").unwrap(), format!("allegati/{saved}"), "{name}");
+        }
+        assert!(fs::read_dir(&root).unwrap().count() == 1);
+        assert!(save_attachment("non/assoluta", "a.txt", b"a").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

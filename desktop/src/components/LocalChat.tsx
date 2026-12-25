@@ -1,6 +1,6 @@
 import {
-  AlertTriangle, Archive, Check, Cpu, Download, ExternalLink, FolderOpen, History, Link2,
-  Maximize2, Minimize2, Paperclip, Plus, Power, ScanLine, Send, ShieldAlert, Square, Trash2, Unlink2, Wrench, X,
+  AlertTriangle, Archive, Check, Cpu, Download, FolderOpen, History, Link2,
+  Maximize2, Minimize2, Paperclip, Plus, Power, ScanLine, Send, ShieldAlert, Square, Trash2, Unlink2, X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -13,8 +13,12 @@ import {
 import { approvalScope, isSingleShotOnly } from "../lib/computerUse";
 import { t } from "../lib/i18n";
 import { visualKind } from "../lib/chat-attachments";
+import { enterSends, pastedName } from "../lib/chat-turns";
+import { RunningCommands, TodoList } from "./AnswerWork";
+import { ChatMessage, FileThumb } from "./ChatMessage";
 import { ChatProject } from "./ChatProject";
 import type { PanelProps } from "./Terminal";
+import { WorkingLine } from "./WorkingLine";
 import "./local-chat.css";
 
 const MIN_DRAFT_HEIGHT = 36;
@@ -141,38 +145,53 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
   function resizeDraft(height: number) {
     setDraftHeight(Math.round(Math.min(MAX_DRAFT_HEIGHT, Math.max(MIN_DRAFT_HEIGHT, height))));
   }
-  const canSend = chat.runtimeReady && !!chat.model && !chat.scanning && !busy && !chat.visualBlocked
-    && (!!draft.trim() || !!chat.files.length || !!chat.context.length || !!chat.project);
-  const visible = chat.pending ? [...chat.messages, { role: "user" as const, content: chat.pending.prompt },
-    { role: "assistant" as const, content: chat.pending.answer }] : chat.messages;
+  const written = !!draft.trim() || !!chat.files.length;
+  const canSend = chat.runtimeReady && !!chat.model && !chat.scanning && chat.phase !== "stopping" && !chat.visualBlocked
+    && (written || (!busy && (!!chat.context.length || !!chat.project)));
+  const last = chat.messages.at(-1);
+  // While the agent waits for an answer, the empty reply left by a restart says nothing.
+  const visible = chat.pendingApproval && last?.stopped && !last.content ? chat.messages.slice(0, -1) : chat.messages;
   const hasModels = !!(chat.catalog?.models.length || chat.cloudModels.length);
-  const status = chat.phase === "loading" ? t("Loading model…") : chat.phase === "generating" ? t("Generating response…")
-    : chat.phase === "stopping" ? t("Stopping…") : chat.phase === "preparing" ? t("Preparing attachments.") : chat.phase ? t("Starting local chat…")
-    : chat.stopped ? t("Response stopped.") : null;
+  const latest = useRef(draft);
+  useEffect(() => { latest.current = draft; }, [draft]);
 
   useEffect(() => {
     if (follow.current && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [chat.messages, chat.pending]);
+  }, [chat.messages, chat.pending, chat.queued]);
+
+  // What was written while Prism worked comes back here when the work stops.
+  useEffect(() => {
+    const text = chat.returning ? chat.takeQueue() : "";
+    if (text) write([text, latest.current].filter(Boolean).join("\n\n"));
+  });
+
+  function insert(text: string) {
+    write(draft && !draft.endsWith("\n") ? `${draft}\n${text}` : draft + text);
+    editor.current?.focus();
+  }
 
   async function submit() {
     if (!canSend) return;
     const text = draft;
     follow.current = true;
     write("");
-    if (!(await chat.send(text))) write(text);
+    if (!(await chat.send(text)) && text) write([text, latest.current].filter(Boolean).join("\n\n"));
   }
 
   return <section className={`composer local-chat${dragging ? " chat-drop-active" : ""}`} aria-label={t("Local chat")}
     onDragEnter={event => {
-      if (!event.dataTransfer.types.includes("Files")) return;
+      if (!event.dataTransfer.types.includes("Files") && !event.dataTransfer.types.includes("text/plain")) return;
       event.preventDefault(); event.stopPropagation();
       dragDepth.current++;
-      if (!busy) setDragging(true);
+      setDragging(true);
     }}
     onDragOver={event => {
-      if (!event.dataTransfer.types.includes("Files")) return;
-      event.preventDefault(); event.stopPropagation();
-      event.dataTransfer.dropEffect = busy ? "none" : "copy";
+      const files = event.dataTransfer.types.includes("Files");
+      if (!files && !event.dataTransfer.types.includes("text/plain")) return;
+      event.stopPropagation();
+      if (!files && event.target === editor.current) return; // the field itself puts the text where the pointer is
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
     }}
     onDragLeave={event => {
       if (!dragDepth.current) return;
@@ -181,11 +200,15 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
       if (!dragDepth.current) setDragging(false);
     }}
     onDrop={event => {
-      if (!event.dataTransfer.files.length) return;
-      event.preventDefault(); event.stopPropagation();
       dragDepth.current = 0;
       setDragging(false);
-      if (!busy) chat.attach(event.dataTransfer.files);
+      const { files } = event.dataTransfer;
+      const text = event.dataTransfer.getData("text/plain");
+      if (!files.length && !text) return;
+      event.stopPropagation();
+      if (!files.length && event.target === editor.current) return;
+      event.preventDefault();
+      if (files.length) chat.attach(files); else insert(text);
     }}>
     <div className="chat-controls">
       <div className="chat-model-bar">
@@ -387,45 +410,14 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
         : t("Select a model and write a message.")}</p>}
       {!visible.length && nativeChat && chat.catalog && chat.runtimeReady && !hasModels &&
         <button type="button" className="core-btn green" onClick={() => go("models")}><Download/> {t("Choose a model to download")}</button>}
-      {visible.map((message, index) => <div key={index} className="command-row chat-message">
-        <b className={message.role === "user" ? "pink" : "green"}>{message.role === "user" ? t("You") : "ENGINE"}</b>
-        <div className="chat-msg-body">
-          {message.agentSteps && message.agentSteps.length > 0 && (
-            <details className="chat-agent-steps">
-              <summary><Wrench aria-hidden="true"/> {message.agentSteps.length} tool step{message.agentSteps.length > 1 ? "s" : ""}</summary>
-              <div className="chat-agent-steps-list">
-                {message.agentSteps.map((st, idx) => (
-                  <div key={`${st.step}-${idx}`} className={`chat-step-item risk-${st.risk}`}>
-                    <div className="chat-step-head">
-                      <b>#{st.step} {st.tool}</b>
-                      <span className={`risk-badge risk-${st.risk}`}>{st.risk.toUpperCase()}</span>
-                      <span>{st.status} · {Math.round(st.duration_ms)}ms</span>
-                    </div>
-                    {st.output && <pre>{st.output.slice(0, 700)}</pre>}
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
-          <p>{message.content || (chatWorking(chat.phase) && <i className="cursor" aria-hidden="true"/>)}</p>
-          {message.previewDataUrl && (
-            <div className="chat-blender-preview">
-              <img src={message.previewDataUrl} alt="Blender Headless Preview"/>
-              <div className="chat-blender-preview-bar">
-                <span>Blender Headless{message.visualReviewPasses ? ` · Visual Review ×${message.visualReviewPasses}` : ""}</span>
-                <button type="button" onClick={() => void chat.openHeadlessBlender()}>
-                  <ExternalLink aria-hidden="true"/> Apri in Blender
-                </button>
-              </div>
-            </div>
-          )}
-          {message.costUsd != null && message.costUsd > 0 && (
-            <span className="chat-cost-tag">Cloud DPAPI · ${message.costUsd.toFixed(4)}</span>
-          )}
-        </div>
-      </div>)}
+      {visible.map((message, index) => <ChatMessage key={`${chat.sessionId}:${index}`} chat={chat} message={message} index={index} last={index === visible.length - 1}/>)}
+      {chat.pending && <div className="command-row chat-message">
+        <b className="green">ENGINE</b>
+        <div className="chat-msg-body"><p>{chat.pending.answer}<i className="cursor" aria-hidden="true"/></p></div>
+      </div>}
+      {chat.todo.length > 0 && <TodoList items={chat.todo}/>}
       {chat.agentSteps.length > 0 && <ul className="chat-agent-steps-list" aria-live="polite">
-        {chat.agentSteps.map((step, index) => <li key={index}>
+        {chat.agentSteps.map((step, index) => step.tool !== "todo" && <li key={index}>
           <code>{step.tool}</code> {step.saved_file || step.status}
         </li>)}
       </ul>}
@@ -458,19 +450,28 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
           </button>
         </div>
       </div>}
+      {chat.queued.map(item => <div key={item.id} className="command-row chat-message chat-queued">
+        <b className="pink">{t("You")}</b>
+        <div className="chat-msg-body">
+          <p>{item.text || item.files.map(file => file.name).join(", ")}</p>
+          <div className="chat-msg-tools"><small>{t("Waiting")}{item.text && item.files.length > 0 && ` · ${t("{n} files", { n: item.files.length })}`}</small>
+            <button type="button" onClick={() => chat.dropQueued(item.id)}><X/>{t("Remove")}</button></div>
+        </div>
+      </div>)}
     </div>
     <div className="chat-footer">
+      {busy && <WorkingLine chat={chat}/>}
       <div className="chat-input-notices">
         {(chat.error || chat.scanError || folderError) && <p role="alert" className="chat-error">{chatError(chat.error || chat.scanError || folderError)}</p>}
         {(chat.visualBlocked || chat.fileIssue) && <p role="alert" className="chat-error">{chat.visualBlocked ? chatError("vision_required") : chat.fileIssue}</p>}
-        {status && <p role="status" className="chat-status">{status}</p>}
+        {nativeChat && <RunningCommands sessionId={chat.sessionId} busy={busy}/>}
         {(chat.files.length > 0 || chat.context.length > 0) && <div className="chat-files" aria-label={t("Attachments and context")}>
-          {chat.files.map((file, index) => <button key={`${file.name}:${index}`} type="button" disabled={busy}
-            title={`${t("Remove")} ${file.name}`} onClick={() => chat.removeFile(index)}><span>{file.name}</span><X/></button>)}
+          {chat.files.map((file, index) => <button key={`${file.name}:${file.size}:${file.lastModified}:${index}`} type="button"
+            title={`${t("Remove")} ${file.name}`} onClick={() => chat.removeFile(index)}><FileThumb file={file}/><span>{file.name}</span><X/></button>)}
           {chat.context.map(item => <button key={item.label} type="button" disabled={busy}
             title={`${t("Remove")} ${item.label}`} onClick={() => chat.removeContext(item.label)}><span>{item.label}</span><X/></button>)}
         </div>}
-        {chat.files.some(file => visualKind(file) === "video") && <p className="muted">{t("Videos are sent as three sampled frames, without audio.")}</p>}
+        {chat.files.some(file => visualKind(file) === "video") && <p className="muted">{t("Prism looks at up to eight frames of a video, without audio.")}</p>}
       </div>
       <form className="chat-input" onSubmit={event => { event.preventDefault(); void submit(); }}>
         <div className="chat-input-resize" role="separator" tabIndex={0} aria-orientation="horizontal"
@@ -498,20 +499,27 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
             event.preventDefault();
           }}/>
         <textarea id="chat-draft" ref={editor} aria-label={t("Write a message.")} style={{ height: draftHeight }}
-          value={draft} maxLength={20000} disabled={busy}
-          placeholder={t("Write a message.")} onChange={event => write(event.target.value)}
+          value={draft} maxLength={100000} title={t("Enter sends, Shift+Enter starts a new line, Esc stops the answer.")}
+          placeholder={busy ? t("Write to Prism while it works…") : chat.pendingApproval ? t("Answer yes, or write what to change…") : t("Write a message.")}
+          onChange={event => write(event.target.value)}
+          onPaste={event => {
+            const { files } = event.clipboardData;
+            if (!files.length || event.clipboardData.getData("text/plain")) return;
+            event.preventDefault();
+            const before = chat.files.filter(file => file.name.startsWith("incollata-")).length;
+            chat.attach(Array.from(files, (file, index) => new File([file], pastedName(file, before + index + 1), { type: file.type })));
+          }}
           onKeyDown={event => {
-            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-              event.preventDefault();
-              void submit();
-            }
+            if (!enterSends(event.nativeEvent)) return;
+            event.preventDefault();
+            if (written) void submit();
           }}/>
         <div className="action-row">
           <input ref={picker} type="file" hidden multiple
             onChange={event => { if (event.currentTarget.files) chat.attach(event.currentTarget.files); event.currentTarget.value = ""; }}/>
-          <button type="button" title={t("Drop files here to attach them.")} disabled={busy} onClick={() => picker.current?.click()}><Paperclip/>{t("Attach")}</button>
-          {busy ? <button className="review" type="button" disabled={chat.phase === "stopping" || chat.phase === "preparing"} onClick={() => void chat.stop()}><Square/>{t("Stop response")}</button>
-            : <button className="review" type="submit" disabled={!canSend}><Send/>{t("Send message")}</button>}
+          <button type="button" title={t("Drop files here to attach them.")} onClick={() => picker.current?.click()}><Paperclip/>{t("Attach")}</button>
+          {busy && <button className="review" type="button" title="Esc" disabled={chat.phase === "stopping"} onClick={() => void chat.stop()}><Square/>{t("Stop response")}</button>}
+          {(!busy || written) && <button className="review" type="submit" disabled={!canSend}><Send/>{t("Send message")}</button>}
         </div>
       </form>
     </div>

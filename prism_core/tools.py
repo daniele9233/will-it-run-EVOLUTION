@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import ast
 import base64
+import difflib
+import errno
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,8 +28,8 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from . import cad3d, code_map, computer_use, documents, file_copies, freecad_engine, pdf_export
-from .file_search import SKIPPED_DIRS
+from . import background, cad3d, code_check, code_map, computer_use, document_reader, documents, file_copies, freecad_engine, pdf_export
+from .file_search import SKIPPED_DIRS, decoded, encoded, files_below, is_text, matches, project_files
 from .paths import redact_text
 
 COMPUTER_USE_TOOLS = frozenset(
@@ -54,6 +57,7 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 COMMAND_TIMEOUT_S = 120
 MAX_COMMAND_TIMEOUT_S = 600
 MAX_COMMAND_BYTES = 64 * 1024 * 1024
+DOCUMENT_SEARCH_S = 25.0
 
 RiskLevel = Literal["low", "medium", "high"]
 
@@ -101,7 +105,7 @@ class ToolExecutionResult(BaseModel):
     exit_code: int | None = None
     test_passed: bool | None = None
     preview_data_url: str | None = None
-    image_data_url: str | None = None
+    images: list[tuple[str, str]] = Field(default_factory=list)  # name and data URL, for models that see
 
 
 class PendingApproval(BaseModel):
@@ -120,11 +124,69 @@ class PendingApproval(BaseModel):
     preview_data_url: str | None = None
 
 
+def _write(path: Path, data: bytes) -> None:
+    """Write a file whole, or leave it as it was: a full disk must not leave half of it."""
+    full = "Il disco è pieno: {}. Libera spazio e riprova."
+    before = path.read_bytes() if path.is_file() else None
+    if shutil.disk_usage(path.parent).free + len(before or b"") < len(data) + 1_000_000:
+        raise ValueError(full.format("il file è rimasto com'era"))
+    try:
+        path.write_bytes(data)
+    except OSError as exc:
+        left = "il file è rimasto com'era"
+        try:
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(before)
+        except OSError:
+            left = "il file è scritto a metà, restore_file ne riprende la versione di prima"
+        if exc.errno == errno.ENOSPC:
+            raise ValueError(full.format(left)) from None
+        raise
+
+
 def _truncate(text: str, limit: int = MAX_OUTPUT) -> str:
     clean = redact_text(text)
     if len(clean) <= limit:
         return clean
     return clean[:limit] + f"\n... [troncato: altri {len(clean) - limit} caratteri]"
+
+
+def _truncate_middle(text: str, limit: int = MAX_OUTPUT) -> str:
+    """For what a command prints: its beginning and, above all, its end, where the errors are."""
+    clean = redact_text(text)
+    if len(clean) <= limit:
+        return clean
+    head, tail = clean[: limit // 4], clean[-(limit - limit // 4) :]
+    return f"{head}\n... [troncato: altri {len(clean) - limit} caratteri]\n{tail}"
+
+
+def _shell(command: str) -> list[str]:
+    # Without this Windows PowerShell prints accents in the encoding of the console.
+    return ["powershell", "-NoProfile", "-NonInteractive", "-Command", f"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); {command}"]
+
+
+def _nearest(text: str, old: str) -> tuple[str, str]:
+    """For a text to replace that is not in the file: the same text but for spaces at the end of lines, or a hint with what is nearest."""
+    rows, wanted = text.split("\n"), old.strip("\n").split("\n")
+    trailing = [n for n in range(len(rows) - len(wanted) + 1) if all(a.rstrip() == b.rstrip() for a, b in zip(rows[n:], wanted))]
+    if len(trailing) == 1:
+        return "\n".join(rows[trailing[0] : trailing[0] + len(wanted)]), ""
+    size, at = len(wanted), None
+    if not trailing:
+        same = [n for n in range(len(rows) - size + 1) if all(a.strip() == b.strip() for a, b in zip(rows[n:], wanted))]
+        if len(same) == 1:
+            at = same[0]
+        else:
+            offset, key = max(enumerate(wanted), key=lambda item: len(item[1].strip()))
+            close = difflib.get_close_matches(key.strip(), [row.strip() for row in rows], n=1, cutoff=0.6) if len(rows) <= 20_000 and key.strip() else []
+            if close:
+                at = max(0, next(n for n, row in enumerate(rows) if row.strip() == close[0]) - offset)
+    if at is None:
+        return "", ""
+    shown = rows[at : at + min(size, 30)]
+    return "", f" Il testo più vicino è alle righe {at + 1}-{at + len(shown)}, copialo esattamente così:\n" + "\n".join(shown)
 
 
 def _image_type(head: bytes) -> str | None:
@@ -154,6 +216,10 @@ def _command_timeout(args: dict[str, Any]) -> int:
     return min(wanted, MAX_COMMAND_TIMEOUT_S) if wanted > 0 else COMMAND_TIMEOUT_S
 
 
+# What programs print has to reach Prism with its accents.
+_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
+
 def _run_command(
     tool: str, risk: RiskLevel, command: list[str], workspace: Path, args: dict[str, Any], cancelled: Callable[[], bool],
 ) -> ToolExecutionResult:
@@ -173,6 +239,7 @@ def _run_command(
             stderr=err,
             creationflags=NO_WINDOW,
             start_new_session=os.name != "nt",
+            env=_ENV,
         )
         while not stopped:
             try:
@@ -185,7 +252,7 @@ def _run_command(
             elif time.perf_counter() - started >= limit:
                 stopped = (
                     f"comando interrotto dopo {limit} s. Se gli serve solo piu tempo rilancialo con \"timeout\" piu alto "
-                    f"(massimo {MAX_COMMAND_TIMEOUT_S}); se e un server o un processo che non finisce, avvialo in background."
+                    f"(massimo {MAX_COMMAND_TIMEOUT_S}); se e un server o un processo che non finisce, rilancialo con powershell e background=true."
                 )
             elif os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size > MAX_COMMAND_BYTES:
                 stopped = "comando interrotto: sta stampando troppo. Salva i dati in un file o riduci l'output."
@@ -194,7 +261,7 @@ def _run_command(
         texts = []
         for stream in (out, err):
             stream.seek(0)
-            texts.append(stream.read(MAX_COMMAND_BYTES).decode("utf-8", errors="replace").replace("\r\n", "\n"))
+            texts.append(decoded(stream.read(MAX_COMMAND_BYTES))[0].replace("\r\n", "\n"))
     label = "\n[stderr]\n" if tool == "run_python" else "\n"
     combined = (texts[0] + (label + texts[1] if texts[1] else "")).strip()
     heading = f"ERROR: {stopped}\nOutput fino a quel momento:" if stopped else f"exit code {proc.returncode}"
@@ -203,7 +270,7 @@ def _run_command(
         ok=ok,
         tool=tool,
         risk=risk,
-        output=_truncate(f"{heading}\n{combined}"),
+        output=_truncate_middle(f"{heading}\n{combined}"),
         exit_code=None if stopped else proc.returncode,
         test_passed=ok if tool == "run_tests" else None,
         duration_ms=round((time.perf_counter() - started) * 1000, 1),
@@ -290,7 +357,7 @@ def classify_tool(
             once_per_target=dec.once_per_target,
         )
 
-    if t in ("list_dir", "read_file", "grep", "find_code", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
+    if t in ("list_dir", "read_file", "grep", "background_task", "find_code", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
         return ToolClassification(tool=t, risk="low", reason="Lettura in sola consultazione.", requires_approval=False)
 
     if t == "sculta_eval":
@@ -301,6 +368,9 @@ def classify_tool(
 
     if t == "photoreal_3d_build":
         return ToolClassification(tool=t, risk="low", reason="Generazione B-Rep con l'interfaccia geometrica di Prism Studio.", requires_approval=False)
+
+    if t == "todo":
+        return ToolClassification(tool=t, risk="low", reason="Elenco delle parti del lavoro.", requires_approval=False)
 
     if t == "memory_remember":
         return ToolClassification(tool=t, risk="low", reason="Salvataggio di una nota nella memoria del progetto.", requires_approval=False)
@@ -358,7 +428,7 @@ def classify_tool(
         return ToolClassification(
             tool=t,
             risk="medium",
-            reason=f"Creazione/aggiornamento { {'export_pdf': 'PDF', 'export_docx': 'documento Word'}.get(t, 'file') } '{raw}'.",
+            reason=f"Creazione/aggiornamento {documents.KINDS.get(suffix, 'file')} '{raw}'.",
             requires_approval=False,
         )
 
@@ -441,10 +511,13 @@ def get_openai_tool_schemas(
             "type": "function",
             "function": {
                 "name": "list_dir",
-                "description": "List files and folders inside a workspace directory.",
+                "description": "List files and folders inside a workspace directory, or find files by name anywhere below it with glob.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"path": {"type": "string", "description": "Relative directory path (empty for workspace root)."}},
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative directory path (empty for workspace root)."},
+                        "glob": {"type": "string", "description": "File name to look for in all subfolders, e.g. '*.xlsx'."},
+                    },
                     "required": [],
                 },
             },
@@ -453,13 +526,14 @@ def get_openai_tool_schemas(
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a UTF-8 text file inside the workspace, or look at an image file if you can see images. For a long file give the line to start from.",
+                "description": "Read a file inside the workspace: text, PDF, Word, Excel (cells and formulas), PowerPoint, OpenDocument, EPUB, RTF, or look at an image if you can see images. For a long file give the line to start from.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "Relative path to the file."},
                         "line": {"type": "integer", "description": "Line to start from, e.g. one given by find_code or grep."},
                         "offset": {"type": "integer", "description": "Character offset to continue reading."},
+                        "page": {"type": "integer", "description": "Only for a scanned PDF: first page to look at."},
                     },
                     "required": ["path"],
                 },
@@ -565,6 +639,22 @@ def get_openai_tool_schemas(
         {
             "type": "function",
             "function": {
+                "name": "export_xlsx",
+                "description": "Create a NEW Excel file (.xlsx) from Markdown tables. Each table is one sheet, named by the '## Name' heading before it. The header is row 1, data starts at row 2. Cells may hold formulas: {r} is the row's own number, e.g. =B{r}*C{r}, and =SUM(B2:B{r-1}) in the last row. Other sheets: ='Sheet name'!B2. Write plain numbers (1200.50), '1200.50 €', '22%' and dates as 2027-01-31. For a chart add a line after the table: 'Grafico a colonne: LabelColumn, ValueColumn' (also: a linee, a barre, a torta). To change an existing Excel file use run_python with openpyxl instead.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative .xlsx filename inside the workspace."},
+                        "content": {"type": "string", "description": "Markdown with headings and tables, or its next rows."},
+                        "append": {"type": "boolean", "description": "true to add rows or sheets to the end of the file you already exported to this path."},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "delete_file",
                 "description": "Delete a file inside the workspace. Prism asks the user when needed.",
                 "parameters": {
@@ -638,8 +728,41 @@ def get_openai_tool_schemas(
                     "properties": {
                         "command": {"type": "string", "description": "PowerShell command line."},
                         "timeout": _TIMEOUT_SCHEMA,
+                        "background": {"type": "boolean", "description": "true for servers and other commands that do not end: it returns at once and the command keeps running."},
                     },
                     "required": ["command"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "todo",
+                "description": "Your list of the parts of a request, shown to the user. Use it when the request has 3 or more parts: write it before starting, and send it again, whole, each time a part is done. Not for simple requests.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"items": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {"text": {"type": "string"}, "done": {"type": "boolean"}},
+                        "required": ["text", "done"],
+                    }}},
+                    "required": ["items"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "background_task",
+                "description": "Read the new output of a command started with background=true, or stop it.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Its id, e.g. bg1."},
+                        "action": {"type": "string", "enum": ["read", "stop"]},
+                        "wait": {"type": "integer", "description": "Seconds to wait for it to end before reading (max 300)."},
+                    },
+                    "required": ["id", "action"],
                 },
             },
         },
@@ -1031,6 +1154,12 @@ class ApprovalManager:
             self._events[aid] = threading.Event()
         return req
 
+    def restore(self, request: PendingApproval) -> None:
+        """Ask again a question that was open when Prism was closed."""
+        with self._lock:
+            self._pending[request.id] = request
+            self._events[request.id] = threading.Event()
+
     def wait_decision(self, approval_id: str, timeout_s: float = 300.0) -> PendingApproval | None:
         with self._lock:
             ev = self._events.get(approval_id)
@@ -1066,6 +1195,24 @@ class ApprovalManager:
         return [x for x in items if x.decision == "pending"]
 
 
+def _document_texts(workspace: Path, start: Path) -> dict[str, str]:
+    """The text of the PDF, Word, Excel... files to search in, as far as a short wait allows."""
+    texts: dict[str, str] = {}
+    deadline = time.monotonic() + DOCUMENT_SEARCH_S
+    for path in [start] if start.is_file() else project_files(workspace.resolve()):
+        if not document_reader.is_document(path) or (start != path and start not in path.parents):
+            continue
+        rel = path.relative_to(workspace.resolve()).as_posix()
+        if time.monotonic() > deadline:
+            texts[rel] = ""
+            continue
+        try:
+            texts[rel] = document_reader.text_of(path)
+        except (OSError, document_reader.UnreadableDocument):
+            continue
+    return texts
+
+
 def execute_workspace_tool(
     tool: str,
     arguments: dict[str, Any],
@@ -1076,6 +1223,7 @@ def execute_workspace_tool(
     timeout_s: float = 60.0,
     sees_images: bool = False,
     cancelled: Callable[[], bool] = lambda: False,
+    before_change: Callable[[Path], None] = lambda _path: None,
 ) -> ToolExecutionResult:
     """Execute one workspace tool safely after risk checks/approval."""
     t0 = time.perf_counter()
@@ -1092,8 +1240,18 @@ def execute_workspace_tool(
 
     def copy_first(target: Path) -> str:
         """Must succeed before the file changes: an error here leaves it untouched."""
+        before_change(target)
         copied = target.is_file() and file_copies.save(session_id, target)
         return " Copia dell'originale salvata: restore_file la ripristina." if copied else ""
+
+    def background_state(task: Any, printed: bytes, before: str = "") -> ToolExecutionResult:
+        text = decoded(printed)[0].replace("\r\n", "\n").strip()
+        advice = f" Continua a lavorare; leggi o ferma con background_task id={task.id}." if task.proc.poll() is None else ""
+        return ToolExecutionResult(
+            ok=task.stopped or task.proc.poll() in (None, 0), tool=t, risk=cls.risk,
+            output=_truncate_middle(f"{before}{task.id}: {task.state()}.{advice}\n{text or '(nessun nuovo output)'}"),
+            duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+        )
 
     def run_command(argv: list[str], cwd: Path) -> ToolExecutionResult:
         started = time.time()
@@ -1139,7 +1297,7 @@ def execute_workspace_tool(
                 output=_truncate(out_text),
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
                 preview_data_url=preview,
-                image_data_url=preview if sees_images else None,
+                images=[(str(args.get("path") or t), preview)] if preview and sees_images else [],
             )
 
         if t == "list_dir":
@@ -1147,11 +1305,19 @@ def execute_workspace_tool(
             if not target.is_dir():
                 raise ValueError(f"Cartella non trovata: {args.get('path') or '.'}")
             rows: list[str] = []
-            for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:150]:
-                if entry.name in SKIPPED_DIRS:
-                    continue
+            wanted = str(args.get("glob") or "").strip()
+            if wanted:
+                found = [rel for path in files_below(workspace.resolve(), target)
+                         if matches(path.relative_to(target).as_posix(), wanted) and (rel := path.relative_to(workspace.resolve()).as_posix())]
+                more = f"\n... [altri {len(found) - 300} file: restringi glob o path]" if len(found) > 300 else ""
+                return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=_truncate("\n".join(found[:300]) + more if found else "Nessun file trovato."),
+                                           duration_ms=round((time.perf_counter() - t0) * 1000, 1))
+            entries = [entry for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())) if entry.name not in SKIPPED_DIRS]
+            for entry in entries[:200]:
                 tag = "[DIR]" if entry.is_dir() else f"[{entry.stat().st_size} B]"
                 rows.append(f"{tag:12s} {entry.name}")
+            if len(entries) > 200:
+                rows.append(f"... [altri {len(entries) - 200}: usa glob per cercare un nome]")
             out = "\n".join(rows) if rows else "(cartella vuota)"
             return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=_truncate(out), duration_ms=round((time.perf_counter() - t0) * 1000, 1))
 
@@ -1173,15 +1339,33 @@ def execute_workspace_tool(
                     tool=t,
                     risk=cls.risk,
                     output=f"Immagine {args.get('path')} ({mime}, {size} B): la trovi nel prossimo messaggio.",
-                    image_data_url=f"data:{mime};base64,{base64.b64encode(target.read_bytes()).decode('ascii')}",
+                    images=[(str(args.get("path")), f"data:{mime};base64,{base64.b64encode(target.read_bytes()).decode('ascii')}")],
                     duration_ms=round((time.perf_counter() - t0) * 1000, 1),
                 )
-            if b"\x00" in head or head.startswith((b"%PDF", b"PK\x03\x04", b"GGUF")):
+            if document_reader.is_document(target):
+                try:
+                    text = document_reader.text_of(target)
+                except document_reader.ScannedDocument as exc:
+                    if not sees_images:
+                        raise ValueError(f"{exc} Per leggerla serve un modello che vede le immagini.") from None
+                    pages, total = document_reader.page_images(target, int(args.get("page") or 1))
+                    if not pages:
+                        raise ValueError(f"'{args.get('path')}' non ha altre pagine da mostrare: sono {total}.") from None
+                    last = pages[-1][0]
+                    return ToolExecutionResult(
+                        ok=True, tool=t, risk=cls.risk,
+                        output=f"'{args.get('path')}' è una scansione di {total} pagine: trovi le pagine {pages[0][0]}-{last} come immagini nel prossimo messaggio."
+                               + (f" Per le altre richiama read_file con page={last + 1}." if last < total else ""),
+                        images=[(f"{args.get('path')}, pagina {number}", url) for number, url in pages],
+                        duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+                    )
+            elif not is_text(head) or head.startswith((b"%PDF", b"PK\x03\x04", b"GGUF")):
                 raise ValueError(
                     f"'{args.get('path')}' e un file binario ({target.suffix or 'bin'}, {target.stat().st_size} B): "
                     "read_file legge solo file di testo."
                 )
-            text = target.read_text(encoding="utf-8", errors="replace")
+            else:
+                text = decoded(target.read_bytes())[0].replace("\r\n", "\n").replace("\r", "\n")
             offset = max(0, int(args.get("offset") or 0))
             line = int(args.get("line") or 0)
             if line > 1 and not offset:
@@ -1212,7 +1396,8 @@ def execute_workspace_tool(
                 raise ValueError("Pattern di ricerca mancante.")
             if not start.exists():
                 raise ValueError(f"Percorso non trovato: {args.get('path')}")
-            request = {"root": str(workspace.resolve()), "start": str(start), "pattern": pattern, "glob": str(args.get("glob") or "")}
+            request = {"root": str(workspace.resolve()), "start": str(start), "pattern": pattern, "glob": str(args.get("glob") or ""),
+                       "documents": _document_texts(workspace, start)}
             try:
                 proc = subprocess.run(
                     [sys.executable, "-I", "-X", "utf8", str(Path(__file__).with_name("file_search.py"))],
@@ -1238,27 +1423,31 @@ def execute_workspace_tool(
             old, new = args.get("old_string"), args.get("new_string")
             if not isinstance(old, str) or not isinstance(new, str) or not old or old == new:
                 raise ValueError("Servono old_string (testo esatto da sostituire) e new_string, diversi tra loro.")
-            try:
-                text = target.read_bytes().decode("utf-8")
-            except UnicodeDecodeError:
-                raise ValueError(f"'{args.get('path')}' non e un file di testo UTF-8: non modificato.") from None
+            data = target.read_bytes()
+            text, encoding = decoded(data)
+            if encoding is None or not is_text(data[:4096]):
+                raise ValueError(f"'{args.get('path')}' è binario o danneggiato: non modificato.")
             if "\r\n" in text:
                 # read_file shows \n: match the file's own newlines so an edit never mixes them.
                 old, new = (part.replace("\r\n", "\n").replace("\n", "\r\n") for part in (old, new))
             count = text.count(old)
             if count == 0:
-                raise ValueError("old_string non trovato: rileggi il file con read_file e copia il testo esatto, spazi compresi.")
+                exact, hint = _nearest(text.replace("\r\n", "\n"), old.replace("\r\n", "\n"))
+                if not exact:
+                    raise ValueError("old_string non trovato nel file." + (hint or " Rileggilo con read_file e copia il testo esatto, spazi compresi."))
+                newline = "\r\n" if "\r\n" in text else "\n"
+                old, new, count = exact.replace("\n", newline), new.strip("\r\n"), 1
             if count > 1 and args.get("replace_all") is not True:
                 raise ValueError(f"old_string compare {count} volte: aggiungi righe di contesto o usa replace_all=true.")
             undo = copy_first(target)
-            target.write_bytes(text.replace(old, new).encode("utf-8"))
+            _write(target, encoded(text.replace(old, new), encoding))
             file_copies.wrote(session_id, target)
             rel = target.relative_to(workspace.resolve()).as_posix()
             return ToolExecutionResult(
                 ok=True,
                 tool=t,
                 risk=cls.risk,
-                output=f"Modificato {rel} ({count} sostituzion{'e' if count == 1 else 'i'}).{undo}",
+                output=f"Modificato {rel} ({count} sostituzion{'e' if count == 1 else 'i'}).{undo}{code_check.note(target, text.replace(old, new))}",
                 saved_file=rel,
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
@@ -1279,7 +1468,7 @@ def execute_workspace_tool(
                 ok=True,
                 tool=tool_name,
                 risk=cls.risk,
-                output=f"{'PDF enterprise' if suffix == '.pdf' else 'Documento Word'} salvato: {res['path']} ({res['summary']}).{undo}",
+                output=f"{documents.KINDS[suffix]} salvato: {res['path']} ({res['summary']}).{undo}",
                 saved_file=res["path"],
                 pages=res["pages"],
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
@@ -1299,11 +1488,11 @@ def execute_workspace_tool(
             existed, undo = target.exists(), copy_first(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             append = bool(args.get("append", False)) and target.is_file()
-            if append:
-                with target.open("a", encoding="utf-8") as fh:
-                    fh.write(content)
-            else:
-                target.write_text(content, encoding="utf-8")
+            before, encoding = decoded(target.read_bytes()) if target.is_file() else ("", "utf-8")
+            if os.linesep != "\n" and ("\r\n" in before or not before):
+                content = content.replace("\r\n", "\n").replace("\n", os.linesep)
+            _write(target, encoded(before + content, encoding) if append and encoding else (
+                target.read_bytes() + content.encode("utf-8") if append else encoded(content, encoding)))
             file_copies.wrote(session_id, target)
             if not existed and approvals is not None:
                 approvals.mark_created(session_id, target)
@@ -1312,7 +1501,7 @@ def execute_workspace_tool(
                 ok=True,
                 tool=t,
                 risk=cls.risk,
-                output=f"{'Aggiunto a' if append else 'Scritto'} {rel} ({len(content)} caratteri).{undo}",
+                output=f"{'Aggiunto a' if append else 'Scritto'} {rel} ({len(content)} caratteri).{undo}{code_check.note(target, before + content if append else content)}",
                 saved_file=rel,
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
@@ -1322,6 +1511,7 @@ def execute_workspace_tool(
             if not target.is_file():
                 raise ValueError(f"File non trovato: {args.get('path')}")
             rel = target.relative_to(workspace.resolve()).as_posix()
+            before_change(target)
             file_copies.save(session_id, target, always=True)
             target.unlink()
             return ToolExecutionResult(
@@ -1335,6 +1525,7 @@ def execute_workspace_tool(
 
         if t == "restore_file":
             target = resolve_confined(workspace, str(args.get("path") or ""))
+            before_change(target)
             older = file_copies.restore(session_id, target)
             rel = target.relative_to(workspace.resolve()).as_posix()
             return ToolExecutionResult(
@@ -1359,7 +1550,7 @@ def execute_workspace_tool(
             cmd_raw = str(args.get("command") or "").strip()
             root = workspace.resolve()
             if cmd_raw:
-                cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd_raw]
+                cmd = _shell(cmd_raw)
             elif (root / "pytest.ini").is_file() or (root / "pyproject.toml").is_file() or any(root.glob("**/test_*.py")):
                 cmd = [sys.executable, "-B", "-m", "pytest", "-q"]
             elif (root / "package.json").is_file():
@@ -1380,8 +1571,21 @@ def execute_workspace_tool(
             ps_cmd = str(args.get("command") or "").strip()
             if not ps_cmd:
                 raise ValueError("Comando PowerShell mancante.")
-            command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd]
-            return run_command(command, workspace)
+            if args.get("background") is True:
+                task, printed = background.start(session_id, ps_cmd, _shell(ps_cmd), workspace.resolve(), _ENV, cancelled)
+                return background_state(task, printed)
+            return run_command(_shell(ps_cmd), workspace)
+
+        if t == "background_task":
+            task = background._find(session_id, str(args.get("id") or "").strip())
+            if task is None:
+                raise ValueError(f"Nessun comando in background con questo id. Ci sono: {background.names(session_id) or 'nessuno'}.")
+            if str(args.get("action") or "read") == "stop":
+                stopped = background.stop(session_id, task.id)
+                return background_state(task, task.news(), "" if stopped else "Era già finito. ")
+            if (seconds := max(0, min(300, int(args.get("wait") or 0)))):
+                background.wait(task, seconds, cancelled)
+            return background_state(task, task.news())
 
         raise ValueError(f"Tool non supportato: {tool}")
     except Exception as exc:

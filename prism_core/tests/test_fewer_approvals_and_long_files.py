@@ -35,7 +35,7 @@ def test_changing_a_project_file_needs_no_approval_and_can_be_undone(tmp_path: P
         _call("write_file", {"path": "app.py", "content": "tutto nuovo\n"}),
         _answer("fatto"),
     ]
-    _scripted(monkeypatch, lambda n, _m: steps[n - 1])
+    _scripted(monkeypatch, lambda n, _m: steps[min(n, len(steps)) - 1])
     done = _turn(_orchestrator(tmp_path), ws)
     assert done.status == "completed" and [s.status for s in done.steps] == ["executed", "executed"]
     assert (ws / "app.py").read_text(encoding="utf-8") == "tutto nuovo\n"

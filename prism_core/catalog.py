@@ -14,6 +14,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field
 
+from .downloads import VisionFile
 from .fit import FitResult, analyze_fit, parse_params_b, parse_quant
 from .hardware import HardwareService, ResourceBudget
 from .paths import default_models_dir, model_library_roots
@@ -31,6 +32,7 @@ class ModelFileEntry(BaseModel):
     download_url: str
     sha256: str | None = None
     installed_path: str | None = None
+    vision: VisionFile | None = None  # the file that lets this model read pictures
     fit: FitResult
 
 
@@ -250,7 +252,36 @@ _UNCENSORED_RE = re.compile(r"\b(?:uncensored|abliterated|dolphin|heretic|josief
 _VISION_RE = re.compile(r"(?:^|[-_ /])(?:vl|vision|pixtral|llava|gemma-?3|minicpm-?v|internvl|qwen2\.5-?vl|qwen3\.5)(?:$|[-_ /])", re.I)
 _CODING_RE = re.compile(r"\b(?:coder|code|devstral|codestral|starcoder|qwen3|qwen4|granite|deepseek)\b", re.I)
 _REASONING_RE = re.compile(r"\b(?:r1|qwq|qwen3|qwen4|thinking|reason|phi-?4|deepseek)\b", re.I)
-_AUX_GGUF_RE = re.compile(r"(?:^dflash-|mmproj|imatrix|qwen4-35b-a3b-ngram|draft|vocab|adapter|lora)", re.I)
+_AUX_GGUF_RE = re.compile(r"(?:(?:^|/)(?:dflash|dspark|mtp)-|mmproj|imatrix|qwen4-35b-a3b-ngram|draft|vocab|adapter|lora)", re.I)
+
+
+# Which vision file to take when a model offers several: F16 runs on every backend, F32 is twice the size for nothing.
+_VISION_RANKS = (("bf16", 1), ("f16", 0), ("q8_0", 2), ("f32", 4))
+
+
+def _vision_file(repo: str, entries: list[Any]) -> VisionFile | None:
+    found: list[tuple[int, str, int, str | None]] = []
+    for entry in entries:
+        path = str(entry.get("path") or "") if isinstance(entry, dict) else ""
+        low = path.lower()
+        if "mmproj" not in low or not low.endswith(".gguf"):
+            continue
+        lfs = entry.get("lfs") or {}
+        size = int(lfs.get("size") or entry.get("size") or 0)
+        if size <= 0:
+            continue
+        rank = next((r for precision, r in _VISION_RANKS if precision in low), 3)
+        found.append((rank, path, size, lfs.get("oid")))
+    if not found:
+        return None
+    _, path, size, sha = min(found)
+    return VisionFile(
+        filename=path,
+        size_bytes=size,
+        size_gb=round(size / (1024**3), 2),
+        download_url=f"https://huggingface.co/{repo}/resolve/main/{path}?download=true",
+        sha256=str(sha) if sha else None,
+    )
 
 
 def classify_model_meta(name: str, tags: list[str] | None = None) -> dict[str, Any]:
@@ -569,6 +600,7 @@ class CatalogService:
         if not isinstance(entries, list):
             return []
 
+        vision = _vision_file(clean_repo, entries)
         files: list[ModelFileEntry] = []
         for entry in entries:
             if not isinstance(entry, dict) or entry.get("type") != "file":
@@ -591,6 +623,7 @@ class CatalogService:
                 quant=quant,
                 size_bytes=size_b,
                 ctx_size=ctx_size,
+                vision_mmproj_gb=vision.size_gb if vision else 0.0,
             )
             dl_url = f"https://huggingface.co/{clean_repo}/resolve/main/{path}?download=true"
             files.append(
@@ -601,6 +634,7 @@ class CatalogService:
                     size_gb=round(size_b / (1024**3), 2),
                     download_url=dl_url,
                     sha256=str(sha) if sha else None,
+                    vision=vision,
                     fit=fit,
                 )
             )

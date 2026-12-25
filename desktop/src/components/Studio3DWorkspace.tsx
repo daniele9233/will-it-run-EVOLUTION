@@ -53,6 +53,7 @@ import {
 } from "../lib/studio3d";
 import type { ViewportBuildProgress, ViewportMeshStats, ViewportShading, ViewportViewMode } from "./PrismStudioViewport";
 import type { PanelProps } from "./Terminal";
+import { WorkingNote } from "./WorkingLine";
 import "./Studio3DWorkspace.css";
 
 const Viewport = lazy(() => import("./PrismStudioViewport"));
@@ -1189,8 +1190,8 @@ export function Studio3DWorkspace(w: PanelProps) {
       </div>
 
       {(busyPhase || job) && (
-        <div className="studio3d-status-bar" role="status">
-          <span>{busyPhase || job?.active_label}</span>
+        <div className="studio3d-status-bar">
+          {isRunning ? <WorkingNote label={livePhaseDisplay || t("Prism is working")}/> : <span role="status">{livePhaseDisplay}</span>}
           <span>
             {job
               ? `${job.mode === "sculpt" ? "Sculpt" : "Box"} · ${job.transport === "live" ? "MCP Live" : "Headless"} · ${(job.duration_ms / 1000).toFixed(1)}s`

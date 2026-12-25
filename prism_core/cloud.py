@@ -12,12 +12,14 @@ import ctypes
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, Field
 
+from .model_link import persistent, while_wanted
 from .paths import prism_roaming_dir
 
 CloudProviderId = Literal["claude", "openai", "deepseek", "gemini"]
@@ -247,9 +249,19 @@ class CloudVault:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.2,
         max_tokens: int = 2048,
-        timeout_s: float = 90.0,
+        timeout_s: float = 300.0,
+        cancelled: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Normalized OpenAI-shaped completion response across Claude, OpenAI, DeepSeek, and Gemini."""
+
+        def send(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+            def once(extensions: dict[str, Any]) -> dict[str, Any]:
+                with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
+                    resp = client.post(url, headers=headers, json=body, extensions=extensions)
+                resp.raise_for_status()
+                return resp.json()
+
+            return persistent(lambda: while_wanted(once, cancelled), cancelled, attempts=4, busy_too=True)
         key = self.load_key(provider)
         if not key:
             raise SecretError(f"Chiave API mancante per {provider}. Configurala in Impostazioni -> Modelli Cloud.")
@@ -305,14 +317,11 @@ class CloudVault:
                     }
                     for t in tools
                 ]
-            resp = httpx.post(
+            data = send(
                 "https://api.anthropic.com/v1/messages",
-                headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                json=body,
-                timeout=timeout_s,
+                {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                body,
             )
-            resp.raise_for_status()
-            data = resp.json()
             text_out = ""
             tool_calls_out: list[dict[str, Any]] = []
             for blk in data.get("content") or []:
@@ -350,14 +359,7 @@ class CloudVault:
         }
         if tools:
             body["tools"] = tools
-        resp = httpx.post(
-            f"{base}/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json=body,
-            timeout=timeout_s,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        data = send(f"{base}/chat/completions", {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, body)
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
         usage = data.get("usage") or {}

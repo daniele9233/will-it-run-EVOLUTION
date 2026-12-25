@@ -308,7 +308,7 @@ export function Terminal(w: PanelProps) {
       <Home/>
     </button>
     <nav className="terminal-nav" ref={nav}>{pages.map(p=>
-      <button key={p} aria-current={p===w.page?"page":undefined} onClick={()=>w.go(p)}>{labels[p]}</button>)}
+      <button key={p} aria-current={p===w.page?"page":undefined} onClick={()=>w.go(p)}>{labels[p]}{p==="chat" && w.chat.phase!==null && <i className="nav-working" title={t("Prism is working")}/>}</button>)}
     </nav>
     <AppVersion/>
   </div>

@@ -39,6 +39,16 @@ class DiskPlan(BaseModel):
     suggested_max_gb: float
 
 
+class VisionFile(BaseModel):
+    """The separate GGUF (`mmproj`) without which a model cannot read pictures."""
+
+    filename: str
+    size_bytes: int
+    size_gb: float
+    download_url: str
+    sha256: str | None = None
+
+
 class DownloadRecord(BaseModel):
     id: str
     repo: str
@@ -216,6 +226,53 @@ class DownloadManager:
             row = self._conn.execute("SELECT * FROM prism_downloads WHERE id = ?", (download_id,)).fetchone()
             return self._row_to_record(row) if row else None
 
+    def _folder_for(self, repo: str, target_dir: str | Path | None) -> Path:
+        base_dir = Path(target_dir).expanduser().resolve() if target_dir else self.models_dir
+        repo_parts = [re.sub(r"[^A-Za-z0-9._-]+", "_", p) for p in repo.strip("/").split("/")[:2] if p]
+        return base_dir.joinpath(*repo_parts) if repo_parts else base_dir
+
+    def _has_vision(self, folder: Path) -> bool:
+        """Is a vision file in this folder, or on its way? All the sizes of a model share one."""
+        if any(folder.glob("*mmproj*.gguf")):
+            return True
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM prism_downloads WHERE target_dir = ? AND lower(filename) LIKE '%mmproj%' "
+                "AND status IN ('queued', 'downloading', 'paused', 'verifying') LIMIT 1",
+                (str(folder),),
+            ).fetchone()
+        return row is not None
+
+    def enqueue_model(
+        self,
+        *,
+        repo: str,
+        filename: str,
+        url: str,
+        size_bytes: int,
+        vision: VisionFile | None = None,
+        quant: str = "Q4_K_M",
+        sha256: str | None = None,
+        target_dir: str | Path | None = None,
+        reserve_gb: float | None = None,
+        start_immediately: bool = True,
+    ) -> tuple[list[DownloadRecord], DiskPlan]:
+        """Queue a model and, if it reads pictures, its vision file: both or neither, within the disk reserve."""
+        folder = self._folder_for(repo, target_dir)
+        wanted: list[dict[str, Any]] = [{"filename": filename, "url": url, "size_bytes": size_bytes, "quant": quant, "sha256": sha256}]
+        if vision is not None and not self._has_vision(folder):
+            here = folder / _safe_filename(filename)
+            if here.is_file() and here.stat().st_size == size_bytes:
+                wanted.clear()  # downloaded before Prism fetched vision too: only that part is missing
+            wanted.append({"filename": vision.filename, "url": vision.download_url, "size_bytes": vision.size_bytes,
+                           "quant": "visione", "sha256": vision.sha256})
+        reserve = reserve_gb if reserve_gb is not None else self.reserve_gb
+        plan = plan_download(folder, sum(item["size_bytes"] for item in wanted), reserve_gb=reserve)
+        if not plan.allowed:
+            return [], plan
+        records = [self.enqueue(repo=repo, target_dir=target_dir, reserve_gb=reserve, start_immediately=start_immediately, **item)[0] for item in wanted]
+        return [r for r in records if r is not None], plan
+
     def enqueue(
         self,
         *,
@@ -230,9 +287,7 @@ class DownloadManager:
         start_immediately: bool = True,
     ) -> tuple[DownloadRecord | None, DiskPlan]:
         safe_fn = _safe_filename(filename)
-        base_dir = Path(target_dir).expanduser().resolve() if target_dir else self.models_dir
-        repo_parts = [re.sub(r"[^A-Za-z0-9._-]+", "_", p) for p in repo.strip("/").split("/")[:2] if p]
-        dest_dir = base_dir.joinpath(*repo_parts) if repo_parts else base_dir
+        dest_dir = self._folder_for(repo, target_dir)
         plan = plan_download(dest_dir, size_bytes, reserve_gb=reserve_gb if reserve_gb is not None else self.reserve_gb)
         if not plan.allowed:
             return None, plan

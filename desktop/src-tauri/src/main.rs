@@ -2,7 +2,10 @@
 
 mod bundle;
 mod chat;
+mod guard;
+mod history;
 mod memory;
+mod notify;
 
 use std::{env, fs, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 use tauri::Manager;
@@ -41,12 +44,14 @@ fn app_take_bench_autorun(app: tauri::AppHandle) -> Option<String> {
 }
 
 fn main() {
+    let Some(only) = guard::OnlyOne::claim() else { return };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(chat::ChatEngine::new())
         .manage(chat::github::GithubLogin::default())
         .manage(memory::MemorySidecar::new())
         .setup(|app| {
+            only.answer(app.handle().clone());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(15));
@@ -60,6 +65,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             app_set_zoom,
             app_take_bench_autorun,
+            notify::app_notify,
+            history::chats_load,
+            history::chats_save,
+            history::chats_keep_old,
             chat::chat_catalog,
             chat::chat_list_drafts,
             chat::chat_send,
@@ -78,6 +87,7 @@ fn main() {
             chat::project::project_workspace,
             chat::project::project_read,
             chat::project::project_write,
+            chat::project::project_attach,
             chat::project::project_export_pdf,
             chat::project::project_open_file,
             chat::project::project_reveal_in_explorer,

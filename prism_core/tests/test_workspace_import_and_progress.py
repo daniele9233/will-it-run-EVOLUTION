@@ -65,7 +65,7 @@ def test_agent_streams_text_tool_fallback_after_http_400(tmp_path, monkeypatch):
         requests.append(json)
         yield rejected if "tools" in json else accepted
 
-    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(httpx.Client, "stream", lambda _self, *args, **kwargs: stream(*args, **kwargs))
     monkeypatch.setattr(httpx, "post", lambda *_args, **_kwargs: rejected)
     assert completion_error(rejected).endswith("tool format unsupported")
 

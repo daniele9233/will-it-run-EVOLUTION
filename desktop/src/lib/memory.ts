@@ -116,9 +116,21 @@ const MEMORY_KINDS: Record<string, { label: () => string; color: string }> = {
 const OTHER_KIND = { label: () => t("Topics"), color: "#98a7dd" };
 const FOLDER_COLORS = ["#5bc0eb", "#d8a066", "#b59bdc", "#76c6b7", "#e09bb6", "#87bdde", "#e06c75", "#d6c765", "#98a7dd"];
 
+/** The folder Prism makes for one chat that has to save files: it holds the chat's files, it is not a project the person chose. */
+const CHAT_WORKSPACE = /[\\/]workspaces[\\/][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\\/]?$/i;
+
+export function isChatWorkspace(source: { kind: string; location: string } | null | undefined): boolean {
+  return source?.kind === "folder" && CHAT_WORKSPACE.test(source.location);
+}
+
+/** A new chat keeps the project the person chose, never the private folder of the chat before it. */
+export function newChatProject<T extends { source: { kind: string; location: string } }>(current: T | null): T | null {
+  return isChatWorkspace(current?.source) ? null : current;
+}
+
 /** What to call the folder, repository or chat a memory belongs to. Empty for a chat without a project. */
 export function projectName(projectKey: string): string {
-  if (!projectKey || projectKey === "default") return "";
+  if (!projectKey || projectKey === "default" || CHAT_WORKSPACE.test(projectKey)) return "";
   if (projectKey.startsWith("github:")) return projectKey.slice("github:".length);
   const folder = projectKey.replace(/^folder:/, "");
   return folder.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? folder;

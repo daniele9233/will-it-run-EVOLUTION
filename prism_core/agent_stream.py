@@ -9,6 +9,8 @@ from typing import Any, Callable
 
 import httpx
 
+from .watchdog import Looping, Pulse, Repetition, target_of
+
 
 def completion_error(response: httpx.Response) -> str:
     try:
@@ -27,7 +29,11 @@ def read_completion(
     response: httpx.Response,
     report: Callable[[dict[str, Any]], None],
     cancelled: Callable[[], bool],
+    pulse: Pulse | None = None,
+    *,
+    patient: bool = False,
 ) -> dict[str, Any]:
+    """The whole answer, told to `report` while it arrives. `patient`: the person asked for repetition."""
     if "text/event-stream" not in response.headers.get("content-type", ""):
         response.read()
         return response.json()
@@ -41,6 +47,9 @@ def read_completion(
     last_report = 0.0
     rate: float | None = None
     finish_reason: str | None = None
+    ended = False
+    stage, read = "reading", None
+    written, thought, prepared = Repetition(code=patient), Repetition(), Repetition(code=True)
     for line in response.iter_lines():
         if cancelled():
             return {}
@@ -48,6 +57,7 @@ def read_completion(
             continue
         data = line[5:].strip()
         if data == "[DONE]":
+            ended = True
             break
         event = json.loads(data)
         if event.get("error"):
@@ -58,19 +68,37 @@ def read_completion(
         if choice0.get("finish_reason"):
             finish_reason = str(choice0["finish_reason"])
         delta = choice0.get("delta") or {}
-        if delta.get("content"):
-            text.append(str(delta["content"]))
+        before = stage
+        if progress := event.get("prompt_progress"):
+            cached = float(progress.get("cache") or 0)
+            read = max(0.0, min(1.0, (float(progress.get("processed") or 0) - cached) / max(1.0, float(progress.get("total") or 0) - cached)))
         if delta.get("reasoning_content"):
+            stage = "thinking"
             reasoning.append(str(delta["reasoning_content"]))
+            if thought.add(reasoning[-1]) is not None:
+                raise Looping("thinking", "")
+        if delta.get("content"):
+            stage = "writing"
+            text.append(str(delta["content"]))
+            if (kept := written.add(text[-1])) is not None:
+                raise Looping("text", kept)
+        if delta.get("tool_calls"):
+            stage = "calling"
+        if pulse is not None:
+            pulse.beat(writing=stage != "reading")
         now = time.perf_counter()
         if delta and any(delta.get(key) for key in ("content", "reasoning_content", "tool_calls")):
             first_token = first_token or now
         for item in delta.get("tool_calls") or []:
+            if item.get("index", 0) not in calls:
+                prepared = Repetition(code=True)
             call = calls.setdefault(item.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
             if item.get("id"):
                 call["id"] = item["id"]
             for key in ("name", "arguments"):
                 call["function"][key] += (item.get("function") or {}).get(key) or ""
+            if not patient and prepared.add((item.get("function") or {}).get("arguments") or "") is not None:
+                raise Looping("tool", "".join(text), call["function"]["name"], target_of(call["function"]["arguments"]))
         count = int(usage.get("completion_tokens") or timings.get("predicted_n") or 0)
         elapsed = now - first_token if first_token is not None else 0
         measured = timings.get("predicted_per_second") or timings.get("decode_tokens_per_second")
@@ -78,12 +106,16 @@ def read_completion(
             rate = float(measured)
         elif count > 1 and elapsed >= .05:
             rate = (count - 1) / elapsed
-        if now - last_report >= .15 or event.get("usage"):
+        if now - last_report >= .15 or stage != before or event.get("usage"):
             report({
+                "stage": stage, "read": read,
+                "target": target_of(call["function"]["arguments"]) if (call := next(reversed(calls.values()), None)) else "",
                 "text": "".join(text)[-4800:], "tokens": count or None, "decode": rate,
                 "tool": next((call["function"]["name"] for call in reversed(calls.values()) if call["function"]["name"]), None),
             })
             last_report = now
+    if not ended and finish_reason is None and not cancelled():
+        raise httpx.RemoteProtocolError("the answer ended before its end")
     if not usage.get("completion_tokens") and timings.get("predicted_n"):
         usage["completion_tokens"] = timings["predicted_n"]
     if not usage.get("prompt_tokens") and timings.get("prompt_n"):

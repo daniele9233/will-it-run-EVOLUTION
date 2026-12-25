@@ -145,10 +145,10 @@ def test_edit_file_leaves_the_file_alone_when_the_target_is_not_found(ws: Path, 
     assert (ws / "a.txt").read_bytes() == b"content"
 
 
-def test_edit_file_refuses_files_that_are_not_utf8(ws: Path) -> None:
-    (ws / "latin.txt").write_bytes(b"caff\xe8 one")
-    assert not _edit(ws, path="latin.txt", old_string="one", new_string="two").ok
-    assert (ws / "latin.txt").read_bytes() == b"caff\xe8 one"
+def test_edit_file_refuses_binary_files(ws: Path) -> None:
+    (ws / "dati.bin").write_bytes(b"\x00\x01caff\xe8 one")
+    assert not _edit(ws, path="dati.bin", old_string="one", new_string="two").ok
+    assert (ws / "dati.bin").read_bytes() == b"\x00\x01caff\xe8 one"
 
 
 def test_edit_file_does_not_replace_secrets_with_the_redaction_marker(ws: Path) -> None:
@@ -263,7 +263,7 @@ def _record(monkeypatch: pytest.MonkeyPatch, *responses: httpx.Response) -> list
         sent.append(json)
         yield responses[min(len(sent), len(responses)) - 1]
 
-    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(httpx.Client, "stream", lambda _self, *args, **kwargs: stream(*args, **kwargs))
     return sent
 
 
@@ -530,13 +530,13 @@ def test_old_project_images_leave_a_full_context_first(tmp_path: Path, ws: Path,
 def test_claude_receives_images_in_its_own_format(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[dict[str, Any]] = []
 
-    def post(url: str, *, json: dict[str, Any], **_kwargs: Any) -> httpx.Response:
+    def post(_client: httpx.Client, url: str, *, json: dict[str, Any], **_kwargs: Any) -> httpx.Response:
         sent.append(json)
         return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]}, request=httpx.Request("POST", url))
 
     vault = CloudVault(secrets_dir=tmp_path / "secrets")
     monkeypatch.setattr(vault, "load_key", lambda _provider: "chiave-di-prova")
-    monkeypatch.setattr("prism_core.cloud.httpx.post", post)
+    monkeypatch.setattr(httpx.Client, "post", post)
     vault.chat_completion(provider="claude", model_id="m", messages=[
         {"role": "user", "content": [{"type": "text", "text": "guarda"}, {"type": "image_url", "image_url": {"url": PNG_URL}}]},
     ])
@@ -725,3 +725,16 @@ def test_the_agent_stops_when_the_app_is_gone(tmp_path: Path, ws: Path, monkeypa
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+@pytest.mark.parametrize("address", ["http://127.0.0.1:8000", "http://127.0.0.1:8000/", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8000/v1/"])
+def test_an_external_server_works_with_and_without_v1_in_its_address(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, address: str) -> None:
+    called: list[str] = []
+
+    def post(url: str, **_kwargs: Any) -> httpx.Response:
+        called.append(url)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("prism_core.agent.httpx.post", post)
+    _orchestrator(tmp_path)._call_llm({"endpoint": address, "model": "m"}, [{"role": "user", "content": "ciao"}], None)
+    assert called == ["http://127.0.0.1:8000/v1/chat/completions"]

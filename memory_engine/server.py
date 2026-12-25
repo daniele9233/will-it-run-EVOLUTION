@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import threading
+import traceback
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from .base import MemoryEngine
 from .factory import create_memory_engine
 from .neural import get_default_embedder, get_default_reranker
 from .reflection import IdleReflectionWorker
+from .safe_db import keep_copy, make_sound
 from .storage import MemoryStorage, resolve_memory_scope
 from .systems import ActiveGraphMemorySystem
 from .types import EngineId, GraphActivationEvent, GraphEdgeSnapshot, GraphNodeSnapshot, PromptLayoutMode, Role
@@ -125,7 +127,10 @@ class SessionPool:
     def forget(self, scope_id: str) -> bool:
         with self._lock:
             eng = self._engines.pop(scope_id, None)
-            return eng.forget() if eng is not None else self.storage.forget_scope(scope_id)
+            forgotten = eng.forget() if eng is not None else self.storage.forget_scope(scope_id)
+            if self.storage.db_path != ":memory:":
+                keep_copy(Path(self.storage.db_path), at_once=True)
+            return forgotten
 
     def shutdown(self) -> None:
         self.reflection_worker.shutdown()
@@ -193,6 +198,13 @@ def create_app(
     prefer_neural: bool = True,
     use_reranker: bool = True,
 ) -> FastAPI:
+    repairs: list[dict[str, Any]] = []
+    if str(db_path) != ":memory:":
+        for path in (Path(db_path), Path(db_path).parent / "prism_core.sqlite3"):
+            if (repair := make_sound(path)) is not None:
+                repairs.append(repair)
+            # Unfinished work holds the words of a chat: it is not worth a second copy of them.
+            keep_copy(path, without=("agent_runs",))
     pool = SessionPool(db_path, prefer_neural=prefer_neural, use_reranker=use_reranker)
     app = FastAPI(title="Prism Local Memory Engine D+", version="2.0.0")
     app.state.pool = pool
@@ -215,6 +227,8 @@ def create_app(
             "reflection": pool.reflection_worker.snapshot(),
             "db_path": str(db_path),
             "db_size_bytes": pool.storage.db_size_bytes(),
+            "repairs": repairs,
+            "core_error": getattr(app.state, "core_error", None),
         }
 
     @app.get("/v1/memory/sessions", dependencies=[Depends(verify_auth)])
@@ -379,8 +393,11 @@ def create_app(
     try:
         from prism_core.routes import attach_core_routes
         attach_core_routes(app, verify_auth, pool, db_path=Path(db_path) if str(db_path) != ":memory:" else None)
-    except Exception:
+    except Exception as exc:
+        # The memory still works without it, but the person has to know why the rest does not.
         app.state.prism_core = None
+        app.state.core_error = f"{type(exc).__name__}: {exc}"[:400]
+        traceback.print_exc()
 
     return app
 

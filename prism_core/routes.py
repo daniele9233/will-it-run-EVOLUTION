@@ -12,8 +12,9 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import blender_headless, cad3d, computer_use, sculta_engine, studio3d
+from . import background, blender_headless, cad3d, changes, computer_use, sculta_engine, studio3d
 from .agent import AgentOrchestrator, AgentRunResponse
+from .agent_runs import RunStore
 from .autotune import (
     AutoTuneCandidate,
     AutoTuneStore,
@@ -33,10 +34,11 @@ from .bench_suite.models import BenchStatusPatchReq, ExportFormat
 from .benchmark import BenchmarkStore, MeasuredBenchmark, build_hardware_recommendations
 from .catalog import CatalogService, detect_qwen4_fast
 from .cloud import CloudProviderId, CloudVault, SecretError
-from .downloads import DownloadManager, plan_download
+from .downloads import DownloadManager, VisionFile, plan_download
 from .fit import analyze_fit, parse_params_b, parse_quant
 from .gateway import SmartVramGateway
 from .hardware import HardwareService
+from .mcp_client import McpHub, parse_source
 from .paths import core_db_path, default_models_dir
 from .workspace_skills import discover_workspace_skills, import_github_skills
 from .tools import ApprovalManager, classify_tool, execute_workspace_tool, get_openai_tool_schemas
@@ -64,6 +66,7 @@ class DownloadStartReq(BaseModel):
     size_bytes: int
     quant: str = "Q4_K_M"
     sha256: str | None = None
+    vision: VisionFile | None = None
     target_dir: str | None = None
     reserve_gb: float | None = None
 
@@ -154,7 +157,7 @@ class CloudChatReq(BaseModel):
 class AgentTurnReq(BaseModel):
     session_id: str = "default"
     project_key: str = "default"
-    messages: list[dict[str, Any]]
+    messages: list[dict[str, Any]] = Field(default_factory=list)  # none to go on with `continue_run` as it was
     workspace: str | None = None
     model_spec: dict[str, Any]
     enable_tools: bool = True
@@ -164,6 +167,19 @@ class AgentTurnReq(BaseModel):
     vision_capable: bool = False
     trust_session: bool = False
     progress_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
+    continue_run: str | None = None
+    decision: Literal["approved", "approved_session", "denied"] | None = None
+    comment: str = ""
+    plan: bool = False  # look at everything, change nothing, answer with a plan
+
+
+class AgentMessageReq(BaseModel):
+    text: str = Field(min_length=1, max_length=200_000)
+
+
+class AgentUndoReq(BaseModel):
+    session_id: str
+    back: bool = False
 
 
 class AgentResumeReq(BaseModel):
@@ -250,6 +266,17 @@ class BenchOpenFileReq(BaseModel):
     reveal: bool = False
 
 
+class McpAddReq(BaseModel):
+    name: str = Field(default="", max_length=40)
+    source: str = Field(max_length=50_000)
+    secrets: str = Field(default="", max_length=20_000)
+
+
+class McpChangeReq(BaseModel):
+    enabled: bool | None = None
+    ask: bool | None = None
+
+
 class PrismCoreServices:
     def __init__(self, *, db_path: Path | None = None, memory_pool: Any = None) -> None:
         self.db_path = db_path or core_db_path()
@@ -261,7 +288,9 @@ class PrismCoreServices:
         self.autotune = AutoTuneStore(db_path=self.db_path)
         self.approvals = ApprovalManager()
         self.cloud = CloudVault()
-        self.agent = AgentOrchestrator(approvals=self.approvals, cloud_vault=self.cloud, memory_pool=memory_pool)
+        self.runs = RunStore(self.db_path)
+        self.mcp = McpHub(self.db_path.parent / "mcp_servers.json")
+        self.agent = AgentOrchestrator(approvals=self.approvals, cloud_vault=self.cloud, memory_pool=memory_pool, mcp=self.mcp, runs=self.runs)
         self.bench_suite = BenchSuiteService(
             db_path=self.db_path,
             hardware=self.hardware,
@@ -270,6 +299,9 @@ class PrismCoreServices:
         )
 
     def shutdown(self) -> None:
+        background.stop_all()
+        self.mcp.close()
+        self.runs.close()
         self.downloads.close()
         self.gateway.close()
         self.benchmarks.close()
@@ -490,19 +522,20 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
 
     @router.post("/v1/downloads")
     def downloads_start(req: DownloadStartReq) -> dict[str, Any]:
-        rec, plan = services.downloads.enqueue(
+        started, plan = services.downloads.enqueue_model(
             repo=req.repo,
             filename=req.filename,
             url=req.url,
             size_bytes=req.size_bytes,
             quant=req.quant,
             sha256=req.sha256,
+            vision=req.vision,
             target_dir=req.target_dir,
             reserve_gb=req.reserve_gb,
         )
-        if rec is None:
+        if not started:
             raise HTTPException(status_code=400, detail=plan.reason)
-        return {"download": rec.model_dump(), "plan": plan.model_dump()}
+        return {"download": started[0].model_dump(), "downloads": [r.model_dump() for r in started], "plan": plan.model_dump()}
 
     @router.post("/v1/downloads/{download_id}/action")
     def downloads_action(download_id: str, req: DownloadActionReq) -> dict[str, Any]:
@@ -584,7 +617,7 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         task = asyncio.ensure_future(run_in_threadpool(work))
         while not (await asyncio.wait({task}, timeout=1.0))[0]:
             if run_id and await request.is_disconnected():
-                services.agent.cancel(run_id)
+                services.agent.cancel(run_id, closed=True)
         return task.result().model_dump()
 
     @router.post("/v1/agent/turn")
@@ -602,7 +635,24 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             vision_capable=req.vision_capable,
             trust_session=req.trust_session,
             progress_id=req.progress_id,
+            continue_run=req.continue_run,
+            decision=req.decision,
+            comment=req.comment,
+            plan=req.plan,
         ))
+
+    @router.post("/v1/agent/message/{progress_id}")
+    def agent_message(progress_id: str, req: AgentMessageReq) -> dict[str, bool]:
+        return {"delivered": services.agent.say(progress_id, req.text)}
+
+    @router.get("/v1/agent/unfinished")
+    def agent_unfinished(session_id: str | None = None) -> dict[str, Any]:
+        return {"runs": services.agent.unfinished(session_id)}
+
+    @router.delete("/v1/agent/unfinished")
+    def agent_discard(session_id: str) -> dict[str, Any]:
+        services.agent.discard_session(session_id)
+        return agent_unfinished(session_id)
 
     @router.get("/v1/agent/progress/{progress_id}")
     def agent_progress(progress_id: str) -> dict[str, Any] | None:
@@ -612,6 +662,28 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
     def agent_cancel(progress_id: str) -> dict[str, bool]:
         return {"cancelled": services.agent.cancel(progress_id)}
 
+    @router.get("/v1/agent/changes/{change_id}")
+    def agent_changes(change_id: str, session_id: str) -> dict[str, Any]:
+        try:
+            return changes.listing(session_id, change_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Le modifiche di questa risposta non sono più conservate.") from None
+
+    @router.post("/v1/agent/changes/{change_id}")
+    def agent_undo(change_id: str, req: AgentUndoReq) -> dict[str, Any]:
+        try:
+            return changes.undo(req.session_id, change_id, back=req.back)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Le modifiche di questa risposta non sono più conservate.") from None
+
+    @router.get("/v1/agent/background")
+    def agent_background(session_id: str) -> dict[str, Any]:
+        return {"tasks": background.running(session_id)}
+
+    @router.delete("/v1/agent/background/{task_id}")
+    def agent_background_stop(task_id: str, session_id: str) -> dict[str, bool]:
+        return {"stopped": background.stop(session_id, task_id)}
+
     @router.post("/v1/agent/resume")
     async def agent_resume(req: AgentResumeReq, request: Request) -> dict[str, Any]:
         return await run_agent(request, req.run_id, lambda: services.agent.resume_turn(
@@ -619,6 +691,34 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             decision=req.decision,
             comment=req.comment,
         ))
+
+    # --- 6b. External tools (MCP) ---
+    @router.get("/v1/mcp/servers")
+    def mcp_servers(connect: bool = False) -> dict[str, Any]:
+        if connect:
+            services.mcp.connect()
+        return {"servers": services.mcp.status()}
+
+    @router.post("/v1/mcp/servers")
+    def mcp_add(req: McpAddReq) -> dict[str, Any]:
+        try:
+            services.mcp.add(parse_source(req.name, req.source, req.secrets))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return mcp_servers(connect=True)
+
+    @router.post("/v1/mcp/servers/{name}")
+    def mcp_change(name: str, req: McpChangeReq) -> dict[str, Any]:
+        try:
+            services.mcp.change(name, enabled=req.enabled, ask=req.ask)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Server non trovato.") from None
+        return mcp_servers(connect=True)
+
+    @router.delete("/v1/mcp/servers/{name}")
+    def mcp_remove(name: str) -> dict[str, Any]:
+        services.mcp.remove(name)
+        return mcp_servers()
 
     # --- 7. Headless Blender Engine (`Scene.blend`, `wir_*`, Preview PNG) ---
     @router.get("/v1/blender/status")

@@ -41,9 +41,9 @@ COL_WHITE = (1.0, 1.0, 1.0)
 # Prompt intent detection (Italian + English)
 _PDF_WORD_RE = re.compile(r"\bpdf\b|\.pdf\b", re.IGNORECASE)
 _PDF_VERB_RE = re.compile(
-    r"\b(?:scrivi|scrivere|crea|creare|genera|generare|realizza|realizzare|produci|produrre|"
-    r"prepara|preparare|redigi|redigere|stendi|stendere|compila|compilare|esporta|esportare|"
-    r"salva|salvare|converti|convertire|trasforma|trasformare|fai|fare|documento|guida|manuale|"
+    r"\b(?:(?:scrivi|crea|genera|realizza|produci|prepara|redigi|stendi|compila|esporta|salva|converti|trasforma|metti)(?:mi|ci|lo|la|li|le|mel[oaie])?|"
+    r"scrivere|creare|generare|realizzare|produrre|preparare|redigere|stendere|compilare|esportare|"
+    r"salvare|convertire|trasformare|mettere|fai|fare|fammi|fammel[oaie]|facci|documento|guida|manuale|"
     r"report|relazione|whitepaper|playbook|runbook|write|create|generate|export|save|make|"
     r"build|produce|prepare|convert|document|guide|manual)\b",
     re.IGNORECASE,

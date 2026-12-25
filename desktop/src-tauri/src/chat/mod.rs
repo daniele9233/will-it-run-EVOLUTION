@@ -1,4 +1,5 @@
 mod catalog;
+mod pulse;
 mod runtime;
 pub mod attachments;
 pub mod blender;
@@ -429,7 +430,12 @@ pub struct Request {
     #[allow(dead_code)]
     #[serde(default)] trace_tokens: bool,
     external: Option<ExternalModel>,
+    #[serde(default)] again: Option<Again>,
 }
+
+/// The same request once more, after the model closed, froze or went round in circles.
+#[derive(Deserialize)]
+struct Again { kept: String, ask: String, vary: bool, think: bool }
 
 #[derive(Deserialize)]
 struct ExternalModel {
@@ -470,6 +476,8 @@ pub struct Metrics {
     prefill_progress: Option<f64>,
     ttft_ms: Option<f64>,
     elapsed_ms: f64,
+    /// Since the last sign of life of the model.
+    quiet_ms: f64,
     ctx_size: Option<u32>,
 }
 
@@ -573,7 +581,7 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
     let started = Instant::now();
     let mut metrics = Metrics {
         tokens: None, prompt_tokens: None, decode: None, prefill_ms: None,
-        prefill_progress: None, ttft_ms: None, elapsed_ms: 0.0, ctx_size: Some(requested_ctx),
+        prefill_progress: None, ttft_ms: None, elapsed_ms: 0.0, quiet_ms: 0.0, ctx_size: Some(requested_ctx),
     };
     let mut load_tick = tokio::time::interval(Duration::from_millis(150));
     let (endpoint, model_id, actual_ctx, supports_logprobs) = if let Some(external) = request.external {
@@ -660,10 +668,13 @@ Then confirm concisely in the user's language.\n\n";
         };
         messages.push(serde_json::json!({"role":message.role, "content":content}));
     }
+    if let Some(again) = &request.again {
+        messages.push(serde_json::json!({"role": "assistant", "content": again.kept}));
+        messages.push(serde_json::json!({"role": "user", "content": again.ask}));
+    }
     let request_started = Instant::now();
     let mut last_update = request_started;
-    let mut completion = engine.client.post(format!("{}/v1/chat/completions", endpoint.url));
-    if !endpoint.token.is_empty() { completion = completion.bearer_auth(endpoint.token); }
+    let authorized = |call: reqwest::RequestBuilder| if endpoint.token.is_empty() { call } else { call.bearer_auth(&endpoint.token) };
     let max_tokens = if is_external { 4096 } else { 8192 };
     let mut payload = serde_json::json!({
         "model": model_id,
@@ -678,94 +689,92 @@ Then confirm concisely in the user's language.\n\n";
         payload["logprobs"] = serde_json::json!(true);
         payload["top_logprobs"] = serde_json::json!(4);
     }
-    let completion = completion.json(&payload).send();
-    tokio::pin!(completion);
-    let mut response = loop {
-        tokio::select! {
-            biased;
-            result = &mut completion => break result.map_err(|e| e.to_string())?,
-            _ = load_tick.tick() => {
-                metrics.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-                send(events, Update::Metrics(metrics.clone()))?;
+    if let Some(again) = &request.again {
+        if again.vary {
+            payload["temperature"] = serde_json::json!(0.7);
+            if supports_logprobs {
+                payload["dry_multiplier"] = serde_json::json!(0.6);
+                payload["dry_allowed_length"] = serde_json::json!(12);
+                payload["dry_penalty_last_n"] = serde_json::json!(2048);
             }
         }
-    };
-    if !response.status().is_success() {
-        let status = response.status();
-        let payload = response.json::<serde_json::Value>().await.unwrap_or_default();
-        return Err(payload.pointer("/error/message").and_then(|value| value.as_str())
-            .map(str::to_owned).unwrap_or_else(|| format!("llama-server: HTTP {status}")));
+        if !again.think && !is_external { payload["chat_template_kwargs"] = serde_json::json!({"enable_thinking": false}); }
     }
-    let mut pending = Vec::new();
+    let completion = authorized(engine.client.post(format!("{}/v1/chat/completions", endpoint.url))).json(&payload);
+    let slots = supports_logprobs.then(|| authorized(engine.client.get(format!("{}/slots", endpoint.url))));
     let mut observed_tokens = 0;
     let mut last_token_ms = None;
-    while let Some(bytes) = response.chunk().await.map_err(|e| e.to_string())? {
-        pending.extend_from_slice(&bytes);
-        let mut consumed = 0;
-        for line in pending.split_inclusive(|byte| *byte == b'\n') {
-            if line.last() != Some(&b'\n') { break; }
-            consumed += line.len();
-            let Some(data) = line.strip_prefix(b"data:") else { continue };
-            let data = std::str::from_utf8(data).map_err(|e| e.to_string())?.trim();
-            if data == "[DONE]" {
-                engine.touch();
-                metrics.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-                if let (None, Some(tokens), Some(ttft)) = (metrics.decode, metrics.tokens, metrics.ttft_ms) {
-                    let decode_ms = last_token_ms.unwrap_or(ttft) - ttft;
-                    if tokens > 1 && decode_ms > 25.0 {
-                        metrics.decode = Some((tokens - 1) as f64 * 1000.0 / decode_ms);
-                    }
+    pulse::follow(completion, slots, &pulse::PATIENCE, |heard| {
+        metrics.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let line = match heard {
+            pulse::Heard::Line(line) => line,
+            pulse::Heard::Nothing(quiet) => {
+                metrics.quiet_ms = quiet.as_secs_f64() * 1000.0;
+                if last_update.elapsed() >= Duration::from_millis(100) {
+                    send(events, Update::Metrics(metrics.clone()))?;
+                    last_update = Instant::now();
                 }
-                send(events, Update::Metrics(metrics))?;
-                return Ok(());
+                return Ok(pulse::Then::Reading);
             }
-            let event: serde_json::Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
-            if let Some(error) = event.pointer("/error/message").and_then(|value| value.as_str()) {
-                return Err(error.into());
+        };
+        metrics.quiet_ms = 0.0;
+        let Some(data) = line.strip_prefix(b"data:") else { return Ok(pulse::Then::Reading) };
+        let data = std::str::from_utf8(data).map_err(|e| e.to_string())?.trim();
+        if data == "[DONE]" {
+            engine.touch();
+            if let (None, Some(tokens), Some(ttft)) = (metrics.decode, metrics.tokens, metrics.ttft_ms) {
+                let decode_ms = last_token_ms.unwrap_or(ttft) - ttft;
+                if tokens > 1 && decode_ms > 25.0 {
+                    metrics.decode = Some((tokens - 1) as f64 * 1000.0 / decode_ms);
+                }
             }
-            metrics.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-            if let Some(value) = event.pointer("/usage/completion_tokens").and_then(|number| number.as_u64())
-                .or_else(|| event.pointer("/timings/predicted_n").and_then(|number| number.as_u64())) {
-                metrics.tokens = Some(value);
-            }
-            if let Some(value) = event.pointer("/usage/prompt_tokens").and_then(|number| number.as_u64())
-                .or_else(|| event.pointer("/timings/prompt_n").and_then(|number| number.as_u64())) {
-                metrics.prompt_tokens = Some(value);
-            }
-            let delta = event.pointer("/choices/0/delta/content").and_then(|value| value.as_str()).filter(|text| !text.is_empty());
-            let reasoning = event.pointer("/choices/0/delta/reasoning_content").and_then(|value| value.as_str()).is_some_and(|text| !text.is_empty());
-            if delta.is_some() || reasoning {
-                last_token_ms = Some(request_started.elapsed().as_secs_f64() * 1000.0);
-            }
-            if let Some(tokens) = event.pointer("/choices/0/logprobs/content").and_then(|value| value.as_array()) {
-                observed_tokens += tokens.len() as u64;
-                metrics.tokens = Some(metrics.tokens.unwrap_or(0).max(observed_tokens));
-            }
-            if metrics.ttft_ms.is_none() && (metrics.tokens.is_some_and(|count| count > 0) || delta.is_some() || reasoning) {
-                metrics.ttft_ms = Some(request_started.elapsed().as_secs_f64() * 1000.0);
-            }
-            if let Some(value) = event.pointer("/timings/predicted_per_second").and_then(|n| n.as_f64())
-                .or_else(|| event.pointer("/timings/decode_tokens_per_second").and_then(|n| n.as_f64())) {
-                if value.is_finite() && value > 0.0 { metrics.decode = Some(value); }
-            }
-            if let Some(value) = event.pointer("/timings/prompt_ms").and_then(|n| n.as_f64()) { metrics.prefill_ms = Some(value); }
-            if let (Some(processed), Some(total)) = (event.pointer("/prompt_progress/processed").and_then(|n| n.as_f64()), event.pointer("/prompt_progress/total").and_then(|n| n.as_f64())) {
-                if total > 0.0 { metrics.prefill_progress = Some((processed / total).clamp(0.0, 1.0)); }
-            }
-            if let Some(tok) = parse_token_event(&event, delta, reasoning) {
-                send(events, Update::Token(tok))?;
-            }
-            if last_update.elapsed() >= Duration::from_millis(100) {
-                send(events, Update::Metrics(metrics.clone()))?;
-                last_update = Instant::now();
-            }
-            if let Some(text) = delta {
-                send(events, Update::Delta(text.into()))?;
-            }
+            send(events, Update::Metrics(metrics.clone()))?;
+            return Ok(pulse::Then::Done);
         }
-        pending.drain(..consumed);
-    }
-    Err("stream_closed".into())
+        let event: serde_json::Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        if let Some(error) = event.pointer("/error/message").and_then(|value| value.as_str()) {
+            return Err(error.into());
+        }
+        if let Some(value) = event.pointer("/usage/completion_tokens").and_then(|number| number.as_u64())
+            .or_else(|| event.pointer("/timings/predicted_n").and_then(|number| number.as_u64())) {
+            metrics.tokens = Some(value);
+        }
+        if let Some(value) = event.pointer("/usage/prompt_tokens").and_then(|number| number.as_u64())
+            .or_else(|| event.pointer("/timings/prompt_n").and_then(|number| number.as_u64())) {
+            metrics.prompt_tokens = Some(value);
+        }
+        let delta = event.pointer("/choices/0/delta/content").and_then(|value| value.as_str()).filter(|text| !text.is_empty());
+        let reasoning = event.pointer("/choices/0/delta/reasoning_content").and_then(|value| value.as_str()).is_some_and(|text| !text.is_empty());
+        if delta.is_some() || reasoning {
+            last_token_ms = Some(request_started.elapsed().as_secs_f64() * 1000.0);
+        }
+        if let Some(tokens) = event.pointer("/choices/0/logprobs/content").and_then(|value| value.as_array()) {
+            observed_tokens += tokens.len() as u64;
+            metrics.tokens = Some(metrics.tokens.unwrap_or(0).max(observed_tokens));
+        }
+        if metrics.ttft_ms.is_none() && (metrics.tokens.is_some_and(|count| count > 0) || delta.is_some() || reasoning) {
+            metrics.ttft_ms = Some(request_started.elapsed().as_secs_f64() * 1000.0);
+        }
+        if let Some(value) = event.pointer("/timings/predicted_per_second").and_then(|n| n.as_f64())
+            .or_else(|| event.pointer("/timings/decode_tokens_per_second").and_then(|n| n.as_f64())) {
+            if value.is_finite() && value > 0.0 { metrics.decode = Some(value); }
+        }
+        if let Some(value) = event.pointer("/timings/prompt_ms").and_then(|n| n.as_f64()) { metrics.prefill_ms = Some(value); }
+        if let (Some(processed), Some(total)) = (event.pointer("/prompt_progress/processed").and_then(|n| n.as_f64()), event.pointer("/prompt_progress/total").and_then(|n| n.as_f64())) {
+            if total > 0.0 { metrics.prefill_progress = Some((processed / total).clamp(0.0, 1.0)); }
+        }
+        if let Some(tok) = parse_token_event(&event, delta, reasoning) {
+            send(events, Update::Token(tok))?;
+        }
+        if last_update.elapsed() >= Duration::from_millis(100) {
+            send(events, Update::Metrics(metrics.clone()))?;
+            last_update = Instant::now();
+        }
+        if let Some(text) = delta {
+            send(events, Update::Delta(text.into()))?;
+        }
+        Ok(if metrics.ttft_ms.is_some() { pulse::Then::Writing } else { pulse::Then::Reading })
+    }).await
 }
 
 #[tauri::command]
@@ -844,18 +853,8 @@ pub async fn chat_send(app: AppHandle, engine: State<'_, ChatEngine>, request: R
         _ = stopped => Ok(false),
         result = generate(&engine, &app, request, &events) => result.map(|()| true),
     };
-    let runtime = {
-        let mut slot = engine.server.lock().unwrap();
-        if matches!(result, Ok(false)) || slot.as_ref().is_some_and(|server| !server.ready) {
-            slot.take()
-        } else {
-            None
-        }
-    };
-    if let Some(mut runtime) = runtime {
-        runtime.kill_tree();
-        let _ = runtime.child.wait().await;
-    }
+    let stuck = matches!(&result, Err(error) if error == "model_stuck");
+    engine.drop_runtime_if(|server| !server.ready || stuck || (matches!(result, Ok(false)) && !server.stops_when_nobody_listens())).await;
     engine.touch();
     *engine.active.lock().unwrap() = None;
     // Share the already-loaded local LLM endpoint with Idle Reflection Worker (0 extra VRAM!).
@@ -887,19 +886,25 @@ pub async fn chat_send(app: AppHandle, engine: State<'_, ChatEngine>, request: R
 
 #[tauri::command]
 pub fn chat_stop(engine: State<'_, ChatEngine>, id: String) {
-    let active = engine.active.lock().unwrap();
-    if active.as_ref() == Some(&id) { engine.stop.notify_waiters(); }
+    engine.stop_turn(&id);
 }
+
+const STUDIO_LEASE: &str = "prism-studio-3d";
 
 pub(crate) struct StudioExecution<'a>(&'a ChatEngine);
 
 impl<'a> StudioExecution<'a> {
     pub(crate) fn acquire(engine: &'a ChatEngine) -> Result<Self, String> {
+        Self::acquire_for(engine, "")
+    }
+
+    /// The same, for a turn of the chat that `chat_stop` can end while its model loads.
+    pub(crate) fn acquire_for(engine: &'a ChatEngine, turn: &str) -> Result<Self, String> {
         let mut active = engine.active.lock().unwrap();
         if active.is_some() {
             return Err("chat_busy".into());
         }
-        *active = Some("prism-studio-3d".into());
+        *active = Some(format!("{STUDIO_LEASE}{turn}"));
         Ok(Self(engine))
     }
 
@@ -942,9 +947,62 @@ mod keep_awake_tests {
         }));
         assert!(idle < Duration::from_millis(200), "{idle:?}");
     }
+
+    #[test]
+    fn a_turn_can_be_stopped_while_its_model_loads() {
+        let engine = ChatEngine::new();
+        let lease = StudioExecution::acquire_for(&engine, "turno-1").unwrap();
+        assert!(StudioExecution::acquire(&engine).is_err());
+        let started = StdInstant::now();
+        let result = tauri::async_runtime::block_on(async {
+            let loading = engine.unless_stopped(async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(())
+            });
+            let stopping = async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                engine.stop_turn("un-altro");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                engine.stop_turn("turno-1");
+            };
+            tokio::join!(loading, stopping).0
+        });
+        assert_eq!(result, Err("stopped".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(lease);
+        assert!(StudioExecution::acquire(&engine).is_ok());
+    }
 }
 
 impl ChatEngine {
+    fn stop_turn(&self, id: &str) {
+        let active = self.active.lock().unwrap();
+        if active.as_deref().is_some_and(|active| active.strip_prefix(STUDIO_LEASE).unwrap_or(active) == id) {
+            self.stop.notify_waiters();
+        }
+    }
+
+    /// Wait for a model to load, unless the person stops the turn that needs it.
+    pub(crate) async fn unless_stopped<T>(&self, loading: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+        let stopped = self.stop.notified();
+        tokio::select! {
+            biased;
+            () = stopped => {
+                self.drop_runtime_if(|server| !server.ready).await;
+                Err("stopped".into())
+            }
+            result = loading => result,
+        }
+    }
+
+    async fn drop_runtime_if(&self, unwanted: impl Fn(&Runtime) -> bool) {
+        let runtime = self.server.lock().unwrap().take_if(|server| unwanted(server));
+        if let Some(mut runtime) = runtime {
+            runtime.kill_tree();
+            let _ = runtime.child.wait().await;
+        }
+    }
+
     async fn unload_runtime(&self) -> bool {
         let previous = self.server.lock().unwrap().take();
         if let Some(mut runtime) = previous {
@@ -1002,7 +1060,7 @@ pub async fn chat_ensure_runtime(
     vision: Option<bool>,
     tune_config: Option<TuneLaunchOverride>,
 ) -> Result<serde_json::Value, String> {
-    if engine.active.lock().unwrap().as_deref() == Some("prism-studio-3d") {
+    if engine.active.lock().unwrap().as_deref().is_some_and(|active| active.starts_with(STUDIO_LEASE)) {
         return Err("chat_busy".into());
     }
     ensure_runtime_with_config(app, engine, directory, model, ctx_size, vision.unwrap_or(true), tune_config).await

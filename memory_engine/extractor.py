@@ -17,7 +17,7 @@ from urllib.request import Request as UrlRequest, urlopen
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .embeddings import extract_identifiers, strip_accents
+from .embeddings import extract_identifiers, strip_accents, without_blobs
 
 EntityType = Literal[
     "Goal",
@@ -1025,6 +1025,7 @@ class DualPathExtractor:
             res.importance = 0.1
             return res
 
+        text = without_blobs(text)
         low_full = strip_accents(text.lower())
         res.memory_commands = parse_memory_commands(text)
         res.modified_files = list(dict.fromkeys(_FILE_RE.findall(text)))

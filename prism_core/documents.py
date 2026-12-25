@@ -1,4 +1,4 @@
-"""PDF and Word documents Prism writes for the person, also when their text arrives in several parts."""
+"""PDF, Word and Excel documents Prism writes for the person, also when their text arrives in several parts."""
 
 from __future__ import annotations
 
@@ -10,15 +10,22 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-from . import docx_export, pdf_export
+from . import docx_export, pdf_export, xlsx_export
 from .markdown_blocks import blocks, join_parts
 
-EXPORT_TOOLS = {"export_pdf": ".pdf", "export_docx": ".docx"}
+EXPORT_TOOLS = {"export_pdf": ".pdf", "export_docx": ".docx", "export_xlsx": ".xlsx"}
+KINDS = {".pdf": "PDF", ".docx": "Documento Word", ".xlsx": "File Excel"}
 SUFFIXES = tuple(EXPORT_TOOLS.values())
 MAX_DRAFTS = 30
 
 _WORD_RE = re.compile(
     r"\bdocx\b|\b(?:documento|documenti|file|formato|relazione|report|guida|manuale|proposta|contratto|lettera|in|ms|microsoft)\s+word\b(?!\s+(?:by|per)\b)|\bword\s+(?:document|file)\b",
+    re.IGNORECASE,
+)
+_EXCEL_RE = re.compile(
+    # not «dal file Excel», which is a source
+    r"(?<!\b[dns]el )(?<!\b[dns]el file )(?<!\b[dns]el foglio )(?<!\bdal )(?<!\bdal file )(?<!\bdal foglio )(?<!\bil )(?<!\bil file )(?<!\bil foglio )"
+    r"\b(?:xlsx|excel|fogli?o? (?:di calcolo|elettronic[oi])|spreadsheet)\b",
     re.IGNORECASE,
 )
 
@@ -80,6 +87,11 @@ def export(workspace: Path, path: str, content: str, *, suffix: str, title: str 
     if suffix == ".pdf":
         result = pdf_export.export_markdown_pdf(workspace, path, body, title=title, subtitle=subtitle)
         size = f"{result['pages']} pagine, {result['size_bytes']} B"
+    elif suffix == ".xlsx":
+        data, size = xlsx_export.render_xlsx(body, title)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        result = {"path": target.relative_to(workspace.resolve()).as_posix(), "full_path": str(target), "title": title, "pages": None, "size_bytes": len(data)}
     else:
         _, text = pdf_export.extract_save_pdf_directive(body)
         shown = pdf_export.document_title(title, text, target)
@@ -108,10 +120,27 @@ def drop_cut_part(target: Path) -> None:
             del _drafts[target]
 
 
+def export_drafts(targets: set[Path]) -> list[dict[str, Any]]:
+    """The texts of these documents, so that a task can go on writing them after Prism is closed."""
+    with _lock:
+        return [{"path": str(path), **vars(_drafts[path])} for path in sorted(targets) if path in _drafts]
+
+
+def restore_drafts(saved: list[dict[str, Any]]) -> None:
+    for draft in saved:
+        mark = draft["mark"]
+        _keep(Path(draft["path"]), _Draft(draft["body"], draft["title"], draft["subtitle"], tuple(mark) if mark else None))
+
+
 def requests_word(prompt: str) -> bool:
     """True when the person asks to write a Word document, not when they talk about words or read a .docx."""
     text = prompt or ""
     return bool(_WORD_RE.search(text) and pdf_export.asks_to_write(text))
+
+
+def requests_excel(prompt: str) -> bool:
+    text = " ".join((prompt or "").split())
+    return bool(_EXCEL_RE.search(text) and pdf_export.asks_to_write(text))
 
 
 def requested_name(request: str, workspace: Path, suffix: str) -> str | None:

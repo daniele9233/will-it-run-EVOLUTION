@@ -28,6 +28,34 @@ fn looks_like_text(bytes: &[u8]) -> bool {
     non_printable * 20 <= sample.len()
 }
 
+/// The text of a file, also when an older program saved its accents in the Windows encoding. The end may be cut.
+pub fn text_of(bytes: &[u8]) -> String {
+    let units = |pair: fn([u8; 2]) -> u16| bytes[2..].chunks_exact(2).map(|c| pair([c[0], c[1]])).collect::<Vec<u16>>();
+    if bytes.starts_with(&[0xFF, 0xFE]) { return String::from_utf16_lossy(&units(u16::from_le_bytes)); }
+    if bytes.starts_with(&[0xFE, 0xFF]) { return String::from_utf16_lossy(&units(u16::from_be_bytes)); }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => return text.to_owned(),
+        Err(error) if error.error_len().is_none() && error.valid_up_to() > 0 => {
+            return String::from_utf8_lossy(&bytes[..error.valid_up_to()]).into_owned();
+        }
+        Err(_) => {}
+    }
+    let loose = String::from_utf8_lossy(bytes);
+    let lost = loose.chars().filter(|&c| c == '\u{FFFD}').count();
+    let accents = loose.chars().filter(|&c| !c.is_ascii()).count() - lost;
+    if accents > lost { return loose.into_owned(); }
+    const SPECIAL: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}',
+        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
+    ];
+    bytes.iter().map(|&b| if (0x80..0xA0).contains(&b) { SPECIAL[usize::from(b - 0x80)] } else { b as char }).collect()
+}
+
+pub fn is_text(bytes: &[u8]) -> bool {
+    bytes.is_empty() || looks_like_text(bytes) || bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])
+}
+
 fn detect_magic(bytes: &[u8], ext: &str) -> &'static str {
     if bytes.starts_with(b"%PDF-") { return "PDF document"; }
     if bytes.starts_with(b"PK\x03\x04") {
@@ -297,9 +325,8 @@ pub async fn chat_extract_attachment(app: tauri::AppHandle, name: String, bytes:
         .unwrap_or_default();
 
     // 1. UTF-16 BOM text files
-    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 4 {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        let text = String::from_utf16_lossy(&units);
+    if (bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])) && bytes.len() >= 4 {
+        let text = text_of(&bytes);
         if !text.trim().is_empty() {
             return Ok(truncate_chars(text.trim(), MAX_EXTRACTED_CHARS));
         }
@@ -319,11 +346,7 @@ pub async fn chat_extract_attachment(app: tauri::AppHandle, name: String, bytes:
 
     // 3. Plain UTF-8 / Latin-1 text files (any extension: .log, .ini, .ps1, .xml, .svg, .c, .java, etc.)
     if looks_like_text(&bytes) {
-        let text = match std::str::from_utf8(&bytes) {
-            Ok(utf8) => utf8.to_owned(),
-            Err(_) => bytes.iter().map(|&b| b as char).collect(),
-        };
-        return Ok(truncate_chars(text.trim(), MAX_EXTRACTED_CHARS));
+        return Ok(truncate_chars(text_of(&bytes).trim(), MAX_EXTRACTED_CHARS));
     }
 
     // 4. Generic binary file fallback: always accept and provide rich metadata + readable strings
@@ -337,5 +360,21 @@ pub async fn chat_extract_attachment(app: tauri::AppHandle, name: String, bytes:
             "File allegato: {name}\nTipo rilevato: {kind}\nDimensione: {size_kb:.1} KiB ({} byte)\nStringhe leggibili estratte:\n{preview}",
             bytes.len()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_text, text_of};
+
+    #[test]
+    fn accents_survive_whatever_program_saved_them() {
+        assert_eq!(text_of(b"citt\xe0 \x80"), "città €");
+        assert_eq!(text_of("città €".as_bytes()), "città €");
+        assert_eq!(text_of(b"\xef\xbb\xbfa"), "a");
+        assert_eq!(text_of(b"\xff\xfea\0\xe0\0"), "aà");
+        assert_eq!(text_of(&"così è".as_bytes()[..7]), "così ");
+        assert_eq!(text_of(&["è già così ".as_bytes(), b"\xff"].concat()), "è già così \u{FFFD}");
+        assert!(is_text(b"") && is_text(b"\xff\xfea\0") && !is_text(b"\x00\x01\x02"));
     }
 }

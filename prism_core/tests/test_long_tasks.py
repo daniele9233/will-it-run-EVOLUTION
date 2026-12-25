@@ -315,6 +315,6 @@ def test_an_incomplete_answer_can_be_continued_later(tmp_path: Path, ws: Path, m
 def test_cloud_models_also_say_when_a_reply_was_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, body: dict[str, Any]) -> None:
     vault = CloudVault(secrets_dir=tmp_path / "secrets")
     monkeypatch.setattr(vault, "load_key", lambda _provider: "k")
-    monkeypatch.setattr(httpx, "post", lambda url, **_k: httpx.Response(200, json=body, request=httpx.Request("POST", url)))
+    monkeypatch.setattr(httpx.Client, "post", lambda _client, url, **_k: httpx.Response(200, json=body, request=httpx.Request("POST", url)))
     reply = vault.chat_completion(provider=provider, model_id="m", messages=[{"role": "user", "content": "ciao"}], tools=None)
     assert reply["content"] == "metà" and reply["finish_reason"] == "length"

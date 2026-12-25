@@ -202,6 +202,11 @@ fn free_port() -> Result<u16, String> {
 }
 
 impl Runtime {
+    /// llama-server ends an answer when its reader goes away, so the model can stay loaded. The other engines go on to the end.
+    pub fn stops_when_nobody_listens(&self) -> bool {
+        matches!(super::catalog::resolve_engine(&self.model), Some(super::catalog::LocalEngine::LlamaCpp))
+    }
+
     pub fn kill_tree(&mut self) {
         if let Some(pid) = self.child.id() {
             #[cfg(windows)]
@@ -324,6 +329,7 @@ impl Runtime {
             }
             format!("Cannot start llama-server: {e}")
         })?;
+        crate::guard::tie(&child);
         let draft_model = cfg.draft_model.clone();
         Ok(Self {
             model,
@@ -414,6 +420,7 @@ impl Runtime {
             }
             format!("Cannot start Strata Qwen4 server: {e}")
         })?;
+        crate::guard::tie(&child);
         Ok(Self {
             model,
             served_model,
@@ -526,6 +533,7 @@ impl Runtime {
             }
             format!("Cannot start qwen4_fast server: {e}")
         })?;
+        crate::guard::tie(&child);
         Ok(Self {
             model,
             served_model: MODEL_ALIAS.to_owned(),

@@ -278,7 +278,7 @@ def test_agent_recovers_from_context_overflow_without_text_tool_bloat(tmp_path: 
         # Fail while tools are attached, succeed when overflow handler drops tools without bloating system prompt
         yield overflow if "tools" in json else ok_resp
 
-    monkeypatch.setattr(httpx, "stream", fake_stream)
+    monkeypatch.setattr(httpx.Client, "stream", lambda _self, *args, **kwargs: fake_stream(*args, **kwargs))
     monkeypatch.setattr(httpx, "post", lambda *_a, **_kw: overflow)
 
     orch = AgentOrchestrator(approvals=ApprovalManager(), cloud_vault=CloudVault(secrets_dir=tmp_path / "secrets"))

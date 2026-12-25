@@ -30,6 +30,17 @@ _IDENT_RE = re.compile(
     r"|(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})"
 )
 
+# An image pasted as text, a key, a minified line: one "word" of thousands of characters. Nothing in it is worth
+# remembering, and the patterns that read the text take minutes on it.
+_BLOB_CHARS = "A-Za-z0-9_./+#:=%&-"
+_BLOB_RE = re.compile(rf"(?<![{_BLOB_CHARS}])([{_BLOB_CHARS}]{{80}})[{_BLOB_CHARS}]{{170,}}")
+
+
+def without_blobs(text: str) -> str:
+    """The text with every endless word cut to its beginning."""
+    return _BLOB_RE.sub(r"\1…", text)
+
+
 _STOPWORDS: frozenset[str] = frozenset({
     # Italian
     "il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "di", "del", "dello", "della",
@@ -153,7 +164,7 @@ def extract_identifiers(text: str) -> list[str]:
     """Extract exact code symbols, error codes, file paths, hex codes, versions."""
     seen: set[str] = set()
     out: list[str] = []
-    for m in _IDENT_RE.finditer(text):
+    for m in _IDENT_RE.finditer(without_blobs(text)):
         tok = m.group(0).strip(".,;:()[]{}\"'")
         if len(tok) >= 3 and tok not in seen:
             seen.add(tok)

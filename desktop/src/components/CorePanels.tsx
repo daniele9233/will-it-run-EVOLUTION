@@ -27,6 +27,7 @@ import { CONTEXT_SIZES, formatContextLabel, nativeChat } from "../lib/chat";
 import {
   commitAutoTune,
   deleteAutoTuneProfile,
+  downloadBytes,
   deleteCloudKey,
   downloadAction,
   ensureLocalRuntime,
@@ -908,7 +909,7 @@ export function ModelsPanel(w: PanelProps) {
     try {
       const plan = await planDownload({
         target_dir: w.chat.catalog?.directory || undefined,
-        size_bytes: file.size_bytes,
+        size_bytes: downloadBytes(file),
       });
       setDiskGate({ file, repo, plan });
       if (!plan.allowed) {
@@ -924,17 +925,18 @@ export function ModelsPanel(w: PanelProps) {
     const { repo, file } = diskGate;
     setError("");
     try {
-      await startDownload({
+      const { downloads } = await startDownload({
         repo,
         filename: file.filename,
         url: file.download_url,
         size_bytes: file.size_bytes,
         quant: file.quant,
         sha256: file.sha256,
+        vision: file.vision,
         target_dir: w.chat.catalog?.directory || undefined,
       });
       setDiskGate(null);
-      setDownloadNotice({ ok: true, text: `Download avviato: ${file.filename} (${file.size_gb.toFixed(2)} GiB)` });
+      setDownloadNotice({ ok: true, text: `Download avviato: ${downloads.map(d => `${d.filename} (${(d.size_bytes / 1024 ** 3).toFixed(2)} GiB)`).join(" + ")}` });
     } catch (e) {
       setError(String(e));
     }
@@ -1016,7 +1018,7 @@ export function ModelsPanel(w: PanelProps) {
     {diskGate && <div className={`core-gate-box ${diskGate.plan.allowed ? "ok" : "warn"}`}>
       <strong><HardDrive aria-hidden="true"/> Disk-Safety Gate ({diskGate.plan.drive})</strong>
       <p>
-        File: <b>{diskGate.file.filename}</b> ({diskGate.plan.size_gb.toFixed(2)} GiB) ·
+        File: <b>{diskGate.file.filename}</b>{diskGate.file.vision && <> + <b>visione</b></>} ({diskGate.plan.size_gb.toFixed(2)} GiB) ·
         Libero ora: <b>{diskGate.plan.free_gb.toFixed(1)} GiB</b> ·
         Dopo download: <b>{diskGate.plan.free_after_gb.toFixed(1)} GiB</b> (riserva minima {diskGate.plan.reserve_gb.toFixed(0)} GiB).
       </p>
@@ -1175,7 +1177,7 @@ export function ModelsPanel(w: PanelProps) {
               <div key={f.filename} className="core-file-row">
                 <span className="core-file-name" title={f.filename}>{f.filename}</span>
                 <span className="core-pill">{f.quant} · {f.fit.quality_pct.toFixed(0)}%</span>
-                <span>{f.size_gb.toFixed(2)} GiB</span>
+                <span>{f.size_gb.toFixed(2)} GiB{f.vision && <small title={`${f.vision.filename}: il file che permette al modello di leggere le immagini`}> + visione {f.vision.size_gb.toFixed(2)}</small>}</span>
                 <span className={`core-pill ${verdictBadgeClass(f.fit.verdict)}`}>{f.fit.verdict}</span>
                 {f.installed_path ? (
                   <span className="green"><Check/> Locale</span>

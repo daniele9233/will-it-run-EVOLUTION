@@ -379,7 +379,7 @@ fn is_model(path: &Path) -> bool {
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
     if !extension.eq_ignore_ascii_case("gguf")
         || name.contains("mmproj") || name.contains("-draft-") || name.ends_with("-draft")
-        || name.starts_with("dflash-") || name.ends_with("-lora") {
+        || ["dflash-", "dspark-", "mtp-"].iter().any(|aux| name.starts_with(aux)) || name.ends_with("-lora") {
         return false;
     }
     if let Some((head, total)) = name.rsplit_once("-of-") {
@@ -565,6 +565,21 @@ pub fn projector_for_turn(model: &Path, projector: Option<PathBuf>, uses_vision:
     projector.filter(|_| uses_vision || !is_large_vision_gguf(model))
 }
 
+/// The name of a model without its quantization: every size of the same model shares it.
+fn model_base(stem: &str) -> String {
+    let stem = stem.to_ascii_lowercase().replace(['_', '.'], "-");
+    let is_quant = |part: &str| {
+        matches!(part, "ud" | "f16" | "bf16" | "f32" | "mxfp4" | "nvfp4")
+            || part.trim_start_matches('i').strip_prefix('q').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    stem.split('-').take_while(|part| !is_quant(part)).collect::<Vec<_>>().join("-")
+}
+
+/// Which vision file to use when a model has several: F16 runs on every backend, F32 is twice the size for nothing.
+fn projector_rank(name: &str) -> u8 {
+    if name.contains("bf16") { 1 } else if name.contains("f16") { 0 } else if name.contains("f32") { 3 } else { 2 }
+}
+
 pub fn projector(model: &Path) -> Option<PathBuf> {
     let stem = model.file_stem()?.to_str()?.to_ascii_lowercase();
     let parent = model.parent()?;
@@ -576,21 +591,26 @@ pub fn projector(model: &Path) -> Option<PathBuf> {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         if !name.ends_with(".gguf") || !name.contains("mmproj") { continue; }
         let prefix: String = name.split("mmproj").next().unwrap_or_default().trim_end_matches(['.', '-', '_']).into();
-        if !prefix.is_empty() && stem.starts_with(&prefix) { matched.push(path); }
-        else { generic.push(path); }
+        if !prefix.is_empty() && stem.starts_with(&prefix) { matched.push((name, path)); }
+        else { generic.push((name, path)); }
     }
-    if matched.len() == 1 { return matched.pop(); }
-    // The usual GGUF layout keeps one projector with the quantizations of the same model.
-    if matched.is_empty() && generic.len() == 1 {
+    if matched.is_empty() {
+        // The usual GGUF layout keeps the projector with the quantizations of the same model.
         let model_family = parent.file_name()?.to_str()?.to_ascii_lowercase();
-        let candidate = generic.pop()?;
-        let name = candidate.file_stem()?.to_str()?.to_ascii_lowercase();
         let family = model_family.split(['-', '_']).take(2).collect::<Vec<_>>().join("-");
-        if name.starts_with("mmproj") && (name == "mmproj" || name.contains(&family)) {
-            return Some(candidate);
-        }
+        let base = model_base(&stem);
+        let one_model = || fs::read_dir(parent).is_ok_and(|files| files.flatten().map(|file| file.path()).filter(|path| is_model(path))
+            .all(|path| path.file_stem().and_then(|name| name.to_str()).is_some_and(|name| model_base(name) == base)));
+        matched = generic.into_iter().filter(|(name, _)| {
+            let Some(rest) = name.strip_prefix("mmproj") else { return false };
+            let rest = rest.trim_end_matches(".gguf").replace('_', "-");
+            let rest = rest.trim_matches('-');
+            // Without the model's name in it, the file belongs to the only model of the folder.
+            rest.is_empty() || rest.contains(&family)
+                || (matches!(rest.trim_start_matches("model-"), "f16" | "bf16" | "f32" | "q8-0") && one_model())
+        }).collect();
     }
-    None
+    matched.into_iter().min_by_key(|(name, _)| projector_rank(name)).map(|(_, path)| path)
 }
 
 #[derive(Clone, Debug)]
@@ -963,6 +983,50 @@ mod tests {
         fs::write(&rt_file, b"bin").unwrap();
         assert_eq!(bundled_runtime_for_model(&model_file), Some(rt_file));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The vision file Prism pairs with `model` in a folder that holds `files`.
+    fn paired(folder: &str, model: &str, files: &[&str]) -> Option<String> {
+        let root = env::temp_dir().join(format!("prism-vision-test-{}", uuid::Uuid::new_v4().simple()));
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        for file in files.iter().chain([&model]) { fs::write(dir.join(file), b"GGUF").unwrap(); }
+        let found = projector(&dir.join(model)).map(|path| path.file_name().unwrap().to_string_lossy().into_owned());
+        let _ = fs::remove_dir_all(&root);
+        found
+    }
+
+    #[test]
+    fn a_model_finds_its_vision_file_under_the_names_publishers_use() {
+        // bartowski writes the publisher with an underscore, the repository name has one too.
+        assert_eq!(paired("google_gemma-3-12b-it-GGUF", "google_gemma-3-12b-it-Q4_K_M.gguf", &["mmproj-google_gemma-3-12b-it-f16.gguf"]).as_deref(),
+            Some("mmproj-google_gemma-3-12b-it-f16.gguf"));
+        assert_eq!(paired("Qwen2.5-VL-7B-Instruct-GGUF", "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf", &["mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf"]).as_deref(),
+            Some("mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf"));
+        // Unsloth and older ggml-org repositories do not repeat the model's name.
+        assert_eq!(paired("gemma-3-12b-it-GGUF", "gemma-3-12b-it-Q4_K_M.gguf", &["mmproj-F16.gguf", "gemma-3-12b-it-UD-Q5_K_XL.gguf"]).as_deref(), Some("mmproj-F16.gguf"));
+        assert_eq!(paired("gemma-3-12b-it-GGUF", "gemma-3-12b-it-Q4_K_M.gguf", &["mmproj-model-f16.gguf"]).as_deref(), Some("mmproj-model-f16.gguf"));
+    }
+
+    #[test]
+    fn two_vision_files_of_the_same_model_do_not_turn_vision_off() {
+        assert_eq!(paired("Qwen4-35B-A3B-GSQ-RCO-GGUF", "Qwen4-35B-A3B-IQ3_S.gguf",
+            &["mmproj-Qwen4-35B-A3B-f32.gguf", "mmproj-Qwen4-35B-A3B-BF16.gguf", "mmproj-Qwen4-35B-A3B-F16.gguf"]).as_deref(),
+            Some("mmproj-Qwen4-35B-A3B-F16.gguf"));
+    }
+
+    #[test]
+    fn a_model_does_not_take_the_vision_file_of_another() {
+        assert_eq!(paired("Models", "Qwen3-14B-Q4_K_M.gguf", &["mmproj-google_gemma-3-12b-it-f16.gguf"]), None);
+        // Nothing tells whose file this is when different models share the folder.
+        assert_eq!(paired("Models", "Qwen3-14B-Q4_K_M.gguf", &["mmproj-F16.gguf", "gemma-3-12b-it-Q4_K_M.gguf"]), None);
+    }
+
+    #[test]
+    fn the_draft_of_a_model_is_not_a_model() {
+        assert!(!is_model(Path::new("mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf")));
+        assert!(!is_model(Path::new("dspark-Inkling-2-Mini-Q8_0.gguf")));
+        assert!(is_model(Path::new("Qwen3.8-27B-GSQ-RCO-IQ3_S-MTP.gguf")));
     }
 
     #[test]

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
-from memory_engine.embeddings import HybridLocalEmbedder, blob_to_vec, cosine_sim, detect_temporal_intent, vec_to_blob
+import pytest
+
+from memory_engine.embeddings import (
+    HybridLocalEmbedder, blob_to_vec, cosine_sim, detect_temporal_intent, extract_identifiers, vec_to_blob,
+)
 from memory_engine.extractor import DualPathExtractor, parse_memory_commands, repair_and_parse_json
 from memory_engine.storage import MemoryStorage, build_safe_fts_query
 from memory_engine.task_state import TaskStateManager
@@ -203,3 +208,15 @@ def test_conversational_italian_and_devops_extraction() -> None:
     assert "letsencrypt" in all_terms or "let's encrypt" in all_terms
     assert any("kikkoderiso.rancher.com" in v for v in dec_values) or any("kikkoderiso.rancher.com" in e for e in ent_names)
     assert any("ingress" in c.text.lower() for c in upd.constraints) or any("ingress" in v for v in dec_values)
+
+
+@pytest.mark.parametrize("blob", ["QUJD" * 30_000, "a1b2c3d4" * 15_000, "x" * 120_000, "a/b" * 40_000], ids=["base64", "hex", "word", "path"])
+def test_a_pasted_blob_does_not_freeze_the_memory(blob: str) -> None:
+    """An image pasted as text or a very long code has no spaces: reading it must not take minutes."""
+    text = "La porta è 8443. Kong dipende da Redis. Ecco il logo: data:image/png;base64,"
+    started = time.perf_counter()
+    found, expected = DualPathExtractor().extract(text + blob), DualPathExtractor().extract(text)
+    extract_identifiers(text + blob)
+    assert time.perf_counter() - started < 2
+    assert found.triples and [str(triple) for triple in found.triples] == [str(triple) for triple in expected.triples]
+    assert [decision.value for decision in found.decisions] == [decision.value for decision in expected.decisions]

@@ -32,7 +32,14 @@ struct RunningSidecar {
     db_path: PathBuf,
     child: Child,
     ready: bool,
+    /// When it last answered.
+    heard: Instant,
 }
+
+/// An answer this recent is proof enough that the engine works.
+const FRESH: Duration = Duration::from_secs(30);
+/// A busy engine is slow to answer. One that says nothing for this long is stuck, and only a new one helps.
+const PATIENCE: Duration = Duration::from_secs(25);
 
 impl RunningSidecar {
     fn kill_tree(&mut self) {
@@ -51,6 +58,18 @@ impl RunningSidecar {
         }
         let _ = self.child.start_kill();
     }
+}
+
+/// The last line of a log: in Python it is the one that names the error.
+/// Why the engine gave no answer. The interface has the words for it.
+fn failure(error: reqwest::Error) -> String {
+    if error.is_timeout() { "engine_timeout".into() } else { "engine_unreachable".into() }
+}
+
+fn last_words(log: &Path) -> String {
+    let text = fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    text.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("?").chars().take(300).collect()
 }
 
 pub struct MemorySidecar {
@@ -131,28 +150,35 @@ impl MemorySidecar {
         Ok(port)
     }
 
-    async fn ensure_running(&self, app: &AppHandle) -> Result<(String, String), String> {
-        {
-            let mut slot = self.proc.lock().unwrap();
-            if let Some(running) = slot.as_mut() {
-                if running.ready && matches!(running.child.try_wait(), Ok(None)) {
-                    return Ok((running.url.clone(), running.token.clone()));
-                }
-            }
-        }
+    /// The engine that is running and has answered in the last `fresh`.
+    fn heard_from(&self, fresh: Duration) -> Option<(String, String)> {
+        let mut slot = self.proc.lock().unwrap();
+        let running = slot.as_mut().filter(|running| running.ready)?;
+        (matches!(running.child.try_wait(), Ok(None)) && running.heard.elapsed() < fresh)
+            .then(|| (running.url.clone(), running.token.clone()))
+    }
 
-        let _guard = self.start_lock.lock().await;
-        {
-            let mut slot = self.proc.lock().unwrap();
-            if let Some(running) = slot.as_mut() {
-                if running.ready && matches!(running.child.try_wait(), Ok(None)) {
-                    return Ok((running.url.clone(), running.token.clone()));
-                }
+    /// The running engine, if it still answers.
+    async fn answering(&self, patience: Duration) -> Option<(String, String)> {
+        let asked = Instant::now();
+        while let Some(running) = self.heard_from(Duration::MAX) {
+            let health = self.client.get(format!("{}/health", running.0)).timeout(patience.min(Duration::from_secs(5))).send().await;
+            if health.is_ok_and(|r| r.status().is_success()) {
+                if let Some(sidecar) = self.proc.lock().unwrap().as_mut() { sidecar.heard = Instant::now(); }
+                return Some(running);
             }
-            if let Some(mut stale) = slot.take() {
-                stale.kill_tree();
-            }
+            if asked.elapsed() >= patience { return None; }
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        None
+    }
+
+    async fn ensure_running(&self, app: &AppHandle) -> Result<(String, String), String> {
+        if let Some(running) = self.heard_from(FRESH) { return Ok(running); }
+        let _guard = self.start_lock.lock().await;
+        if let Some(running) = self.heard_from(FRESH) { return Ok(running); }
+        if let Some(running) = self.answering(PATIENCE).await { return Ok(running); }
+        if let Some(mut stale) = self.proc.lock().unwrap().take() { stale.kill_tree(); }
 
         let root = Self::locate_engine_root(app).ok_or_else(|| "memory_engine_not_found".to_owned())?;
         let db_path = Self::resolve_db_path(app, &root);
@@ -174,6 +200,9 @@ impl MemorySidecar {
             })
             .unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
 
+        // What the engine says when it cannot start is the only clue to why.
+        let log = db_path.with_file_name("engine.log");
+        let complaints = fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from);
         let mut cmd = Command::new(&python_bin);
         cmd.current_dir(&root)
             .args([
@@ -190,7 +219,7 @@ impl MemorySidecar {
             .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(complaints)
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
@@ -225,6 +254,7 @@ impl MemorySidecar {
         let child = cmd
             .spawn()
             .map_err(|e| format!("Cannot start memory sidecar ({python_bin}): {e}"))?;
+        crate::guard::tie(&child);
         let url = format!("http://127.0.0.1:{port}");
         {
             *self.proc.lock().unwrap() = Some(RunningSidecar {
@@ -233,16 +263,17 @@ impl MemorySidecar {
                 db_path,
                 child,
                 ready: false,
+                heard: Instant::now(),
             });
         }
 
-        let deadline = Instant::now() + Duration::from_secs(25);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             {
                 let mut slot = self.proc.lock().unwrap();
                 let sidecar = slot.as_mut().ok_or("memory_sidecar_stopped")?;
-                if let Some(exit) = sidecar.child.try_wait().map_err(|e| e.to_string())? {
-                    return Err(format!("Memory engine exited prematurely ({exit})."));
+                if sidecar.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                    return Err(format!("engine_failed: {}", last_words(&log)));
                 }
             }
             let health = self
@@ -255,12 +286,13 @@ impl MemorySidecar {
                 let mut slot = self.proc.lock().unwrap();
                 if let Some(sidecar) = slot.as_mut() {
                     sidecar.ready = true;
+                    sidecar.heard = Instant::now();
                 }
                 return Ok((url, token));
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
-        Err("memory_sidecar_timeout".into())
+        Err("engine_unreachable".into())
     }
 
     async fn post_json(&self, app: &AppHandle, path: &str, body: Value) -> Result<Value, String> {
@@ -276,7 +308,7 @@ impl MemorySidecar {
         if !resp.status().is_success() {
             return Err(format!("memory_http_{}", resp.status().as_u16()));
         }
-        resp.json::<Value>().await.map_err(|e| e.to_string())
+        resp.json::<Value>().await.map_err(failure)
     }
 
     async fn get_json(&self, app: &AppHandle, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
@@ -298,7 +330,7 @@ impl MemorySidecar {
         if !resp.status().is_success() {
             return Err(format!("memory_http_{}", resp.status().as_u16()));
         }
-        resp.json::<Value>().await.map_err(|e| e.to_string())
+        resp.json::<Value>().await.map_err(failure)
     }
     pub fn notify_llm_runtime_bg(
         &self,
@@ -365,13 +397,13 @@ impl MemorySidecar {
             .timeout(core_timeout(clean))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(failure)?;
         if !resp.status().is_success() {
             let status = resp.status();
             let txt = resp.text().await.unwrap_or_default();
             return Err(format!("Core HTTP {status}: {txt}"));
         }
-        resp.json::<Value>().await.map_err(|e| e.to_string())
+        resp.json::<Value>().await.map_err(failure)
     }
 
     pub async fn request_bytes(&self, app: &AppHandle, path: &str) -> Result<Vec<u8>, String> {
@@ -388,13 +420,13 @@ impl MemorySidecar {
             .timeout(Duration::from_secs(60))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(failure)?;
         if !resp.status().is_success() {
             let status = resp.status();
             let txt = resp.text().await.unwrap_or_default();
             return Err(format!("Core HTTP {status}: {txt}"));
         }
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let bytes = resp.bytes().await.map_err(failure)?;
         Ok(bytes.to_vec())
     }
 
@@ -500,8 +532,8 @@ pub async fn memory_status(app: AppHandle, state: State<'_, MemorySidecar>) -> R
         .get(format!("{url}/health"))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    let mut val = resp.json::<Value>().await.map_err(|e| e.to_string())?;
+        .map_err(failure)?;
+    let mut val = resp.json::<Value>().await.map_err(failure)?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("endpoint".into(), json!(url));
         if let Some(sidecar) = state.proc.lock().unwrap().as_ref() {
@@ -566,14 +598,15 @@ pub async fn core_request(
         let mut payload = body.ok_or("agent_body_required")?;
         if payload.pointer("/model_spec/mode").and_then(Value::as_str) == Some("managed") {
             let uses_vision = agent_uses_vision(&payload);
+            let turn = payload.get("progress_id").and_then(Value::as_str).unwrap_or_default().to_owned();
             let spec = payload.get_mut("model_spec").and_then(Value::as_object_mut).ok_or("agent_model_required")?;
             let model = spec.remove("model_id").and_then(|value| value.as_str().map(str::to_owned))
                 .ok_or("agent_model_required")?;
             let directory = spec.remove("models_dir").and_then(|value| value.as_str().map(str::to_owned));
             let context = spec.remove("ctx_size").and_then(|value| value.as_u64()).and_then(|value| u32::try_from(value).ok());
             let engine = app.state::<crate::chat::ChatEngine>();
-            let _lease = crate::chat::StudioExecution::acquire(&engine)?;
-            let runtime = crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model, context, uses_vision).await?;
+            let _lease = crate::chat::StudioExecution::acquire_for(&engine, &turn)?;
+            let runtime = engine.unless_stopped(crate::chat::ensure_runtime(app.clone(), engine.clone(), directory, model, context, uses_vision)).await?;
             spec.insert("mode".into(), json!("local"));
             for key in ["endpoint", "token", "model"] {
                 spec.insert(key.into(), runtime[key].clone());
@@ -725,8 +758,8 @@ fn agent_uses_vision(payload: &Value) -> bool {
 
 fn core_timeout(path: &str) -> Duration {
     Duration::from_secs(if matches!(path, "/v1/agent/turn" | "/v1/agent/resume") {
-        // A turn can take dozens of model calls; the user can stop it at any time from the chat.
-        3600
+        // A long job can take the whole day; the user can stop it at any time from the chat.
+        86_400
     } else if path.starts_with("/v1/cad3d/") || path.starts_with("/v1/studio3d/") {
         810
     } else {
@@ -737,6 +770,29 @@ fn core_timeout(path: &str) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_engine_that_runs_but_never_answers_is_not_trusted() {
+        let deaf = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut program = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        if cfg!(windows) { program.args(["-n", "30", "127.0.0.1"]); } else { program.arg("30"); }
+        let child = program.stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let engine = MemorySidecar::new();
+        *engine.proc.lock().unwrap() = Some(RunningSidecar {
+            url: format!("http://{}", deaf.local_addr().unwrap()), token: "t".into(), db_path: PathBuf::new(), child, ready: true,
+            heard: Instant::now(),
+        });
+        assert!(engine.heard_from(FRESH).is_some(), "a recent answer is enough");
+        assert!(engine.answering(Duration::from_millis(600)).await.is_none(), "it says nothing");
+
+        std::thread::spawn(move || for stream in deaf.incoming().flatten() {
+            use std::io::{Read, Write};
+            let mut stream = stream;
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
+        });
+        assert!(engine.answering(Duration::from_secs(10)).await.is_some());
+    }
 
     #[test]
     fn the_vision_part_is_loaded_for_attached_and_project_images() {
@@ -750,8 +806,8 @@ mod tests {
 
     #[test]
     fn long_agent_turns_are_not_cut_off() {
-        assert_eq!(core_timeout("/v1/agent/turn"), Duration::from_secs(3600));
-        assert_eq!(core_timeout("/v1/agent/resume"), Duration::from_secs(3600));
+        assert_eq!(core_timeout("/v1/agent/turn"), Duration::from_secs(86_400));
+        assert_eq!(core_timeout("/v1/agent/resume"), Duration::from_secs(86_400));
         assert_eq!(core_timeout("/v1/agent/progress/run"), Duration::from_secs(300));
         assert_eq!(core_timeout("/v1/studio3d/run"), Duration::from_secs(810));
         assert_eq!(core_timeout("/v1/models/files"), Duration::from_secs(300));

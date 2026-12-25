@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { CoreError } from "./errors";
 
 export const nativeCore = isTauri();
 
@@ -120,6 +121,15 @@ export interface FitResult {
   reasons: string[];
 }
 
+/** The separate file without which a model cannot read pictures. */
+export interface VisionFile {
+  filename: string;
+  size_bytes: number;
+  size_gb: number;
+  download_url: string;
+  sha256: string | null;
+}
+
 export interface ModelFileEntry {
   filename: string;
   quant: string;
@@ -128,6 +138,7 @@ export interface ModelFileEntry {
   download_url: string;
   sha256: string | null;
   installed_path: string | null;
+  vision?: VisionFile | null;
   fit: FitResult;
 }
 
@@ -494,6 +505,52 @@ export interface AgentRunResponse {
   cost_usd: number;
   visual_review_passes: number;
   error: string | null;
+  /** Written by the person when the work was already over: nobody read it. */
+  unread?: string[];
+  /** The model's server closed: starting it again may be enough. */
+  model_lost?: boolean;
+  /** It is still switched on but does nothing: it must be closed first. */
+  model_stuck?: boolean;
+  /** Times the model was caught repeating itself and put back on track. */
+  loops?: number;
+  todo?: TodoItem[];
+  changes?: ChangedFile[];
+  changes_id?: string | null;
+}
+
+/** A part of the work, as the model listed it. */
+export interface TodoItem { text: string; done: boolean }
+
+/** A project file that an answer created, changed or deleted. */
+export interface ChangedFile { path: string; kind: "created" | "modified" | "deleted"; added: number; removed: number; diff?: string }
+
+/** A command that stays on after the answer, such as a server. */
+export interface BackgroundTask { id: string; command: string; started: number }
+
+/** Work of the agent that did not finish, kept on disk. One per chat. */
+export interface UnfinishedRun {
+  session_id: string;
+  run_id: string;
+  state: "running" | "interrupted" | "stopped" | "waiting" | "error";
+  updated_at: number;
+  request: string;
+  workspace: string;
+  has_images: boolean;
+  steps: Array<Pick<AgentStepTrace, "tool" | "status" | "saved_file" | "pages">>;
+  approval: PendingApproval | null;
+}
+
+/** A program or service that gives the agent more tools (Model Context Protocol). */
+export interface ToolServer {
+  name: string;
+  where: string;
+  enabled: boolean;
+  ask: boolean;
+  state: "off" | "error" | "ready" | "idle";
+  error: string;
+  tools: number;
+  tool_names: string[];
+  secrets: string[];
 }
 
 export interface EnsuredRuntime {
@@ -511,7 +568,11 @@ export async function coreRequest<T>(method: "GET" | "POST" | "DELETE", path: st
   if (!isTauri()) {
     throw new Error("Prism Desktop required");
   }
-  return invoke<T>("core_request", { method, path, body: body ?? null });
+  try {
+    return await invoke<T>("core_request", { method, path, body: body ?? null });
+  } catch (failure) {
+    throw new CoreError(String(failure));
+  }
 }
 
 function qs(params: Record<string, string | number | boolean | null | undefined>): string {
@@ -806,10 +867,16 @@ export async function startDownload(req: {
   size_bytes: number;
   quant: string;
   sha256?: string | null;
+  vision?: VisionFile | null;
   target_dir?: string | null;
   reserve_gb?: number | null;
-}): Promise<{ download: DownloadRecord; plan: DiskPlan }> {
+}): Promise<{ download: DownloadRecord; downloads: DownloadRecord[]; plan: DiskPlan }> {
   return coreRequest("POST", "/v1/downloads", req);
+}
+
+/** What a model takes on the disk, with the file that lets it see. */
+export function downloadBytes(file: ModelFileEntry): number {
+  return file.size_bytes + (file.vision?.size_bytes ?? 0);
 }
 
 export async function downloadAction(
@@ -1012,6 +1079,11 @@ export async function runAgentTurn(req: {
   needs_vision?: boolean;
   trust_session?: boolean;
   progress_id?: string;
+  continue_run?: string;
+  decision?: "approved" | "approved_session" | "denied";
+  comment?: string;
+  /** Look at everything, change nothing, answer with a plan. */
+  plan?: boolean;
 }): Promise<AgentRunResponse> {
   return coreRequest<AgentRunResponse>("POST", "/v1/agent/turn", req);
 }
@@ -1022,6 +1094,15 @@ export type AgentProgress = {
   tokens: number | null;
   decode: number | null;
   steps: Array<Pick<AgentStepTrace, "tool" | "status" | "saved_file" | "pages">>;
+  /** How many of the messages written meanwhile it has read. */
+  heard?: number;
+  todo?: TodoItem[];
+  /** What it is doing now: see `Activity`. */
+  stage?: string;
+  target?: string;
+  read?: number | null;
+  quiet?: number | null;
+  loops?: number;
 };
 
 export function pollAgentProgress(id: string): Promise<AgentProgress | null> {
@@ -1031,16 +1112,55 @@ export function pollAgentProgress(id: string): Promise<AgentProgress | null> {
 export function cancelAgentTurn(id: string): Promise<{ cancelled: boolean }> {
   return coreRequest("POST", `/v1/agent/cancel/${encodeURIComponent(id)}`, {});
 }
-export async function resumeAgentTurn(
-  runId: string,
-  decision: "approved" | "approved_session" | "denied",
-  comment = "",
-): Promise<AgentRunResponse> {
-  return coreRequest<AgentRunResponse>("POST", "/v1/agent/resume", {
-    run_id: runId,
-    decision,
-    comment,
-  });
+
+/** Tell the agent something while it works. False when it is no longer working. */
+export async function sayToAgent(id: string, text: string): Promise<boolean> {
+  return (await coreRequest<{ delivered: boolean }>("POST", `/v1/agent/message/${encodeURIComponent(id)}`, { text })).delivered;
+}
+
+export async function findUnfinishedWork(sessionId: string): Promise<UnfinishedRun | undefined> {
+  if (!isTauri()) return undefined;
+  const { runs } = await coreRequest<{ runs: UnfinishedRun[] }>("GET", `/v1/agent/unfinished${qs({ session_id: sessionId })}`);
+  return runs.find(run => run.state !== "running");
+}
+
+export async function discardAgentWork(sessionId: string): Promise<void> {
+  if (isTauri()) await coreRequest("DELETE", `/v1/agent/unfinished${qs({ session_id: sessionId })}`);
+}
+
+export function answerChanges(sessionId: string, id: string): Promise<{ undone: boolean; files: ChangedFile[] }> {
+  return coreRequest("GET", `/v1/agent/changes/${encodeURIComponent(id)}${qs({ session_id: sessionId })}`);
+}
+
+/** Put the files as they were before an answer, or (`back`) as it left them. Files changed since then are skipped. */
+export function undoChanges(sessionId: string, id: string, back: boolean): Promise<{ undone: boolean; done: string[]; skipped: string[] }> {
+  return coreRequest("POST", `/v1/agent/changes/${encodeURIComponent(id)}`, { session_id: sessionId, back });
+}
+
+export async function backgroundTasks(sessionId: string): Promise<BackgroundTask[]> {
+  if (!isTauri()) return [];
+  return (await coreRequest<{ tasks: BackgroundTask[] }>("GET", `/v1/agent/background${qs({ session_id: sessionId })}`)).tasks;
+}
+
+export async function stopBackgroundTask(sessionId: string, id: string): Promise<void> {
+  await coreRequest("DELETE", `/v1/agent/background/${encodeURIComponent(id)}${qs({ session_id: sessionId })}`);
+}
+
+export async function toolServers(connect = false): Promise<ToolServer[]> {
+  if (!isTauri()) return [];
+  return (await coreRequest<{ servers: ToolServer[] }>("GET", `/v1/mcp/servers${qs({ connect })}`)).servers;
+}
+
+export async function addToolServer(name: string, source: string, secrets: string): Promise<ToolServer[]> {
+  return (await coreRequest<{ servers: ToolServer[] }>("POST", "/v1/mcp/servers", { name, source, secrets })).servers;
+}
+
+export async function changeToolServer(name: string, change: { enabled?: boolean; ask?: boolean }): Promise<ToolServer[]> {
+  return (await coreRequest<{ servers: ToolServer[] }>("POST", `/v1/mcp/servers/${encodeURIComponent(name)}`, change)).servers;
+}
+
+export async function removeToolServer(name: string): Promise<ToolServer[]> {
+  return (await coreRequest<{ servers: ToolServer[] }>("DELETE", `/v1/mcp/servers/${encodeURIComponent(name)}`)).servers;
 }
 
 // --- Pure helpers (unit-testable) ---

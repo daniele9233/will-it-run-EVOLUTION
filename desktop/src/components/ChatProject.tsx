@@ -1,9 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Brain, ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Monitor, OctagonAlert, Play, Plus, Terminal as TerminalIcon, X } from "lucide-react";
+import { Brain, ClipboardList, ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Monitor, OctagonAlert, Play, Plus, Terminal as TerminalIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { chatError, nativeChat, type LocalChatState, type ProjectSnapshot, type ProjectSource } from "../lib/chat";
+import { chatError, nativeChat, type LocalChatState, type ProjectSnapshot, type ProjectSource, type SavedArtifact } from "../lib/chat";
 import { validAttachment, visualKind } from "../lib/chat-attachments";
 import {
   getComputerUseStatus,
@@ -11,6 +11,7 @@ import {
   type ComputerUseStatus,
 } from "../lib/computerUse";
 import { t } from "../lib/i18n";
+import { isChatWorkspace } from "../lib/memory";
 
 interface Repository {
   full_name: string;
@@ -99,6 +100,27 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
     });
   }
 
+  // A long job writes many files: the newest stay in view, the others fold away.
+  const newest = [...chat.savedArtifacts].reverse();
+  const recent = newest.slice(0, newest.length > 4 ? 3 : 4);
+  const older = newest.slice(recent.length);
+  const showFile = (art: SavedArtifact) => <div key={art.path} className="chat-saved-artifact" role="status">
+    <span title={art.fullPath}>
+      <FileText aria-hidden="true"/>
+      {art.pages > 0
+        ? t("PDF saved: {file} ({pages} pages)", { file: art.path, pages: art.pages })
+        : t("File saved: {file}", { file: art.path })}
+    </span>
+    <div className="chat-artifact-actions">
+      <button type="button" disabled={busy} onClick={() => void perform(() => chat.openSavedFile(art.path))}>
+        <ExternalLink/>{t("Open file")}
+      </button>
+      <button type="button" disabled={busy} title={t("Show in Explorer")} onClick={() => void perform(() => chat.revealInExplorer(project?.source, art.path))}>
+        <FolderSearch/>{t("Show in Explorer")}
+      </button>
+    </div>
+  </div>;
+
   return <div className="chat-source-tools">
     <div className="chat-project-bar">
       {!nativeChat && <input type="file" hidden multiple ref={node => {
@@ -137,6 +159,18 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
       }}><FolderOpen/>{t("Choose project folder")}</button>
       {nativeChat && <>
         <button type="button" disabled={busy} onClick={showGithub} aria-expanded={panel === "github"}><GitFork/>GitHub</button>
+        <button
+          type="button"
+          className={`cu-toggle-btn ${chat.planFirst ? "is-on" : "is-off"}`}
+          disabled={busy}
+          aria-pressed={chat.planFirst}
+          title={t("Prism first looks at everything and proposes a plan. It changes nothing until you approve.")}
+          onClick={() => chat.setPlanFirst(!chat.planFirst)}
+        >
+          <ClipboardList aria-hidden="true"/>
+          {t("Plan first")}
+          <span className="cu-pill">{chat.planFirst ? "ON" : "OFF"}</span>
+        </button>
         {chat.agentReasoningAvailable && <button
           type="button"
           className={`cu-toggle-btn ${chat.agentReasoning ? "is-on" : "is-off"}`}
@@ -216,7 +250,7 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
     {project && <div className="chat-project-current">
       <span className="chat-path" title={project.source.location}>
         {project.source.kind === "folder" ? <FolderOpen aria-hidden="true"/> : <GitFork aria-hidden="true"/>}
-        <span>{project.source.location}</span>
+        <span>{isChatWorkspace(project.source) ? t("Files of this chat") : project.source.location}</span>
       </span>
       <span>{t("{count} entries in context", { count: project.snapshot.entries.length })}
         {project.snapshot.partial && ` · ${t("partial list")}`}</span>
@@ -257,22 +291,8 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
       </div>
     </div>}
     {nativeChat && chat.savedArtifacts.length > 0 && project?.source.kind === "folder" && <div className="chat-saved-list">
-      {chat.savedArtifacts.map(art => <div key={art.path} className="chat-saved-artifact" role="status">
-        <span title={art.fullPath}>
-          <FileText aria-hidden="true"/>
-          {art.pages > 0
-            ? t("PDF saved: {file} ({pages} pages)", { file: art.path, pages: art.pages })
-            : t("File saved: {file}", { file: art.path })}
-        </span>
-        <div className="chat-artifact-actions">
-          <button type="button" disabled={busy} onClick={() => void perform(() => chat.openSavedFile(art.path))}>
-            <ExternalLink/>{t("Open file")}
-          </button>
-          <button type="button" disabled={busy} title={t("Show in Explorer")} onClick={() => void perform(() => chat.revealInExplorer(project.source, art.path))}>
-            <FolderSearch/>{t("Show in Explorer")}
-          </button>
-        </div>
-      </div>)}
+      {recent.map(showFile)}
+      {older.length > 0 && <details className="chat-folder"><summary>{t("{n} more files", { n: older.length })}</summary>{older.map(showFile)}</details>}
     </div>}
     {!!entries.length && project && <div className="chat-source-select">
       <select aria-label={t("Project file")} value={activeFile} onChange={event => setSelected(event.target.value)} disabled={busy}>

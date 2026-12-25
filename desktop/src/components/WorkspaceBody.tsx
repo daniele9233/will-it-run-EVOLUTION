@@ -17,6 +17,7 @@ import {
 import { projectName, type MemoryProject } from "../lib/memory";
 import { ZoomControl, type PanelProps } from "./Terminal";
 import { BenchmarkSuitePanel } from "./BenchmarkSuitePanel";
+import { ExternalTools } from "./ExternalTools";
 import { CloudSettings, DownloadsPanel, HardwarePanel, ModelsPanel } from "./CorePanels";
 import { MediaStrip } from "./Media";
 import { LocalChat } from "./LocalChat";
@@ -260,6 +261,7 @@ function Settings(w:PanelProps){
       />
       {cuNotice && <p className="muted">{cuNotice}</p>}
     </>}
+    {nativeChat && <ExternalTools servers={w.chat.toolServers} show={w.chat.setToolServers}/>}
     <CloudSettings
       onCloudChanged={w.chat.refreshCloudModels}
     />
@@ -312,7 +314,7 @@ function BrainMemory(w:PanelProps){
 
   const projects = w.chat.rememberedProjects;
   const nameOf = (project: MemoryProject) => projectName(project.project_key)
-    || w.chat.sessions.find(session => session.id === project.scope_id)?.title || t("Chat without a project");
+    || w.chat.sessions.find(session => session.id === project.scope_id || project.project_key.endsWith(session.id))?.title || t("Chat without a project");
   const query = filter.trim().toLowerCase();
   const found = (projects ?? []).filter(project => !query || nameOf(project).toLowerCase().includes(query)
     || project.goal.toLowerCase().includes(query) || project.remembered.some(line => line.text.toLowerCase().includes(query)));

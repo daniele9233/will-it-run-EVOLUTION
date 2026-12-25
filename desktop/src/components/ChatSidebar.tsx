@@ -10,6 +10,10 @@ import {
   type ChatSession, type LocalChatState, type ProjectSnapshot, type ProjectSource,
 } from "../lib/chat";
 import { t } from "../lib/i18n";
+import { isChatWorkspace } from "../lib/memory";
+
+/** Chats of a folder shown at once: hundreds of them would slow the page down. */
+const FIRST_CHATS = 40;
 
 function projectLabel(session: ChatSession): string {
   return session.folder || folderNameFromSource(session.project, session.blenderUsed);
@@ -23,6 +27,7 @@ export function ChatSidebar({ chat, onSelect }: { chat: LocalChatState; onSelect
   const [query, setQuery] = useState("");
   const [selectedTag, setSelectedTag] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [shown, setShown] = useState<Record<string, number>>({});
   const [taggingId, setTaggingId] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState("");
   const [coloringFolder, setColoringFolder] = useState<string | null>(null);
@@ -39,11 +44,13 @@ export function ChatSidebar({ chat, onSelect }: { chat: LocalChatState; onSelect
   }
   for (const s of activeSessions) {
     const name = projectLabel(s);
-    if (!sourceByName.has(name) || (!sourceByName.get(name) && s.project)) {
-      sourceByName.set(name, s.project);
+    // The folder of one chat is not the folder of its group: a new chat must not start inside it.
+    const source = isChatWorkspace(s.project) ? null : s.project;
+    if (!sourceByName.has(name) || (!sourceByName.get(name) && source)) {
+      sourceByName.set(name, source);
     }
   }
-  if (chat.project) {
+  if (chat.project && !isChatWorkspace(chat.project.source)) {
     const activeName = folderNameFromSource(chat.project.source, chat.blender !== null);
     sourceByName.set(activeName, chat.project.source);
   }
@@ -119,6 +126,7 @@ export function ChatSidebar({ chat, onSelect }: { chat: LocalChatState; onSelect
       {!orderedGroups.length ? <p className="muted sidebar-empty">{q ? t("No matches.") : t("No sessions to display.")}</p>
         : orderedGroups.map(([folderName, list]) => {
           const isCollapsed = !!collapsed[folderName];
+          const most = shown[folderName] ?? FIRST_CHATS;
           const source = sourceByName.get(folderName) ?? null;
           const color = chat.projectColor(folderName);
           const isCurrentFolder = folderName === chat.activeFolder || (chat.project && folderNameFromSource(chat.project.source, false) === folderName);
@@ -171,7 +179,7 @@ export function ChatSidebar({ chat, onSelect }: { chat: LocalChatState; onSelect
             </div>}
             {!isCollapsed && <ul className="sidebar-chat-list">
               {!list.length ? <li className="sidebar-chat-empty">{t("No sessions in this project.")}</li>
-                : list.map(session => <li key={session.id} className={session.id === chat.sessionId ? "active" : undefined}>
+                : list.slice(0, most).map(session => <li key={session.id} className={session.id === chat.sessionId ? "active" : undefined}>
                   <button type="button" className="sidebar-chat-item" disabled={busy}
                     onClick={() => { chat.openSession(session.id); onSelect?.(); }}>
                     <strong title={session.title}>{session.title}</strong>
@@ -182,6 +190,7 @@ export function ChatSidebar({ chat, onSelect }: { chat: LocalChatState; onSelect
                         : null;
                     })()}
                     <small>
+                      {session.messages.at(-1)?.stopped && <b className="amber">{t("Unfinished")} · </b>}
                       {session.modelName.split("-")[0] || "Chat"} · {session.messages.length} msg · {shortTime(session.updatedAt)}
                       {session.tags.length > 0 && ` · ${session.tags.map(tg => `#${tg}`).join(" ")}`}
                     </small>
@@ -204,6 +213,8 @@ export function ChatSidebar({ chat, onSelect }: { chat: LocalChatState; onSelect
                     <button type="submit">+</button>
                   </form>}
                 </li>)}
+              {list.length > most && <li><button type="button" className="sidebar-chat-more"
+                onClick={() => setShown(s => ({ ...s, [folderName]: most + FIRST_CHATS * 2 }))}>{t("{n} older chats", { n: list.length - most })}</button></li>}
             </ul>}
           </div>;
         })}

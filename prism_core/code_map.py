@@ -19,7 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .file_search import SKIPPED_DIRS
+from .file_search import SKIPPED_DIRS, decoded
 
 MAX_FILES = 3000
 MAX_FOLDERS = 4_000  # a whole drive opened as a project must not keep the chat waiting
@@ -117,7 +117,7 @@ def _read(path: Path, rel: str, stamp: tuple[int, int]) -> _File | None:
         return None
     if b"\x00" in raw[:4096]:
         return None
-    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    text = decoded(raw)[0].replace("\r\n", "\n")
     lines = text.split("\n")
     if len(text) > 5000 and len(text) / len(lines) > 400:  # minified
         return None
@@ -283,7 +283,8 @@ class CodeMap:
         """The code of a symbol, up to the next one."""
         following = min((other.line for other in file.symbols[1:] if other.line > symbol.line), default=symbol.line + MAX_EXCERPT_LINES)
         try:
-            lines = (self.root / rel).read_text(encoding="utf-8", errors="replace").split("\n")
+            with (self.root / rel).open("rb") as handle:
+                lines = decoded(handle.read())[0].replace("\r\n", "\n").split("\n")
         except OSError:
             return ""
         return "\n".join(lines[symbol.line - 1 : min(following - 1, symbol.line - 1 + MAX_EXCERPT_LINES)]).rstrip()[:MAX_EXCERPT_CHARS]

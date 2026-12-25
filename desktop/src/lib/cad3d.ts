@@ -1,4 +1,5 @@
 import { coreRequest } from "./core";
+import { CoreError, readableError } from "./errors";
 
 const root = "/v1/cad3d";
 
@@ -128,8 +129,9 @@ export function studioExport(render: StudioRender, destination: string) {
 }
 
 export function studioError(failure: unknown) {
-  const message = String(failure);
-  const match = /^Core HTTP \d+: ([\s\S]*)$/.exec(message);
+  const raw = failure instanceof CoreError ? failure.raw : String(failure);
+  const message = readableError(raw);
+  const match = /^Core HTTP \d+[^:]*: ([\s\S]*)$/.exec(raw);
   if (!match?.[1]) return { stage: "", error: message };
   try {
     const { detail } = JSON.parse(match[1]);

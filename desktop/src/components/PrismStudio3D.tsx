@@ -10,6 +10,7 @@ import {
 import { prepareAttachments } from "../lib/chat-attachments";
 import { nativeChat, type LocalChatState, type Model } from "../lib/chat";
 import { t } from "../lib/i18n";
+import { WorkingNote } from "./WorkingLine";
 import "./PrismStudio3D.css";
 
 const Viewport = lazy(() => import("./PrismStudioViewport"));
@@ -403,7 +404,7 @@ export function PrismStudio3D({ chat, mode, disabled, initialPrompt = "", initia
         onClick={() => void execute(true)}><RotateCw size={16}/> {t("Re-render scene")}</button>}
       {busy && <button type="button" onClick={() => void cancel()}><Square size={16}/> {t("Cancel")}</button>}
     </div>
-    {stage && <div role="status">{stage}</div>}
+    {stage && <WorkingNote label={stage}/>}
     {error && <div role="alert">{error}</div>}
     {benchmark && trials.length > 0 && <div className="prism-studio-actions">
       {trials.map((row, i) => <button key={row.name + i} type="button" aria-pressed={i === selectedTrial}

@@ -207,7 +207,6 @@ Loading model… ||| Caricamento modello…
 Generating response… ||| Generazione in corso…
 Stopping… ||| Arresto in corso…
 Starting local chat… ||| Avvio della chat locale…
-Response stopped. ||| Risposta interrotta.
 New chat ||| Nuova chat
 Model folder ||| Cartella dei modelli
 Scan models ||| Cerca modelli
@@ -235,7 +234,7 @@ Last measured ||| Ultima misurazione
 Estimated ||| Stima
 Speed estimate pending ||| Velocità da misurare
 Attachments and context ||| Allegati e contesto
-Videos are sent as three sampled frames, without audio. ||| Di ogni video vengono inviati tre fotogrammi, senza audio.
+Prism looks at up to eight frames of a video, without audio. ||| Di un video Prism guarda fino a otto fotogrammi, senza audio.
 Drop files here to attach them. ||| Trascina qui i file da allegare.
 Idle ||| Inattivo
 Prompt progress ||| Avanzamento prefill
@@ -729,3 +728,107 @@ Contains ||| Contiene
 Used in the last answer ||| Usati nell'ultima risposta
 Prism draws this map by itself: it links what you decide in chat with the files of the project. ||| Prism disegna questa mappa da solo: collega quello che decidi in chat con i file del progetto.
 Nothing to show yet. Open a project folder in chat and its map appears here. ||| Ancora niente da mostrare. Apri una cartella di progetto in chat e la sua mappa comparirà qui.
+Files of this chat ||| File di questa chat
+Stopped by you. ||| Fermato da te.
+Stopped by an error. ||| Fermato da un errore.
+Prism was closed before this answer was finished. ||| Prism è stato chiuso prima di finire questa risposta.
+What was done is safe: you can go on from here. ||| Il lavoro già fatto è salvo: puoi continuare da qui.
+The chat starts again from here: what follows is removed. Files already written stay. ||| La chat riparte da qui: quello che segue viene tolto. I file già scritti restano.
+Edit message ||| Modifica il messaggio
+Send again ||| Invia di nuovo
+Added meanwhile ||| Aggiunto durante il lavoro
+Go on ||| Riprendi
+Start over ||| Ricomincia
+Answer again ||| Rispondi di nuovo
+Waiting ||| In attesa
+{n} files ||| {n} file
+It reads your message at the next step. ||| Leggerà il tuo messaggio al prossimo passo.
+Enter sends, Shift+Enter starts a new line, Esc stops the answer. ||| Invio manda il messaggio, Maiusc+Invio va a capo, Esc ferma la risposta.
+Write to Prism while it works… ||| Scrivi a Prism mentre lavora…
+Answer yes, or write what to change… ||| Rispondi sì, oppure scrivi cosa cambiare…
+Unfinished ||| Da finire
+Prism is waiting for your answer ||| Prism aspetta una tua conferma
+The work stopped because of an error ||| Il lavoro si è fermato per un errore
+Prism has finished ||| Prism ha finito
+This work can no longer go on. Write the request again. ||| Questo lavoro non può più continuare. Scrivi di nuovo la richiesta.
+External tools ||| Strumenti esterni
+Connect programs and services that speak MCP, such as GitHub, Notion, a database or a calendar: the agent can use them in chat. ||| Collega programmi e servizi che parlano MCP, per esempio GitHub, Notion, un database o un calendario: l'agente potrà usarli in chat.
+{n} tools ready ||| {n} strumenti pronti
+Connecting… ||| Collegamento…
+When off, its tools act without asking, even to delete. ||| Se è spento, i suoi strumenti agiscono senza chiedere, anche per cancellare.
+Name ||| Nome
+Ask before acting ||| Chiedi prima di agire
+Command, address or JSON ||| Comando, indirizzo o JSON
+Keys, one per line: NAME=value ||| Chiavi, una per riga: NOME=valore
+It acts with your permissions: add only what you trust. Keys are stored encrypted on this PC. ||| Agisce con i tuoi permessi: aggiungi solo ciò di cui ti fidi. Le chiavi restano cifrate su questo PC.
+Add a tool ||| Aggiungi uno strumento
+{n} more files ||| Altri {n} file
+Steps with tools: {n} ||| Passi con gli strumenti: {n}
+Switched off ||| Spento
+Use in chat ||| Usa in chat
+{n} older chats ||| Altre {n} chat più vecchie
+{n} saved chats could not be read: their files are damaged. ||| {n} chat salvate non si possono leggere: i loro file sono rovinati.
+The disk is full: this chat is not saved. Free some space before closing Prism. ||| Il disco è pieno: questa chat non è salvata. Libera spazio prima di chiudere Prism.
+Prism's internal engine ran into a problem ({code}). Try again: if it happens again, restart Prism. ||| Il motore interno di Prism ha avuto un problema ({code}). Riprova: se succede ancora, riavvia Prism.
+Prism's internal engine does not start. Restart Prism; if it happens again, the last line of its log is: {line} ||| Il motore interno di Prism non parte. Riavvia Prism; se succede ancora, l'ultima riga del suo registro è: {line}
+Prism's internal engine is not answering. Try again in a few seconds: it restarts by itself. ||| Il motore interno di Prism non risponde. Riprova tra qualche secondo: si riavvia da solo.
+Prism's internal engine took too long. Try again. ||| Il motore interno di Prism ci ha messo troppo tempo. Riprova.
+The connection broke. Try again. ||| La connessione si è interrotta. Riprova.
+The memory was damaged: the copy of {day} is back in place. What came later is lost. ||| La memoria era rovinata: ho rimesso la copia del {day}. Quello che è venuto dopo è perso.
+The store of models, measures and downloads was damaged: the copy of {day} is back in place. What came later is lost. ||| L'archivio di modelli, misure e download era rovinato: ho rimesso la copia del {day}. Quello che è venuto dopo è perso.
+The memory was damaged and there was no copy: it starts again empty. The old file is kept. ||| La memoria era rovinata e non c'era una copia: riparte vuota. Il file vecchio è conservato.
+The store of models, measures and downloads was damaged and there was no copy: it starts again empty. The old file is kept. ||| L'archivio di modelli, misure e download era rovinato e non c'era una copia: riparte vuoto. Il file vecchio è conservato.
+A part of Prism did not start: models, downloads and tools do not work. Reason: {reason} ||| Una parte di Prism non è partita: modelli, download e strumenti non funzionano. Motivo: {reason}
+Done ||| Fatto
+Stop ||| Ferma
+new ||| nuovo
+changed ||| modificato
+deleted ||| eliminato
+undone ||| annullate
+Put back ||| Rimetti
+Undo changes ||| Annulla le modifiche
+Running commands ||| Comandi in esecuzione
+Parts of the work ||| Parti del lavoro
+Done {n} of {all} ||| Fatti {n} su {all}
+Files changed: {n} ||| File cambiati: {n}
+{n} files are as before this answer. ||| File tornati come prima di questa risposta: {n}.
+{n} files are again as this answer left them. ||| File rimessi come li aveva lasciati questa risposta: {n}.
+Not touched, because they changed later: {names} ||| Non toccati, perché sono cambiati dopo: {names}
+This file has no lines to show. ||| Questo file non ha righe da mostrare.
+Plan first ||| Prima il piano
+Prism first looks at everything and proposes a plan. It changes nothing until you approve. ||| Prism prima guarda tutto e propone un piano. Non cambia nulla finché non approvi.
+Carry out the plan ||| Esegui il piano
+Or write what to change in the plan. ||| Oppure scrivi che cosa cambiare nel piano.
+I approve the plan: carry it out now. ||| Approvo il piano: eseguilo adesso.
+Writing {name} ||| Scrive {name}
+Changing {name} ||| Modifica {name}
+Deleting {name} ||| Elimina {name}
+Reading {name} ||| Legge {name}
+Looking through the project: {name} ||| Cerca nel progetto: {name}
+Running {name} ||| Esegue {name}
+Running a Python program ||| Esegue un programma Python
+Running the tests ||| Esegue i test
+Updating the list of things to do ||| Aggiorna la lista delle cose da fare
+Using the browser: {name} ||| Usa il browser: {name}
+Using the computer: {name} ||| Usa il computer: {name}
+Working on the 3D scene ||| Lavora sulla scena 3D
+Using its memory ||| Usa la memoria
+Using {name} ||| Usa {name}
+a file ||| un file
+a command ||| un comando
+Preparing the request ||| Prepara la richiesta
+Loading the model into memory ||| Carica il modello in memoria
+Thinking it over ||| Ragiona
+Writing the answer ||| Scrive la risposta
+Choosing the next step ||| Decide il prossimo passo
+Reading the request ||| Legge la richiesta
+step {n} ||| passo {n}
+{n} tokens ||| {n} token
+The model was stuck or closed: it has been started again. ||| Il modello si era bloccato o chiuso: è stato riacceso.
+The model was repeating itself: put back on track. ||| Il modello si ripeteva: rimesso in carreggiata.
+No sign from the model for {n} s: checking whether it is alive. ||| Nessun segnale dal modello da {n} s: controllo che sia vivo.
+If it stays silent, Prism stops and tells you. ||| Se resta zitto, Prism si ferma e te lo dice.
+If it is stuck, Prism starts it again by itself. ||| Se è bloccato, Prism lo riaccende da solo.
+I stopped: the model kept repeating itself, even after being put back on track. Write «continue», better with one more hint, or try another model. ||| Mi sono fermato: il modello continuava a ripetersi, anche dopo averlo rimesso in carreggiata. Scrivi «continua», meglio se con un'indicazione in più, oppure prova un altro modello.
+Prism is working ||| Prism sta lavorando
+The model stopped giving signs of life. Prism closed it: write «continue» and it starts again. ||| Il modello non dava più segni di vita. Prism l'ha chiuso: scrivi «continua» e riparte.

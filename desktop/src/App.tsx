@@ -1,4 +1,4 @@
-import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Boot } from "./components/Boot";
 import { useMedia } from "./components/Media";
@@ -189,9 +189,14 @@ export function App() {
     document.documentElement.style.setProperty("--ui-zoom", String(zoom / 100));
   }, [zoom]);
 
+  const stopChat = useRef<(() => void) | null>(null);
+  useEffect(() => { stopChat.current = chat.phase === null ? null : () => void chat.stop(); });
+
   useEffect(() => {
     function navigate() { setPage(current()); setOpen(false); setBoot(false); }
     function hotkey(e: KeyboardEvent) {
+      // Reloading the window would lose sight of the work in progress.
+      if (stopChat.current && (e.key === "F5" || (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r")) { e.preventDefault(); return; }
       if (e.ctrlKey || e.metaKey) {
         if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
           e.preventDefault();
@@ -220,7 +225,9 @@ export function App() {
       }
       if (boot || document.querySelector("dialog[open]")) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setOpen(true); return; }
-      if (e.key === "Escape" && page !== "home") { location.hash = "home"; return; }
+      if (e.key === "Escape" && stopChat.current && (page === "chat" || page === "home" || page === "llm")) { e.preventDefault(); stopChat.current(); return; }
+      // In the chat Esc only stops: pressed a moment late, it must not leave the page.
+      if (e.key === "Escape" && page !== "home" && page !== "chat") { location.hash = "home"; return; }
       if (e.target instanceof HTMLElement && e.target.closest("button, input, textarea, select, [contenteditable]")) return;
       if (e.code === "Space" && page !== "llm") { e.preventDefault(); toggle(); }
     }

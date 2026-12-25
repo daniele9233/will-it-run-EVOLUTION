@@ -1,0 +1,16 @@
+[
+  {"name": "a sentence again and again", "before": "Ecco la risposta. ", "pieces": ["Bisogna controllare il file e poi provare di nuovo. "], "times": 14, "loop": true},
+  {"name": "a word again and again", "before": "Il totale è ", "pieces": ["ciao "], "times": 200, "loop": true},
+  {"name": "a whole paragraph three times", "before": "Inizio.\n\n", "pieces": ["Il progetto ha tre parti. La prima legge i dati dal disco e li controlla uno per uno, segnalando le righe rovinate. La seconda calcola i totali per cliente e per mese, con gli sconti giusti. La terza scrive il foglio finale con i grafici e lo salva nella cartella dei risultati.\n\n"], "times": 3, "loop": true},
+  {"name": "a list that never ends, with a counter", "before": "Passi:\n", "pieces": ["#. Verificare che il servizio risponda correttamente\n"], "times": 140, "loop": true},
+  {"name": "a few sentences in changing order", "before": "Ragioniamo. ", "pieces": ["Forse il problema è nel primo file. ", "Aspetta, controllo di nuovo il codice. ", "No, il file era giusto così com'è. "], "order": [0, 1, 2, 1, 0, 2, 2, 0, 1, 0, 2, 1, 1, 2, 0, 0, 1, 2, 1, 0, 2, 0, 1, 1, 2, 0, 2, 1, 0, 1, 2, 0, 0, 2, 1, 2, 0, 1, 1, 0, 2, 1], "loop": true},
+  {"name": "a line of code without end", "code": true, "before": "<table>\n", "pieces": ["  <tr><td class=\"cella\"></td></tr>\n"], "times": 260, "loop": true},
+  {"name": "code without end inside an answer", "before": "Ecco il file:\n```html\n<table>\n", "pieces": ["  <tr><td class=\"cella\"></td></tr>\n"], "times": 260, "loop": true},
+  {"name": "a board of equal cells", "code": true, "before": "<div>\n", "pieces": ["  <div class=\"cella\"></div>\n"], "times": 100, "loop": false},
+  {"name": "a board of equal cells inside an answer", "before": "Ecco:\n```html\n", "pieces": ["  <div class=\"cella\"></div>\n"], "times": 100, "loop": false},
+  {"name": "a map of zeros", "code": true, "before": "const mappa = [", "pieces": ["0,"], "times": 1600, "loop": false},
+  {"name": "a separator", "before": "Titolo\n", "pieces": ["-"], "times": 300, "loop": false},
+  {"name": "a refrain", "before": "Canzone\n", "pieces": ["E la luna va, e la luna va, sopra il mare blu\n"], "times": 4, "loop": false},
+  {"name": "the multiplication table", "before": "Tabelline\n", "pieces": ["# x # = #\n"], "times": 100, "loop": false},
+  {"name": "an ordinary answer", "before": "", "pieces": ["Prism legge il file delle vendite. ", "Poi somma gli importi di ogni cliente. ", "Gli sconti arrivano dal secondo foglio. ", "Alla fine scrive il totale in fondo. ", "Ho controllato il risultato a mano. ", "La differenza era di due centesimi. ", "Dipendeva dagli arrotondamenti. ", "Adesso i conti tornano. "], "order": [0, 1, 2, 3, 4, 5, 6, 7], "loop": false}
+]
