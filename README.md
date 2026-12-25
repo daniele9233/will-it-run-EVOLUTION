@@ -56,7 +56,7 @@ flowchart TB
     subgraph UI["Frontend Desktop · React 19 + TypeScript + Three.js + Canvas 2D (15 Sezioni)"]
         Boot["Boot Intro · Full Autoregressive Pipeline\n+ W3 Logit Probability Slot-Lock (Argmax)"]
         Labs["3D & Visual Labs\nHome (Backbone 3D) · Studio 3D (Viewport GLB Binario + Regia 3D)\nLLM (Token Lab) · Grafo (Codice + Memoria)"]
-        Chat["LocalChat + Sidebar Progetti (stile Claude Code)\nContext Window 8K–128K · Workspace · SKILL.md · tok/s"]
+        Chat["LocalChat + Sidebar Progetti (stile Claude Code)\nContext Window automatica o 8K–128K · Workspace · SKILL.md · tok/s"]
         CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench + Auto-Tune) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi)"]
     end
 
@@ -93,7 +93,7 @@ Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **Grafo:** la mappa del progetto, disegnata da Prism senza richieste: file e cartelle del codice, chi usa che cosa, e le cose decise in chat. Si accendono i punti usati nell'ultima risposta; di ogni file si leggono percorso, funzioni e collegamenti.
 - **Chat Locale Avanzata:**
   - Sidebar **Progetti** ridimensionabile (splitter verticale trascinabile + finestra flottante **Cronologia chat** ridimensionabile ed espandibile) con titoli su 2 righe, anteprime, colori personalizzabili (8 tinte), ricerca full-text, filtri `#tag` e archiviazione.
-  - Barra **Finestra di Contesto** (`8K / 16K / 32K / 64K / 128K`, default `128K` con `--fit on`, KV-cache `q8_0`, output `8192` token e visione `--mmproj` on-demand) con segmentazione `Prompt di sistema / Cronologia / File allegati`. Quando la chat supera la finestra, le parti vecchie escono da sole e restano nella memoria del progetto.
+  - Barra **Finestra di Contesto** (**Automatica** di partenza: la più grande che lascia il modello tutto sulla scheda video; oppure `8K / 16K / 32K / 64K / 128K`), KV-cache `q8_0`, output `8192` token, accelerazione **MTP** accesa da sola quando conviene e visione `--mmproj`, con segmentazione `Prompt di sistema / Cronologia / File allegati`. Quando la chat supera la finestra, le parti vecchie escono da sole e restano nella memoria del progetto.
   - **Riga di attività:** mentre Prism lavora si vede che cosa sta facendo, da quanto tempo, a che passo e a che velocità; se il modello tace, lo dice. Dalle altre pagine un segnale accanto a **Chat** dice che il lavoro continua.
   - **Fermare, scrivere, riprendere:** Esc ferma la risposta; si può scrivere mentre Prism lavora, modificare un messaggio già inviato e riprendere un lavoro interrotto anche dopo aver chiuso l'app. Un avviso di Windows dice quando un lavoro finisce o aspetta una conferma.
   - **Drag-and-Drop Universale:** accetta anche mentre Prism lavora immagini (pure incollate), video (fino a 8 fotogrammi), codice e documenti (`PDF`, `DOCX`, `XLSX`, `PPTX`, `ODT`, `EPUB`, `ZIP`, `RTF`, binari) estratti lato Rust fino a 50 MiB / 8 allegati per turno.
@@ -279,13 +279,13 @@ Crea in `release/installer/` un unico `-setup.exe` che si installa senza diritti
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (802 test su 43 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
+# Suite completa Python (803 test su 43 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v
 
-# Suite completa Frontend (197 test su 18 file: agente, chat, attività, ripetizioni, errori, pdf, memoria, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
+# Suite completa Frontend (202 test su 18 file: agente, chat, attività, ripetizioni, errori, pdf, memoria, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
-# Test nativi Rust (35 test: strumenti di Visual Studio e Rust richiesti)
+# Test nativi Rust (44 test: strumenti di Visual Studio e Rust richiesti)
 cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 # Benchmark della memoria su 65 turni: il motore di Prism (hybrid_bc) contro i tre più semplici

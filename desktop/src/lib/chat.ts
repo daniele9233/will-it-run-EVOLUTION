@@ -52,6 +52,8 @@ import {
 
 export type BackendId = "llama.cpp" | "strata" | "qwen4_fast" | "mlx" | "vllm" | "exllamav2" | "ollama" | "external";
 export const CONTEXT_SIZES = [8192, 16384, 32768, 65536, 131072] as const;
+/** Prism chooses the largest window that stays fast on this computer. */
+export const AUTO_CONTEXT = 0;
 export const IDLE_UNLOAD_OPTIONS = [0, 5, 10, 15, 30] as const;
 
 export interface BackendInfo {
@@ -184,6 +186,8 @@ export interface RuntimeStatus {
   idleSeconds: number;
   idleUnloadMinutes: number;
   autotuneActive?: boolean;
+  /** The model runs with its built-in acceleration. */
+  mtp?: boolean;
   launchSummary?: string | null;
 }
 
@@ -234,6 +238,7 @@ const activeSessionKey = "prism.chat.activeSession";
 const projectsKey = "prism.chat.projects";
 const folderColorsKey = "prism.chat.folderColors";
 const ctxSizeKey = "prism.chat.contextSize";
+const windowsKey = "prism.chat.autoWindows";
 const idleUnloadKey = "prism.chat.idleUnload";
 const backendKey = "prism.chat.backend";
 
@@ -253,14 +258,34 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 3.8));
 }
 
+/** The window each model got the last time Prism chose it, by file name. */
+export type KnownWindows = Record<string, number>;
+
+export function rememberWindow(known: KnownWindows, status: RuntimeStatus): KnownWindows {
+  if (!status.loaded || !status.model || !status.ctxSize || status.requestedCtx !== AUTO_CONTEXT || known[status.model] === status.ctxSize) return known;
+  return { ...known, [status.model]: status.ctxSize };
+}
+
+/** The sizes to choose from: automatic first, and also the current one when it is not a usual size. */
+export function contextChoices(current: number): number[] {
+  return [...new Set([AUTO_CONTEXT, ...CONTEXT_SIZES, current])].sort((a, b) => a - b);
+}
+
+export function startingContext(saved: string | null): number {
+  const size = Number(saved);
+  return size >= 8192 && size <= 262144 ? size : AUTO_CONTEXT;
+}
+
 /** Context the loaded model really has, or the requested one when the next turn will (re)load it. */
-export function grantedContext(status: RuntimeStatus, requested: number, modelId: string | undefined): number {
+export function grantedContext(status: RuntimeStatus, requested: number, modelId: string | undefined, known: KnownWindows = {}): number {
   const stem = modelId?.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "");
   const sameLoad = status.loaded && !!stem && status.model === stem && status.requestedCtx === requested;
+  if (requested === AUTO_CONTEXT) return (sameLoad && status.ctxSize) || known[stem ?? ""] || 32768;
   return sameLoad && status.ctxSize ? Math.min(requested, status.ctxSize) : requested;
 }
 
 export function formatContextLabel(tokens: number): string {
+  if (tokens === AUTO_CONTEXT) return t("Automatic");
   if (tokens >= 1024) return `${Math.round(tokens / 1024)}K`;
   return String(tokens);
 }
@@ -771,8 +796,10 @@ export function useChat(open: boolean) {
   const [blender, setBlender] = useState<string | null>(null);
   const [externalModels, setExternalModels] = useState<Record<string, ExternalModel | undefined>>({});
   const [contextSize, setContextSizeState] = useState<number>(() => {
-    const saved = loadNumber(ctxSizeKey, 131072);
-    return saved >= 8192 && saved <= 262144 ? saved : 131072;
+    try { return startingContext(localStorage.getItem(ctxSizeKey)); } catch { return AUTO_CONTEXT; }
+  });
+  const [windows, setWindows] = useState<KnownWindows>(() => {
+    try { return JSON.parse(localStorage.getItem(windowsKey) ?? "{}") as KnownWindows ?? {}; } catch { return {}; }
   });
   const [idleUnloadMinutes, setIdleUnloadState] = useState<number>(() => loadNumber(idleUnloadKey, 10));
   const [backend, setBackendState] = useState<BackendId>(loadBackend);
@@ -863,8 +890,8 @@ export function useChat(open: boolean) {
   const modelKey = model ? keyFor(model) : "";
   const visualBlocked = !!model && !visionFor(model) && files.some(visualKind);
 
-  const maxModelCtx = model?.maxContext && model.maxContext >= 4096 ? model.maxContext : contextSize;
-  const grantedCtx = external || selectedCloudModel ? contextSize : grantedContext(runtimeStatus, contextSize, model?.id);
+  const grantedCtx = external || selectedCloudModel ? contextSize || 131072 : grantedContext(runtimeStatus, contextSize, model?.id, windows);
+  const maxModelCtx = model?.maxContext && model.maxContext >= 4096 ? model.maxContext : grantedCtx;
   const effectiveLimit = external ? Math.min(contextSize, 32768) : Math.min(grantedCtx, maxModelCtx);
 
   const contextUsage: ContextUsage = useMemo(() => {
@@ -880,6 +907,17 @@ export function useChat(open: boolean) {
     if (total > estTotal) system += total - estTotal;
     return { system, history, attachments, total, limit: effectiveLimit, compacted: lastCompacted };
   }, [blender, project, messages, pending, context, files, metrics?.promptTokens, effectiveLimit, lastCompacted]);
+
+  useEffect(() => { setWindows(known => rememberWindow(known, runtimeStatus)); }, [runtimeStatus]);
+  useEffect(() => {
+    try { localStorage.setItem(windowsKey, JSON.stringify(windows)); } catch { /* keep in memory */ }
+  }, [windows]);
+
+  /** The window of the model in memory right now, for a measured speed. */
+  async function windowInUse(): Promise<number> {
+    const status = nativeChat ? await invoke<RuntimeStatus>("chat_runtime_status").catch(() => null) : null;
+    return status?.loaded && status.ctxSize ? status.ctxSize : grantedCtx;
+  }
 
   const refreshRuntimeStatus = useCallback(async () => {
     if (!nativeChat) return;
@@ -1251,7 +1289,7 @@ export function useChat(open: boolean) {
       if (status.loaded && status.model) {
         const res = await checkVramSpill({
           model_key: status.model,
-          ctx_size: status.ctxSize ?? contextSize,
+          ctx_size: status.ctxSize ?? grantedCtx,
           target_pid: status.pid ?? null,
         });
         if (res && (res.spilling || res.should_shrink)) {
@@ -1367,13 +1405,13 @@ export function useChat(open: boolean) {
     }], turn);
     setMetrics({
       tokens: resp.completion_tokens || null,
-      promptTokens: resp.prompt_tokens || null,
+      promptTokens: resp.context_tokens || null,
       decode: resp.decode_tps,
       prefillMs: null,
       prefillProgress: 1,
       ttftMs: null,
       elapsedMs: Math.max(1, performance.now() - turn.startedAt),
-      ctxSize: contextSize,
+      ctxSize: grantedCtx,
     });
     if (turn.source?.kind === "folder") {
       const folderSource = turn.source;
@@ -1411,11 +1449,11 @@ export function useChat(open: boolean) {
           return next;
         });
       }
-      void recordMeasuredBenchmark({
-        model_id: turn.modelId, model_name: turn.modelName, measured_tps: resp.decode_tps,
+      void windowInUse().then(ctx_size => recordMeasuredBenchmark({
+        model_id: turn.modelId, model_name: turn.modelName, measured_tps: speed,
         ttft_ms: null, prompt_tokens: resp.prompt_tokens, output_tokens: resp.completion_tokens,
-        ctx_size: contextSize, engine: external?.backend ?? backend, source: "chat",
-      });
+        ctx_size, engine: external?.backend ?? backend, source: "chat",
+      }));
     }
     rememberTurn(turn, finalText);
     if (!turn.isCloud && resp.completion_tokens > 0) {
@@ -1472,7 +1510,7 @@ export function useChat(open: boolean) {
             setMetrics(previous => ({
               tokens: progress.tokens, decode: progress.decode ?? previous?.decode ?? null,
               prefillMs: null, prefillProgress: null, ttftMs: null,
-              elapsedMs: performance.now() - turn.startedAt, ctxSize: contextSize,
+              elapsedMs: performance.now() - turn.startedAt, ctxSize: grantedCtx,
             }));
           }
         }
@@ -1947,7 +1985,7 @@ export function useChat(open: boolean) {
         ttft_ms: stats.ttftMs ?? null,
         prompt_tokens: stats.promptTokens ?? 0,
         output_tokens: stats.tokens ?? 0,
-        ctx_size: stats.ctxSize ?? contextSize,
+        ctx_size: stats.ctxSize ?? grantedCtx,
         engine: external?.backend ?? backend,
         source: "chat",
       });

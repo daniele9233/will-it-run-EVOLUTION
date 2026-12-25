@@ -1,5 +1,21 @@
 # Changelog
 
+## In lavorazione
+
+- **Prism sceglie da solo la finestra di contesto (`chat/window.rs`).** È la nuova impostazione di partenza, **Automatica**: il motore prende la finestra più grande che lascia tutto il modello sulla scheda video, fino a 128K. Le misure fisse restano nel menu, e chi ne aveva già scelta una la ritrova. Dove il motore non sa regolarsi (nessuna scheda video) si parte da 16K.
+- **Accelerazione MTP quando conviene.** I modelli che la contengono (`-mtp` nel nome) partono con MTP. Se per farle posto una parte del modello finirebbe sul processore, Prism riparte subito senza e se lo ricorda finché la scheda non ha più spazio. Accanto al modello caricato compare **MTP**.
+- **La parte per le immagini lascia la scheda al modello.** Quando il modello riempie la scheda, resta nella memoria normale: la finestra passa da 31K a 58K (Qwen3.8-27B) e da 25K a 98K (Qwen4-35B). In cambio leggere un'immagine richiede 4–8 secondi invece di uno. Quella di Muse Glimmer è troppo pesante per il processore e resta sulla scheda.
+- **La barra della finestra dice il vero dopo un lavoro in più passi.** Sommava i token di tutti i passi; ora mostra quanto è pieno adesso (`context_tokens`).
+
+| Dentro l'app, RTX 4080 SUPER 16 GB | v0.8.0 | Ora |
+| --- | --- | --- |
+| Qwen3.8-27B, impostazione di partenza | 128K, 11 tok/s | 58K, 80–88 tok/s |
+| Qwen3.8-27B a 32K | 45 tok/s | 83 tok/s |
+| Qwen3.8-27B a 64K | 26 tok/s | 45 tok/s |
+| Qwen4-35B-A3B Q3_K_XXS, impostazione di partenza | non misurato | 98K, 97–99 tok/s |
+
+Verifiche: 803 test Python, 202 Vitest e 44 Rust superati; TypeScript ed ESLint senza errori. Risposte brevi, finestra quasi vuota, una o due prove per riga. Con 50.000 token veri nella finestra automatica del 27B (solo motore, una prova): letti in 30 secondi, 52 tok/s, 12 fatti su 12 ritrovati.
+
 ## v0.8.0 · 25 dicembre 2026
 
 Prism diventa più affidabile: si accorge quando il modello si blocca, mostra sempre che sta lavorando, chiede il permesso solo quando serve e permette di annullare. È anche la prima versione con un installer completo per Windows.

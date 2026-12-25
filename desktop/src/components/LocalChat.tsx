@@ -7,7 +7,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 
 import {
-  CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, chatError, chatWorking, formatContextLabel, nativeChat,
+  IDLE_UNLOAD_OPTIONS, chatError, chatWorking, contextChoices, formatContextLabel, nativeChat,
   type BackendId, type LocalChatState, type ServerModel,
 } from "../lib/chat";
 import { approvalScope, isSingleShotOnly } from "../lib/computerUse";
@@ -68,7 +68,7 @@ function ChatRuntime({ chat }: { chat: LocalChatState }) {
           <span>{t("Context window")}</span>
           <select aria-label={t("Context window")} disabled={busy} value={chat.contextSize}
             onChange={event => chat.setContextSize(Number(event.target.value))}>
-            {CONTEXT_SIZES.map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
+            {contextChoices(chat.contextSize).map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
           </select>
         </label>
         <label>
@@ -83,7 +83,7 @@ function ChatRuntime({ chat }: { chat: LocalChatState }) {
       </div>
       {chat.runtimeStatus.loaded && <div className="chat-source-select">
         <span className="chat-path">
-          {t("Loaded in VRAM")}: {chat.runtimeStatus.model} · {formatContextLabel(chat.runtimeStatus.ctxSize ?? chat.contextSize)}
+          {t("Loaded in VRAM")}: {chat.runtimeStatus.model} · {formatContextLabel(chat.runtimeStatus.ctxSize ?? chat.contextSize)}{chat.runtimeStatus.mtp && " · MTP"}
           {chat.runtimeStatus.autotuneActive && chat.runtimeStatus.launchSummary && (
             <> · <b className="green">Auto-Tune ✓ ({chat.runtimeStatus.launchSummary})</b></>
           )}
@@ -271,7 +271,7 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
             <span className="chat-ctx-stats">{ctx.total.toLocaleString()} / {formatContextLabel(ctx.limit)} ({pctText}%)</span>
             <select className="chat-ctx-select" aria-label={t("Context window")} disabled={busy} value={chat.contextSize}
               onChange={event => chat.setContextSize(Number(event.target.value))}>
-              {CONTEXT_SIZES.map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
+              {contextChoices(chat.contextSize).map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
             </select>
           </div>
           <div className="ctx-bar chat-ctx-bar" role="img" aria-label={`${ctx.total} / ${ctx.limit}`}>

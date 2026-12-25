@@ -110,12 +110,12 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 
 ---
 
-## 3. Gestione Runtime, Contesto 128K e Igiene VRAM
+## 3. Gestione Runtime, Finestra di Contesto e Igiene VRAM
 
 ### Runtime Gestiti Nativamente (Zero LM Studio)
 - **Catalogo locale (`desktop/src-tauri/src/chat/catalog.rs`):** scansiona ricorsivamente la libreria modelli (escludendo proiettori `mmproj`, draft model e shard successivi al primo), rileva automaticamente supporto visione, architettura, numero di layer e runtime ottimale.
 - **Runtime diretti supportati:**
-  - `llama-server` (`llama.cpp`) con `--fit on --fit-ctx 8192`, KV-cache `q8_0`, contesto selezionabile `8K / 16K / 32K / 64K / 128K` e supporto `top_logprobs` per guidare in diretta `Backbone 3D` e `Token Lab`.
+  - `llama-server` (`llama.cpp`) con `--fit on`, KV-cache `q8_0`, finestra **Automatica** (scelta dal motore, fino a 128K) oppure `8K / 16K / 32K / 64K / 128K`, MTP quando conviene (`chat/window.rs`, dettagli in [`CHAT_ARCHITECTURE.md`](../CHAT_ARCHITECTURE.md)) e supporto `top_logprobs` per guidare in diretta `Backbone 3D` e `Token Lab`.
   - **Strata Engine** (`Qwen4-35B-A3B-PLE`) e **`qwen4_fast` CUDA** (`Qwen4-35B-A3B-ngram`) avviati on-demand e terminati in modo pulito (`taskkill /F /T` su Windows) allo scaricamento.
   - Connettore multi-backend opzionale per endpoint OpenAI-compatible locali (`MLX`, `vLLM`, `ExLlamaV2 / TabbyAPI`, `Ollama`).
 
@@ -275,7 +275,7 @@ will-it-run-EVOLUTION/
     │   │   ├── Lab.tsx & Terminal.tsx     # Layout unificati + barra inferiore con icona Home
     │   │   ├── Prism.tsx & TokenLab.tsx   # Backbone 3D Three.js + Dentro un LLM
     │   │   ├── GraphLab.tsx               # Grafo del progetto su Canvas 2D (codice + memoria)
-    │   │   ├── LocalChat.tsx              # Chat locale/cloud ridimensionabile, workspace, allegati, 128K
+    │   │   ├── LocalChat.tsx              # Chat locale/cloud ridimensionabile, workspace, allegati, finestra di contesto
     │   │   ├── ChatMessage.tsx            # Un messaggio: modifica, rifai, allegati, avviso di ripartenza
     │   │   ├── AnswerWork.tsx             # File cambiati, annulla, parti del lavoro e comandi accesi
     │   │   ├── WorkingLine.tsx            # Riga di attività: che cosa fa, da quanto, a che velocità
@@ -295,7 +295,7 @@ will-it-run-EVOLUTION/
     │   │   ├── PixelLogo.tsx              # Logo e disegni a punti
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
     │   ├── lib/                           # Client IPC, chat, allegati (chat-attachments, media), computerUse, studio3d, cad3d, bench, decoder, backbone, flow, atlas, constellation, nav, i18n, turni e file delle chat (chat-turns, chat-store), attività (activity), ripetizioni (repetition, rescue), errori (errors) + 197 test Vitest (18 file)
-    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 667 stringhe)
+    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 668 stringhe)
     └── src-tauri/
         ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.8.0)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
@@ -306,5 +306,5 @@ will-it-run-EVOLUTION/
             ├── guard.rs                   # Una sola copia di Prism e nessun programma lasciato acceso
             ├── bundle.rs                  # Engine e Python inclusi nell'installer (assenti in sviluppo)
             ├── memory.rs                  # Supervisor sidecar Python (start_lock) + proxy core_request & core_binary
-            └── chat/                      # Runtime, catalogo/draft, allegati (attachments.rs), silenzio del modello (pulse.rs), PDF, Python, GitHub, Blender, PC Use
+            └── chat/                      # Runtime, catalogo/draft, allegati (attachments.rs), silenzio del modello (pulse.rs), finestra e MTP (window.rs), PDF, Python, GitHub, Blender, PC Use
 ```

@@ -291,6 +291,14 @@ def test_added_words_survive_a_full_memory(world: _World) -> None:
     assert any("RIASSUNTO" in json.dumps(m) for m in world.sent) and "#12ab34" in json.dumps(world.sent[-1])
 
 
+def test_the_answer_says_how_full_the_window_is_not_the_sum_of_the_steps(world: _World) -> None:
+    (world.ws / "a.txt").write_text("uno", encoding="utf-8")
+    world.model({**_call("read_file", {"path": "a.txt"}, "c1"), "prompt_tokens": 9000, "completion_tokens": 50},
+                {**_answer("C'è scritto uno."), "prompt_tokens": 9100, "completion_tokens": 20})
+    done = world.turn()
+    assert (done.prompt_tokens, done.context_tokens) == (18100, 9120)
+
+
 def test_the_app_can_list_continue_and_discard(tmp_path: Path, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     R = {n: str(uuid.UUID(int=n)) for n in range(5)}
     head = {"Authorization": f"Bearer {TOKEN}"}

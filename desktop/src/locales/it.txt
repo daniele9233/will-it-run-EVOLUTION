@@ -401,6 +401,7 @@ Auto-unload ||| Scaricamento automatico
 Auto-unload off ||| Auto-unload disattivo
 VRAM idle ||| VRAM libera
 Context window ||| Finestra di contesto
+Automatic ||| Automatica
 System prompt ||| Prompt di sistema
 Unload VRAM ||| Scarica VRAM
 External server ||| Server esterno

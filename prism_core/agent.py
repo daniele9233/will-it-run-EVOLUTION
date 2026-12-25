@@ -121,8 +121,9 @@ class AgentRunResponse(BaseModel):
     pending_approval: PendingApproval | None = None
     preview_data_url: str | None = None
     scene_path: str | None = None
-    prompt_tokens: int = 0
+    prompt_tokens: int = 0  # of all the steps together
     completion_tokens: int = 0
+    context_tokens: int = 0  # taken in the window at the end; 0 when the runtime does not say
     decode_tps: float | None = None
     cost_usd: float = 0.0
     visual_review_passes: int = 0
@@ -1278,6 +1279,7 @@ class AgentOrchestrator:
                     scene_path=run.last_scene_path,
                     prompt_tokens=run.prompt_tokens,
                     completion_tokens=run.completion_tokens,
+                    context_tokens=run.counted,
                     cost_usd=round(run.cost_usd, 6),
                     visual_review_passes=run.visual_review_passes,
                 )
@@ -1336,6 +1338,7 @@ class AgentOrchestrator:
             scene_path=run.last_scene_path,
             prompt_tokens=run.prompt_tokens,
             completion_tokens=run.completion_tokens,
+            context_tokens=run.counted,
             cost_usd=round(run.cost_usd, 6),
             visual_review_passes=run.visual_review_passes,
         )

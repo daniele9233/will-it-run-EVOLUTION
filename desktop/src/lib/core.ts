@@ -501,6 +501,8 @@ export interface AgentRunResponse {
   scene_path: string | null;
   prompt_tokens: number;
   completion_tokens: number;
+  /** Taken in the window at the end, while prompt_tokens adds up all the steps. */
+  context_tokens?: number;
   decode_tps: number | null;
   cost_usd: number;
   visual_review_passes: number;

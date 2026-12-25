@@ -57,6 +57,7 @@ export const it: Record<string, string> = {
   "Auto-unload off": "Auto-unload disattivo",
   "Auto-unload VRAM": "Auto-unload VRAM",
   "Automated 3D Pipeline · Blender + SolidCraft B-Rep": "Pipeline 3D automatizzata · Blender + SolidCraft B-Rep",
+  "Automatic": "Automatica",
   "Automatic framing from photo": "Inquadratura automatica da foto",
   "Available": "Disponibile",
   "Axial": "Assiale",
