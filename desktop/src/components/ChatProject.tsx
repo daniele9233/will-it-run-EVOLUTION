@@ -1,10 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Brain, ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Monitor, OctagonAlert, Play, Plus, ShieldCheck, Sparkles, Terminal as TerminalIcon, X } from "lucide-react";
+import { Brain, ExternalLink, FileText, FolderOpen, FolderSearch, GitFork, Monitor, OctagonAlert, Play, Plus, Terminal as TerminalIcon, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { chatError, nativeChat, type LocalChatState, type ProjectSnapshot, type ProjectSource } from "../lib/chat";
-import { runEgmDriftAudit, type EgmDriftReport } from "../lib/core";
 import { validAttachment, visualKind } from "../lib/chat-attachments";
 import {
   getComputerUseStatus,
@@ -20,8 +19,7 @@ interface Repository {
 
 export function ChatProject({ chat }: { chat: LocalChatState }) {
   const [selected, setSelected] = useState("");
-  const [panel, setPanel] = useState<"github" | "egm" | null>(null);
-  const [egmDrift, setEgmDrift] = useState<EgmDriftReport | null>(null);
+  const [panel, setPanel] = useState<"github" | null>(null);
   const [cuStatus, setCuStatus] = useState<ComputerUseStatus | null>(null);
   const [repositories, setRepositories] = useState<Repository[] | null>(null);
   const [repository, setRepository] = useState("");
@@ -139,18 +137,6 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
       }}><FolderOpen/>{t("Choose project folder")}</button>
       {nativeChat && <>
         <button type="button" disabled={busy} onClick={showGithub} aria-expanded={panel === "github"}><GitFork/>GitHub</button>
-        <button
-          type="button"
-          className={`cu-toggle-btn ${chat.egmEnabled ? "is-on" : "is-off"}`}
-          disabled={busy}
-          aria-expanded={panel === "egm"}
-          aria-pressed={chat.egmEnabled}
-          onClick={() => setPanel(panel === "egm" ? null : "egm")}
-        >
-          <Sparkles aria-hidden="true"/>
-          {t("Goldfish EGM")}
-          <span className="cu-pill">{chat.egmEnabled ? `ON · ×${chat.egmPasses}` : "OFF"}</span>
-        </button>
         {chat.agentReasoningAvailable && <button
           type="button"
           className={`cu-toggle-btn ${chat.agentReasoning ? "is-on" : "is-off"}`}
@@ -183,60 +169,6 @@ export function ChatProject({ chat }: { chat: LocalChatState }) {
         )}
       </>}
     </div>
-    {panel === "egm" && nativeChat && <div className="chat-source-controls cu-drawer">
-      <div className="cu-header-row">
-        <button
-          type="button"
-          className={`cu-power-card ${chat.egmEnabled ? "is-on" : "is-off"}`}
-          disabled={busy}
-          aria-pressed={chat.egmEnabled}
-          onClick={() => chat.setEgmEnabled(!chat.egmEnabled)}
-        >
-          <Sparkles aria-hidden="true"/>
-          <span>{chat.egmEnabled ? t("Elephant-Goldfish Mode: ON") : t("Elephant-Goldfish Mode: OFF")}</span>
-        </button>
-        <select
-          aria-label={t("Goldfish review passes")}
-          value={String(chat.egmPasses)}
-          disabled={busy}
-          onChange={event => chat.setEgmPasses(event.target.value === "2" ? 2 : 1)}
-        >
-          <option value="1">{t("1 Goldfish pass (Spec Audit)")}</option>
-          <option value="2">{t("2 Goldfish passes (Spec + Security/Edge)")}</option>
-        </select>
-        {project?.source.kind === "folder" && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void perform(async () => {
-              const rep = await runEgmDriftAudit(project.source.location);
-              setEgmDrift(rep);
-              setStatus(rep.drift_count ? t("Drift detected: {count} findings.", { count: rep.drift_count }) : t("No doc-vs-code drift detected."));
-            })}
-          >
-            <ShieldCheck aria-hidden="true"/>{t("Audit Doc/Code Drift")}
-          </button>
-        )}
-      </div>
-      <div className="cu-badges">
-        <span>0 MB VRAM extra</span>
-        <span>Elephant (Sistema D+) → Spec</span>
-        <span>Goldfish (Zero Memory) → Audit</span>
-        <span>Apache-2.0</span>
-      </div>
-      {egmDrift && (
-        <div className="chat-blender-script">
-          <p className="muted">
-            {egmDrift.status === "clean"
-              ? t("Workspace aligned: {routes} routes, {ipc} IPC commands.", { routes: egmDrift.route_count ?? 0, ipc: egmDrift.ipc_count ?? 0 })
-              : t("Drift detected: {count} findings.", { count: egmDrift.drift_count ?? egmDrift.findings.length })}
-          </p>
-          {egmDrift.findings.length > 0 && (
-            <pre>{egmDrift.findings.map(f => `[${f.severity.toUpperCase()}] ${f.kind}: ${f.detail}`).join("\n")}</pre>
-          )}
-        </div>
-      )}
-    </div>}
     {nativeChat && blenderScript && <div className="chat-blender-ready">
       <details className="chat-blender-script">
         <summary>Python · Blender</summary>

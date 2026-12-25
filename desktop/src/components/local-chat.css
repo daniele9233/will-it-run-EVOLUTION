@@ -119,8 +119,6 @@
 .chat-progress::-webkit-progress-value {background:var(--green)}
 .chat-mem-chip {margin-left:auto;padding:.12em .48em;border:1px solid #63d29755;background:#101a14;color:#63d297;font:inherit;cursor:pointer}
 .chat-mem-chip:hover {border-color:#90c961;color:var(--ink)}
-.memory-anchor-card {display:grid;gap:.32em;padding:.65em .75em;margin:.55em 0;border:1px dashed #617953;background:#121510;font:.88em/1.4 var(--mono)}
-.memory-anchor-card p {margin:0;overflow-wrap:anywhere}
 .chat-spill-banner {display:flex;align-items:center;justify-content:space-between;gap:.6em;flex-wrap:wrap;padding:.45em .62em;border:1px solid #e06c7588;background:#e06c7518;border-radius:.26em;font-size:.88em;color:var(--ink)}
 .chat-spill-banner>span {display:inline-flex;align-items:center;gap:.4em;color:#ff9aa2}
 .chat-spill-banner>div {display:inline-flex;align-items:center;gap:.4em}

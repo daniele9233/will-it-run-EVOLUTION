@@ -242,7 +242,7 @@ sys.stdout.buffer.write((out or "").encode('utf-8', errors='replace'))
 "#
 }
 
-async fn run_python_extract(name: &str, bytes: &[u8]) -> Option<String> {
+async fn run_python_extract(app: &tauri::AppHandle, name: &str, bytes: &[u8]) -> Option<String> {
     let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("bin");
     let safe_ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
     let temp_file = std::env::temp_dir().join(format!(
@@ -255,9 +255,10 @@ async fn run_python_extract(name: &str, bytes: &[u8]) -> Option<String> {
     }
 
     let mut result = None;
-    for bin in if cfg!(windows) { &["python", "py"][..] } else { &["python3", "python"][..] } {
-        let mut cmd = Command::new(bin);
-        if *bin == "py" { cmd.arg("-3"); }
+    let installed = if cfg!(windows) { ["python", "py"] } else { ["python3", "python"] };
+    for bin in crate::bundle::python(app).into_iter().chain(installed.map(Into::into)) {
+        let mut cmd = Command::new(&bin);
+        if bin.as_os_str() == "py" { cmd.arg("-3"); }
         cmd.arg("-c").arg(python_extractor_script()).arg(&temp_file)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
             .kill_on_drop(true);
@@ -278,7 +279,7 @@ async fn run_python_extract(name: &str, bytes: &[u8]) -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn chat_extract_attachment(name: String, bytes: Vec<u8>) -> Result<String, String> {
+pub async fn chat_extract_attachment(app: tauri::AppHandle, name: String, bytes: Vec<u8>) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("empty_file".into());
     }
@@ -311,7 +312,7 @@ pub async fn chat_extract_attachment(name: String, bytes: Vec<u8>) -> Result<Str
     ) || bytes.starts_with(b"%PDF-") || bytes.starts_with(b"PK\x03\x04");
 
     if structured {
-        if let Some(extracted) = run_python_extract(&name, &bytes).await {
+        if let Some(extracted) = run_python_extract(&app, &name, &bytes).await {
             return Ok(truncate_chars(&extracted, MAX_EXTRACTED_CHARS));
         }
     }

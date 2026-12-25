@@ -246,8 +246,16 @@
 .project-empty {padding:.45em 0;font-size:.9em;color:var(--muted)}
 .settings-select {background:#151411;border:1px solid var(--line);padding:.3em .55em;color:var(--ink);font:inherit}
 .session-title,.session-meta {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.session-title.memory-item-title {white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.34}
-.memory-note-form {margin:.85em 0 1em}
+.memory-project {display:grid;gap:.45em;padding:.9em 0;border-bottom:1px dashed #302e2a}
+.memory-project header {display:flex;align-items:baseline;gap:.8em;flex-wrap:wrap}
+.memory-project h3 {margin:0;overflow-wrap:anywhere}
+.memory-project small {color:var(--muted)}
+.memory-project p {margin:0;overflow-wrap:anywhere}
+.memory-project ul {margin:0;padding-left:1.1em;display:grid;gap:.3em;list-style:square}
+.memory-project li {overflow-wrap:anywhere}
+.memory-forget {margin-left:auto;display:inline-flex;align-items:center;gap:.35em;color:var(--muted)}
+.memory-forget:hover {color:#ff8a93}
+.memory-more {justify-self:start;color:var(--green)}
 .session-title {color:var(--ink)}
 .session-meta {color:var(--muted);font-size:.92em}
 .session-status {text-align:right;color:var(--green);font-size:.9em}

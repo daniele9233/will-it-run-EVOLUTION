@@ -14,7 +14,7 @@ Key engineering features:
        (up to 3 hops) ensuring multi-hop chains `A -> B -> C` are retrieved cleanly even under tight budgets.
   4. Bidirectional Explainable Graphify UI Sync:
        Emits `GraphActivationEvent` tagging every node as `anchor` / `retrieved` / `active` / `superseded`
-       and every edge as `traversed` / `active` / `superseded`, plus UI mutation helpers (`deprecate_entity`, `pin_entity`).
+       and every edge as `traversed` / `active` / `superseded`.
 """
 
 from __future__ import annotations
@@ -224,8 +224,8 @@ class ActiveGraphMemorySystem(BaseMemorySystem):
         # Never fuzzy-merge two distinct known technologies (e.g., SQLite vs PostgreSQL vs DuckDB)
         is_known_tech = tech is not None
         for r in existing_rows:
-            if r["entity_type"] not in compatible_types:
-                continue
+            if entity_type == "File" or r["entity_type"] not in compatible_types:
+                continue  # user.service.ts and users.service.ts are two files
             if is_known_tech and lookup_tech_slot(r["display_name"]) is not None and r["canonical_name"] != canon:
                 continue
             # Fast lexical trigram short-circuit BEFORE decoding 384-dim vectors (50x faster at 128K scale!)
@@ -421,6 +421,8 @@ class ActiveGraphMemorySystem(BaseMemorySystem):
         t0 = time.perf_counter()
         self.storage.ensure_session(self.session_id)
         ext = self.extractor.extract(content, role=role)
+        if role == "assistant":
+            self.task_manager.keep_settled(self.task_manager.load(self.session_id), ext)
         toks = self.budget_manager.counter.count(content)
 
         # 1. Update ACTIVE_TASK_STATE (skip if already updated by orchestrating Hybrid engine)
@@ -502,7 +504,7 @@ class ActiveGraphMemorySystem(BaseMemorySystem):
                 entities_upserted += int(fc)
                 self._upsert_edge(
                     source_id=proj_id,
-                    relation_type="MODIFIES",
+                    relation_type="MENTIONS",
                     target_id=fid,
                     is_functional=False,
                     confidence=0.85,
@@ -1022,30 +1024,6 @@ class ActiveGraphMemorySystem(BaseMemorySystem):
             nodes=node_snaps,
             edges=edge_snaps,
         )
-
-    # Bidirectional UI Controls (called from Graphify Inspector)
-    def deprecate_entity(self, entity_id: int) -> bool:
-        now = time.time()
-        with self.storage.lock:
-            res = self.storage.conn.execute(
-                "UPDATE graph_entities SET status = 'superseded', invalidated_at = ? WHERE session_id = ? AND id = ?",
-                (now, self.session_id, entity_id),
-            )
-            self.storage.conn.execute(
-                "UPDATE graph_edges SET status = 'superseded', invalidated_at = ? WHERE session_id = ? AND (source_id = ? OR target_id = ?)",
-                (now, self.session_id, entity_id, entity_id),
-            )
-            self.storage.conn.commit()
-            return res.rowcount > 0
-
-    def restore_entity(self, entity_id: int) -> bool:
-        with self.storage.lock:
-            res = self.storage.conn.execute(
-                "UPDATE graph_entities SET status = 'active', invalidated_at = NULL, superseded_by = NULL WHERE session_id = ? AND id = ?",
-                (self.session_id, entity_id),
-            )
-            self.storage.conn.commit()
-            return res.rowcount > 0
 
     def consolidate(self) -> ConsolidationReport:
         """Entity deduplication pass + functional edge conflict cleanup."""

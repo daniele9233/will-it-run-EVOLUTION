@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from memory_engine.factory import create_memory_engine
-from memory_engine.systems import ActiveGraphMemorySystem, HybridEpisodicSemanticSystem, VirtualContextMemorySystem
+from memory_engine.systems import HybridEpisodicSemanticSystem, VirtualContextMemorySystem
 from memory_engine.types import EngineId
 
 
@@ -132,15 +132,6 @@ def test_system_c_multihop_entity_dedup_and_graphify_payload() -> None:
         sqlite_nodes = [n for n in ev.nodes if n.canonical_name == "sqlite"]
         assert len(sqlite_nodes) == 1
         assert len(sqlite_nodes[0].aliases) >= 2  # absorbed "il db", "database locale", etc.
-
-        # Bidirectional Graphify control: deprecate & restore node
-        sys_c = eng.systems["system_c"]
-        assert isinstance(sys_c, ActiveGraphMemorySystem)
-        nid = sqlite_nodes[0].id
-        assert sys_c.deprecate_entity(nid) is True
-        ev2 = sys_c.build_graph_activation_event(turn_id=51)
-        assert nid in ev2.superseded_node_ids
-        assert sys_c.restore_entity(nid) is True
     finally:
         eng.shutdown()
         eng.storage.close()

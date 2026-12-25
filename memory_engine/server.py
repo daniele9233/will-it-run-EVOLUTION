@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import threading
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from .neural import get_default_embedder, get_default_reranker
 from .reflection import IdleReflectionWorker
 from .storage import MemoryStorage, resolve_memory_scope
 from .systems import ActiveGraphMemorySystem
-from .types import EngineId, PromptLayoutMode, Role
+from .types import EngineId, GraphActivationEvent, GraphEdgeSnapshot, GraphNodeSnapshot, PromptLayoutMode, Role
 
 
 class IngestRequest(BaseModel):
@@ -46,26 +47,11 @@ class RetrieveRequest(BaseModel):
     query: str
     token_budget: int = 1600
     current_turn_id: int | None = None
-    engine_id: EngineId | None = None
-
-
-class HotSwapRequest(BaseModel):
-    session_id: str = "default"
-    project_key: str = "default"
-    target_engine: EngineId
-    backfill: bool = True
 
 
 class ConsolidateRequest(BaseModel):
     session_id: str = "default"
     project_key: str = "default"
-
-
-class GraphMutateRequest(BaseModel):
-    session_id: str = "default"
-    project_key: str = "default"
-    entity_id: int
-    action: str  # "deprecate" | "restore"
 
 
 class AssembleRequest(BaseModel):
@@ -93,6 +79,9 @@ class ReflectNowRequest(BaseModel):
     content: str = ""
 
 
+ENGINE: EngineId = "hybrid_bc"  # the only one the app uses: it answered 14 of 14 test questions, the others 14, 9 and 4
+
+
 class SessionPool:
     """Manages project-scoped & session-scoped MemoryEngine instances on one SQLite WAL DB."""
 
@@ -100,53 +89,43 @@ class SessionPool:
         self,
         db_path: str | Path,
         *,
-        default_engine: EngineId = "hybrid_bc",
         prefer_neural: bool = True,
         use_reranker: bool = True,
     ) -> None:
         self.storage = MemoryStorage(db_path)
-        self.default_engine = default_engine
         self.embedder = get_default_embedder(prefer_neural=prefer_neural)
         self.reranker = get_default_reranker(enabled=use_reranker)
         self.reflection_worker = IdleReflectionWorker(idle_delay_s=1.5)
         self._lock = threading.RLock()
         self._engines: dict[str, MemoryEngine] = {}
 
-    def get(
-        self,
-        session_id: str,
-        *,
-        project_key: str = "default",
-        engine_hint: EngineId | None = None,
-    ) -> MemoryEngine:
+    def get(self, session_id: str, *, project_key: str = "default") -> MemoryEngine:
         sid = session_id.strip() or "default"
         scope_id, norm_pk, _ = resolve_memory_scope(sid, project_key)
         with self._lock:
             eng = self._engines.get(scope_id)
             if eng is None:
-                sess = self.storage.ensure_session(
-                    scope_id,
-                    project_key=norm_pk,
-                    active_engine=engine_hint or self.default_engine,
-                )
-                active = engine_hint or sess.get("active_engine") or self.default_engine
-                if active not in ("system_a", "system_b", "system_c", "hybrid_bc"):
-                    active = self.default_engine
+                saved_with = self.storage.ensure_session(scope_id, project_key=norm_pk, active_engine=ENGINE)["active_engine"]
                 eng = create_memory_engine(
                     session_id=sid,
                     project_key=norm_pk,
                     storage=self.storage,
-                    active_engine=active,  # type: ignore[arg-type]
+                    active_engine=ENGINE,
                     embedder=self.embedder,
                     reranker=self.reranker,
                     reflection_worker=self.reflection_worker,
                 )
+                if saved_with != ENGINE:  # saved when the engine could still be chosen
+                    eng.hot_swap(ENGINE, backfill=True)
                 self._engines[scope_id] = eng
             else:
                 eng.chat_session_id = sid
-                if engine_hint and engine_hint != eng.active_engine_id and engine_hint in eng.systems:
-                    eng.hot_swap(engine_hint, backfill=True)
             return eng
+
+    def forget(self, scope_id: str) -> bool:
+        with self._lock:
+            eng = self._engines.pop(scope_id, None)
+            return eng.forget() if eng is not None else self.storage.forget_scope(scope_id)
 
     def shutdown(self) -> None:
         self.reflection_worker.shutdown()
@@ -157,6 +136,54 @@ class SessionPool:
             self._engines.clear()
         self.storage.checkpoint_wal()
         self.storage.close()
+
+
+def _add_project_code(event: GraphActivationEvent, project_key: str) -> GraphActivationEvent:
+    """Show the project's files next to the memories. File dots have negative ids, memories keep theirs."""
+    folder = Path(project_key.removeprefix("folder:"))
+    if not project_key.startswith("folder:") or not folder.is_absolute() or not folder.is_dir():
+        return event
+    from prism_core.code_map import for_project
+
+    code = for_project(folder).graph()
+    paths = [entry["path"] for entry in code["nodes"]]
+    names = Counter(path.rpartition("/")[2].lower() for path in paths)
+    # In chat a file is named by its path or, when there is only one, just by its name.
+    known = {path.lower(): path for path in paths} | {
+        name: path for path in paths if names[name := path.rpartition("/")[2].lower()] == 1
+    }
+    ids: dict[str, int] = {}
+    same: dict[int, int] = {}
+    for node in event.nodes:
+        path = known.get(node.canonical_name.replace("\\", "/").lower()) if node.entity_type == "File" else None
+        if path is not None:
+            same[node.id] = ids.setdefault(path, node.id)
+    event.nodes = [node for node in event.nodes if same.get(node.id, node.id) == node.id]
+    for edge in event.edges:
+        edge.source_id, edge.target_id = same.get(edge.source_id, edge.source_id), same.get(edge.target_id, edge.target_id)
+    for field in ("anchor_node_ids", "retrieved_node_ids", "active_node_ids"):
+        setattr(event, field, list(dict.fromkeys(same.get(node_id, node_id) for node_id in getattr(event, field))))
+    dots = {node.id: node for node in event.nodes}
+    most_links = max((entry["links"] for entry in code["nodes"]), default=1)
+    for index, entry in enumerate(code["nodes"], 1):
+        path = entry["path"]
+        dot = GraphNodeSnapshot(
+            id=ids.setdefault(path, -index), canonical_name=path, label=path.rpartition("/")[2], entity_type="Code", area=entry["area"],
+            summary=", ".join(entry["defines"]), importance=round(entry["links"] / most_links, 3),
+        )
+        if (named := dots.get(dot.id)) is None:
+            event.nodes.append(dot)
+        else:
+            for field in ("canonical_name", "label", "entity_type", "area", "summary", "importance"):
+                setattr(named, field, getattr(dot, field))
+    event.edges.extend(
+        GraphEdgeSnapshot(
+            id=-index, source_id=ids[edge["source"]], target_id=ids[edge["target"]], relation_type="USES",
+            source_label=edge["source"], target_label=edge["target"], evidence_text=", ".join(edge["names"]),
+        )
+        for index, edge in enumerate(code["edges"], 1)
+    )
+    return event
 
 
 def create_app(
@@ -181,7 +208,7 @@ def create_app(
         return {
             "status": "ok",
             "version": "2.0.0-D+",
-            "default_engine": pool.default_engine,
+            "default_engine": ENGINE,
             "neural_embedder": getattr(pool.embedder, "model_name", type(pool.embedder).__name__),
             "neural_active": bool(getattr(pool.embedder, "is_neural", False)),
             "reranker": getattr(pool.reranker, "model_name", None) if pool.reranker else None,
@@ -193,6 +220,17 @@ def create_app(
     @app.get("/v1/memory/sessions", dependencies=[Depends(verify_auth)])
     def list_sessions() -> dict[str, Any]:
         return {"sessions": pool.storage.list_sessions()}
+
+    @app.get("/v1/memory/projects", dependencies=[Depends(verify_auth)])
+    def list_projects() -> dict[str, Any]:
+        with pool._lock:
+            for eng in pool._engines.values():
+                eng.flush_writes(timeout_s=1.5)
+        return {"projects": pool.storage.list_projects(), "known_chats": pool.storage.known_chats()}
+
+    @app.delete("/v1/memory/projects/{scope_id:path}", dependencies=[Depends(verify_auth)])
+    def forget_project(scope_id: str) -> dict[str, Any]:
+        return {"forgotten": pool.forget(scope_id)}
 
     @app.get("/v1/memory/overview", dependencies=[Depends(verify_auth)])
     def memory_overview(limit_turns: int = 80, limit_items: int = 80) -> dict[str, Any]:
@@ -273,7 +311,7 @@ def create_app(
 
     @app.post("/v1/memory/retrieve", dependencies=[Depends(verify_auth)])
     def retrieve_context(req: RetrieveRequest) -> dict[str, Any]:
-        eng = pool.get(req.session_id, project_key=req.project_key, engine_hint=req.engine_id)
+        eng = pool.get(req.session_id, project_key=req.project_key)
         eng.flush_writes(timeout_s=2.0)
         bundle = eng.retrieve(
             query=req.query,
@@ -303,14 +341,6 @@ def create_app(
         )
         return {"prompt": assembled.model_dump(), "bundle": bundle.model_dump()}
 
-    @app.post("/v1/memory/hot_swap", dependencies=[Depends(verify_auth)])
-    def hot_swap(req: HotSwapRequest) -> dict[str, Any]:
-        eng = pool.get(req.session_id, project_key=req.project_key)
-        try:
-            return eng.hot_swap(req.target_engine, backfill=req.backfill)
-        except KeyError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
     @app.post("/v1/memory/consolidate", dependencies=[Depends(verify_auth)])
     def consolidate(req: ConsolidateRequest) -> dict[str, Any]:
         eng = pool.get(req.session_id, project_key=req.project_key)
@@ -327,39 +357,22 @@ def create_app(
         eng = pool.get(session_id, project_key=project_key)
         eng.flush_writes(timeout_s=2.0)
         sys_c = eng.systems["system_c"]
-        if isinstance(sys_c, ActiveGraphMemorySystem):
-            sys_c.backfill_from_raw()
-            if eng._last_graph_event is not None and eng._last_graph_event.session_id == eng.scope_id:
-                prev = eng._last_graph_event
-                return sys_c.build_graph_activation_event(
-                    turn_id=prev.turn_id,
-                    anchor_ids=prev.anchor_node_ids,
-                    retrieved_ids=prev.retrieved_node_ids,
-                    traversed_edge_ids=prev.traversed_edge_ids,
-                    hop_distances=prev.hop_distances,
-                    ppr_scores=prev.ppr_scores,
-                ).model_dump()
-            return sys_c.build_graph_activation_event(
-                turn_id=eng.storage.max_turn_id(eng.scope_id)
-            ).model_dump()
-        raise HTTPException(status_code=404, detail="graph_system_unavailable")
-
-    @app.post("/v1/memory/graph/mutate", dependencies=[Depends(verify_auth)])
-    def graph_mutate(req: GraphMutateRequest) -> dict[str, Any]:
-        eng = pool.get(req.session_id, project_key=req.project_key)
-        eng.flush_writes(timeout_s=2.0)
-        sys_c = eng.systems["system_c"]
         if not isinstance(sys_c, ActiveGraphMemorySystem):
             raise HTTPException(status_code=404, detail="graph_system_unavailable")
-        ok = False
-        if req.action == "deprecate":
-            ok = sys_c.deprecate_entity(req.entity_id)
-        elif req.action == "restore":
-            ok = sys_c.restore_entity(req.entity_id)
+        sys_c.backfill_from_raw()
+        prev = eng._last_graph_event
+        if prev is not None and prev.session_id == eng.scope_id:
+            event = sys_c.build_graph_activation_event(
+                turn_id=prev.turn_id,
+                anchor_ids=prev.anchor_node_ids,
+                retrieved_ids=prev.retrieved_node_ids,
+                traversed_edge_ids=prev.traversed_edge_ids,
+                hop_distances=prev.hop_distances,
+                ppr_scores=prev.ppr_scores,
+            )
         else:
-            raise HTTPException(status_code=400, detail="invalid_action")
-        event = sys_c.build_graph_activation_event(turn_id=eng.storage.max_turn_id(eng.scope_id))
-        return {"ok": ok, "graph": event.model_dump()}
+            event = sys_c.build_graph_activation_event(turn_id=eng.storage.max_turn_id(eng.scope_id))
+        return _add_project_code(event, project_key).model_dump()
 
     # Mount Prism Core subsystems (Hardware, Fit, HF Catalog, Downloads, Smart VRAM Gateway,
     # Agentic Tool Loop, Headless Blender wir_*, Workspace SKILL.md + ECC, Cloud DPAPI).

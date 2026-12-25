@@ -17,10 +17,19 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
    - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
    - Espone **40 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **116 endpoint HTTP** (`115` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
-   - Ospita sia il motore di memoria persistente multi-architettura (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite v2.0**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **Goldfish EGM**, Tools con Sculta, Bob, **Blender MCP portabile** e **Computer Use 2.0 sempre attivo**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **115 endpoint HTTP** (`114` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
+   - Ospita sia la memoria automatica dei progetti (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite v2.0**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **mappa del codice** (`code_map.py`), Tools con Sculta, Bob, **Blender MCP portabile** e **Computer Use 2.0 sempre attivo**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
 
 ---
+
+## Memoria automatica e mappa del codice
+
+| Flusso | Componenti |
+| --- | --- |
+| Una sola memoria, senza scelte | `memory_engine/server.py` (`ENGINE`, `SessionPool`): i database salvati con un altro motore vengono portati a questo al primo uso. L'interfaccia non ha più motori, budget o strategie. |
+| Che cosa ricorda, ed eliminarlo | `storage.py` (`list_projects`, `forget_scope`, tabella `forgotten_chats`, `secure_delete`), rotte `GET /v1/memory/projects` e `DELETE /v1/memory/projects/{scope_id}`, `WorkspaceBody.tsx` (`BrainMemory`). Una scrittura ancora in coda non riporta in vita una memoria eliminata. |
+| Mappa del codice | `prism_core/code_map.py` (`CodeMap`): fino a 3.000 file, riletti solo se cambiati, niente su disco. Strumento agente `find_code`; `read_file` accetta `line`. |
+| Grafo del progetto | `GET /v1/memory/graph` unisce i ricordi (id positivi) e i file del codice (id negativi); un file nominato in chat resta un nodo solo. `memory.ts` (`graphEventToAtlas`), `GraphLab.tsx`. |
 
 ## Percorsi aggiunti nella v0.7.2
 
@@ -103,7 +112,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
   - `Modelli` → **Tensor Bench** (metriche reali `tok/s` + barra progresso benchmark live).
   - `Benchmark` → **Benchmark Radar** (radar 8 pilastri in tempo reale, progresso task, stato motori Blender/Three.js e top score).
   - `Download` → **Flusso Dati** (statico in standby, si anima solo quando `activeCount > 0`).
-  - `Memoria` → **Sinapsi D+** (vuoto/statico se `nodes === 0`, anima il grafo multi-ramo reale quando esistono nodi/archi).
+  - `Memoria` → **Sinapsi** (vuoto/statico se `nodes === 0`, anima il grafo multi-ramo reale quando esistono nodi/archi).
   - `Chat` → **Telemetria** (segnale token live, contesto e controllo VRAM).
   - `Studio 3D` → **Regia 3D** (canvas pipeline activity-gated, stato motori/runtime, metriche reali e controlli export; `0` loop `requestAnimationFrame` in standby sia nel pannello sia nel viewport Three.js).
 - **Internazionalizzazione (`desktop/src/locales/`):** sorgente unica in `it.txt` compilata in `it.ts` tramite `python -X utf8 scripts/build_locale.py` con test automatico anti-regressione (`i18n.test.ts`).
@@ -153,6 +162,7 @@ will-it-run-EVOLUTION/
 │   ├── RELEASE_v0.6.0.md                  # Note di rilascio v0.6.0 (Studio 3D M1–M4, Auto-Tune, Bob)
 │   ├── RELEASE_v0.7.0.md                  # Note di rilascio v0.7.0 (Computer Use 2.0 Nativo + Build Windows)
 │   └── RELEASE_v0.7.1.md                  # Note di rilascio v0.7.1 (Modalità attivabile Goldfish EGM)
+├── installer/                             # Installer Windows: build_windows.py, versioni delle librerie, 11 test
 ├── memory_engine/                         # Motore di memoria persistente multi-architettura
 │   ├── types.py                           # Modelli Pydantic v2 (ActiveTaskState, Bundle, GraphEvent)
 │   ├── storage.py                         # SQLite WAL + FTS5 + Vector BLOBs + Grafo bi-temporale
@@ -162,14 +172,14 @@ will-it-run-EVOLUTION/
 │   ├── extractor.py                       # Estrattore Dual-Path IT/EN + parser JSON resiliente
 │   ├── task_state.py                      # Gestione canonica ACTIVE_TASK_STATE + stale stripping
 │   ├── reflection.py                      # Worker asincrono Idle LLM Reflection
-│   ├── base.py & factory.py               # BaseMemorySystem, MemoryEngine hot-swap + async write
-│   ├── server.py                          # Sidecar FastAPI loopback autenticato (12 rotte, monta prism_core)
+│   ├── base.py & factory.py               # BaseMemorySystem, MemoryEngine + scritture in secondo piano
+│   ├── server.py                          # Sidecar FastAPI loopback autenticato (13 rotte, monta prism_core)
 │   ├── systems/
 │   │   ├── system_a_vcm.py                # Sistema A: Virtual Context Manager (3-tier OS/MemGPT)
 │   │   ├── system_b_hybrid.py             # Sistema B: Hybrid RAG BM25F + Dense RRF + ACT-R
 │   │   ├── system_c_graph.py              # Sistema C: Active Graphify (PPR + Multi-Hop)
 │   │   └── system_d_hybrid_bc.py          # Sistema D+: Router adattivo B+C + Neural Reranker
-│   └── tests/                             # 24 test unitari e d'integrazione (4 file)
+│   └── tests/                             # 116 test unitari e d'integrazione (5 file)
 ├── prism_core/                            # Sottosistema All-in-One Hardware/Modelli/Agent/Studio 3D/Cloud
 │   ├── paths.py                           # Risoluzione cross-platform directory dati/modelli/cache
 │   ├── hardware.py                        # Telemetria reale GPU/CPU/RAM/NVMe + spill_probe
@@ -181,7 +191,7 @@ will-it-run-EVOLUTION/
 │   ├── gateway.py                         # Smart VRAM Gateway (OLS VRAM(ctx) + anti-spill)
 │   ├── tools.py                           # Tool confinati al workspace (incl. Sculta, Bob, CAD3D)
 │   ├── agent.py & agent_stream.py         # Agentic Loop multi-step + Approval Gate + streaming stato
-│   ├── file_claims.py                     # File dichiarati letti ma mai aperti: il modello torna a leggerli
+│   ├── file_claims.py                     # File dichiarati letti, o descritti a intuito, ma mai aperti: il modello torna a leggerli
 │   ├── documents.py & docx_export.py      # Documenti a pezzi, nome richiesto, Word OOXML nativo (markdown_blocks.py: lettore Markdown comune al PDF)
 │   ├── blender_headless.py                # Blender headless Scene.blend + helper wir_* + render PNG
 │   ├── sculta_engine.py & bob_engine.py   # Motori 3D CLI pure-Rust Sculta e Bob (via sidecar/WSL)
@@ -206,9 +216,9 @@ will-it-run-EVOLUTION/
 │   │   └── store.py & service.py          # Persistenza SQLite, Classifica Automatica Globale e file save/open
 │   ├── computer_use.py                    # Computer Use 2.0 Nativo (11 rotte /v1/computer/*, CDP, UIA/AX, Focus Lock, Kill-Switch)
 │   ├── computer_use_som.py                # Codec PNG & Set-of-Mark pure-Python (0 PIL, 0 MB VRAM)
-│   ├── egm.py                             # Modalità attivabile Elephant-Goldfish (Spec + Review stateless + /v1/egm/drift)
-│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 + egm/1 = 103)
-│   └── tests/                             # 364 test unitari ed E2E (22 file, inclusi EGM, Computer Use 2.0 e Studio 3D)
+│   ├── code_map.py                        # Mappa del codice: file, funzioni e chi le usa (find_code + grafo)
+│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 102)
+│   └── tests/                             # 420 test unitari ed E2E (24 file, inclusi mappa del codice, Computer Use 2.0 e Studio 3D)
 └── desktop/                               # App Desktop Tauri 2 + React 19
     ├── package.json & pack.mjs            # Dipendenze (v0.7.1) e bundler offline
     ├── src/
@@ -232,13 +242,14 @@ will-it-run-EVOLUTION/
     │   │   ├── RightPanel.tsx             # Pannelli destri contestuali activity-gated (incl. Regia 3D & Benchmark Radar)
     │   │   ├── WorkspaceBody.tsx          # Dispatcher 15 sezioni (Studio 3D, Memoria, Benchmark unificato, Log, ecc.)
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
-    │   ├── lib/                           # Client IPC, computerUse, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 59 test Vitest (12 file)
+    │   ├── lib/                           # Client IPC, computerUse, studio3d, cad3d, bench, decoder, backbone, atlas, i18n + 66 test Vitest (12 file)
     │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 551 stringhe)
     └── src-tauri/
         ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.7.1)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
         └── src/
             ├── main.rs                    # Entrypoint Tauri + registrazione 40 comandi IPC + shutdown
+            ├── bundle.rs                  # Engine e Python inclusi nell'installer (assenti in sviluppo)
             ├── memory.rs                  # Supervisor sidecar Python (start_lock) + proxy core_request & core_binary
             └── chat/                      # Runtime, catalogo/draft, allegati, PDF, Python, GitHub, Blender, PC Use
 ```

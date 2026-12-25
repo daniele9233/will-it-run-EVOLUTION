@@ -23,24 +23,18 @@ import {
   type SpillCheckResult,
 } from "./core";
 import {
-  memoryConsolidate,
-  memoryGraphMutate,
+  memoryForget,
   memoryGraphState,
-  memoryHotSwap,
   memoryIngestBackground,
-  memoryInspect,
-  memoryOverview,
+  memoryProjects,
   memoryRetrieve,
+  sessionProjectKey,
   type GraphActivationEvent,
   type MemoryContextBundle,
-  type MemoryEngineChoice,
-  type MemoryEngineId,
-  type MemoryInspectState,
-  type MemoryOverviewState,
+  type MemoryProject,
 } from "./memory";
 
 export type BackendId = "llama.cpp" | "strata" | "qwen4_fast" | "mlx" | "vllm" | "exllamav2" | "ollama" | "external";
-export type ContextStrategy = "truncate" | "sliding" | "summarize";
 export const CONTEXT_SIZES = [8192, 16384, 32768, 65536, 131072] as const;
 export const IDLE_UNLOAD_OPTIONS = [0, 5, 10, 15, 30] as const;
 
@@ -189,7 +183,6 @@ export interface ContextUsage {
   attachments: number;
   total: number;
   limit: number;
-  strategy: ContextStrategy;
   compacted: boolean;
 }
 
@@ -211,11 +204,8 @@ const activeSessionKey = "prism.chat.activeSession";
 const projectsKey = "prism.chat.projects";
 const folderColorsKey = "prism.chat.folderColors";
 const ctxSizeKey = "prism.chat.contextSize";
-const ctxStrategyKey = "prism.chat.contextStrategy";
 const idleUnloadKey = "prism.chat.idleUnload";
 const backendKey = "prism.chat.backend";
-const memoryEngineKey = "prism.memory.engine";
-const memoryBudgetKey = "prism.memory.budget";
 const MAX_SESSIONS = 80;
 
 export const DEFAULT_BACKENDS: BackendInfo[] = [
@@ -356,14 +346,6 @@ function loadNumber(key: string, fallback: number): number {
   } catch { return fallback; }
 }
 
-function loadStrategy(): ContextStrategy {
-  try {
-    const value = localStorage.getItem(ctxStrategyKey);
-    if (value === "truncate" || value === "sliding" || value === "summarize") return value;
-  } catch { /* ignore */ }
-  return "sliding";
-}
-
 function loadBackend(): BackendId {
   try {
     const value = localStorage.getItem(backendKey);
@@ -372,16 +354,6 @@ function loadBackend(): BackendId {
     }
   } catch { /* ignore */ }
   return "llama.cpp";
-}
-
-function loadMemoryEngine(): MemoryEngineChoice {
-  try {
-    const value = localStorage.getItem(memoryEngineKey);
-    if (value === "system_a" || value === "system_b" || value === "system_c" || value === "hybrid_bc" || value === "off") {
-      return value;
-    }
-  } catch { /* ignore */ }
-  return "hybrid_bc";
 }
 
 function sessionTitle(messages: StoredMessage[]): string {
@@ -735,7 +707,6 @@ export function useChat(open: boolean) {
     const saved = loadNumber(ctxSizeKey, 131072);
     return saved >= 8192 && saved <= 262144 ? saved : 131072;
   });
-  const [contextStrategy, setContextStrategyState] = useState<ContextStrategy>(loadStrategy);
   const [idleUnloadMinutes, setIdleUnloadState] = useState<number>(() => loadNumber(idleUnloadKey, 10));
   const [backend, setBackendState] = useState<BackendId>(loadBackend);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus>({
@@ -751,20 +722,6 @@ export function useChat(open: boolean) {
   function setComputerUseEnabled(_next: boolean) {
     // Kept as a no-op for compatibility; Computer Use stays always active.
   }
-  const [egmEnabled, setEgmEnabledState] = useState<boolean>(() => {
-    try { return localStorage.getItem("prism.egm.enabled") === "1"; } catch { return false; }
-  });
-  const [egmPasses, setEgmPassesState] = useState<1 | 2>(() => {
-    try { return localStorage.getItem("prism.egm.passes") === "2" ? 2 : 1; } catch { return 1; }
-  });
-  function setEgmEnabled(next: boolean) {
-    setEgmEnabledState(next);
-    try { localStorage.setItem("prism.egm.enabled", next ? "1" : "0"); } catch { /* ignore */ }
-  }
-  function setEgmPasses(next: 1 | 2) {
-    setEgmPassesState(next);
-    try { localStorage.setItem("prism.egm.passes", String(next)); } catch { /* ignore */ }
-  }
   const [agentReasoning, setAgentReasoningState] = useState<boolean>(() => {
     try { return localStorage.getItem("prism.agent.reasoning") === "1"; } catch { return false; }
   });
@@ -772,16 +729,11 @@ export function useChat(open: boolean) {
     setAgentReasoningState(next);
     try { localStorage.setItem("prism.agent.reasoning", next ? "1" : "0"); } catch { /* ignore */ }
   }
-  const [memoryEngine, setMemoryEngineState] = useState<MemoryEngineChoice>(loadMemoryEngine);
-  const [memoryTokenBudget, setMemoryTokenBudgetState] = useState<number>(() => {
-    const saved = loadNumber(memoryBudgetKey, 1600);
-    return saved >= 400 && saved <= 8192 ? saved : 1600;
-  });
   const [lastMemoryBundle, setLastMemoryBundle] = useState<MemoryContextBundle | null>(null);
   const [liveGraphEvent, setLiveGraphEvent] = useState<GraphActivationEvent | null>(null);
-  const [memoryInspectState, setMemoryInspectState] = useState<MemoryInspectState | null>(null);
-  const [memoryOverviewState, setMemoryOverviewState] = useState<MemoryOverviewState | null>(null);
-  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [graphProjectKey, setGraphProjectKey] = useState("default");
+  const [rememberedProjects, setRememberedProjects] = useState<MemoryProject[] | null>(null);
+  const memoryRefresh = useRef(0);
   const backfilledSessionsRef = useRef<Set<string>>(new Set());
 
   // --- Cloud models and workspace agent ---
@@ -861,8 +813,8 @@ export function useChat(open: boolean) {
     const estTotal = system + history + attachments;
     const total = metrics?.promptTokens && metrics.promptTokens > estTotal ? metrics.promptTokens : estTotal;
     if (total > estTotal) system += total - estTotal;
-    return { system, history, attachments, total, limit: effectiveLimit, strategy: contextStrategy, compacted: lastCompacted };
-  }, [blender, project, messages, pending, context, files, metrics?.promptTokens, effectiveLimit, contextStrategy, lastCompacted]);
+    return { system, history, attachments, total, limit: effectiveLimit, compacted: lastCompacted };
+  }, [blender, project, messages, pending, context, files, metrics?.promptTokens, effectiveLimit, lastCompacted]);
 
   const refreshRuntimeStatus = useCallback(async () => {
     if (!nativeChat) return;
@@ -901,107 +853,43 @@ export function useChat(open: boolean) {
     try { localStorage.setItem(ctxSizeKey, String(next)); } catch { /* ignore */ }
   }
 
-  function setContextStrategy(next: ContextStrategy) {
-    setContextStrategyState(next);
-    try { localStorage.setItem(ctxStrategyKey, next); } catch { /* ignore */ }
-  }
-
   function setBackend(next: BackendId) {
     setBackendState(next);
     try { localStorage.setItem(backendKey, next); } catch { /* ignore */ }
   }
 
-  const memoryProjectKey = useMemo(() => {
-    if (project?.source.location) return `${project.source.kind}:${project.source.location}`;
-    const folder = activeFolder.trim();
-    if (folder && folder !== "Generale") return `folder:${folder}`;
-    if (blender !== null) return "folder:Blender";
-    return "default";
-  }, [project, activeFolder, blender]);
+  const memoryProjectKey = useMemo(() => sessionProjectKey({
+    folder: activeFolder.trim().replace(/^Generale$/, "") || (blender !== null ? "Blender" : ""),
+    project: project?.source ?? sessions.find(session => session.id === sessionId)?.project ?? null,
+  }, projects), [project, activeFolder, blender, sessions, sessionId, projects]);
 
   const refreshMemoryState = useCallback(async (sid?: string, pkey?: string) => {
     if (!nativeChat) return;
-    const targetId = sid ?? sessionId;
-    const targetProject = pkey ?? memoryProjectKey;
-    const [inspected, graph, overview] = await Promise.all([
-      memoryInspect(targetId, targetProject),
-      memoryGraphState(targetId, targetProject),
-      memoryOverview(100, 100),
+    const request = ++memoryRefresh.current;
+    let shownKey = pkey ?? memoryProjectKey;
+    const [current, memory] = await Promise.all([
+      memoryGraphState(sid ?? sessionId, shownKey),
+      memoryProjects(),
     ]);
-    if (inspected) setMemoryInspectState(inspected);
-    if (overview) setMemoryOverviewState(overview);
-    if (graph && graph.nodes.length > 0) {
-      setLiveGraphEvent(graph);
-    } else if (overview?.latest_graph && overview.latest_graph.nodes.length > 0) {
-      setLiveGraphEvent(overview.latest_graph);
-    } else if (graph) {
-      setLiveGraphEvent(graph);
+    let graph = current;
+    const latest = memory?.projects[0];
+    if (!graph?.nodes.length && shownKey === "default" && latest) {
+      // A chat that knows nothing yet: show the project used last, under its own name.
+      shownKey = latest.project_key;
+      graph = await memoryGraphState(latest.scope_id, shownKey);
     }
+    if (request !== memoryRefresh.current) return; // a newer request is already on its way
+    if (memory) setRememberedProjects(memory.projects);
+    setGraphProjectKey(shownKey);
+    // The same graph keeps the same object, so the map does not jump while someone is looking at it.
+    setLiveGraphEvent(previous => JSON.stringify(previous) === JSON.stringify(graph) ? previous : graph);
   }, [sessionId, memoryProjectKey]);
 
-  async function saveMemoryNote(note: string): Promise<boolean> {
-    const clean = note.trim();
-    if (!nativeChat || !clean || memoryEngine === "off") return false;
-    setMemoryBusy(true);
-    try {
-      const nextTurn = Math.max(1, (memoryInspectState?.task_state.last_turn_id ?? 0) + 1);
-      const ok = await memoryIngestBackground({
-        sessionId,
-        projectKey: memoryProjectKey,
-        turnId: nextTurn,
-        role: "user",
-        content: `Ricorda che: ${clean}`,
-        background: false,
-      });
-      await refreshMemoryState(sessionId, memoryProjectKey);
-      return ok;
-    } finally {
-      setMemoryBusy(false);
-    }
-  }
-
-  async function setMemoryEngine(next: MemoryEngineChoice) {
-    setMemoryEngineState(next);
-    try { localStorage.setItem(memoryEngineKey, next); } catch { /* ignore */ }
-    if (nativeChat && next !== "off") {
-      setMemoryBusy(true);
-      try {
-        await memoryHotSwap(sessionId, next as MemoryEngineId, true, memoryProjectKey);
-        await refreshMemoryState(sessionId, memoryProjectKey);
-      } finally {
-        setMemoryBusy(false);
-      }
-    }
-  }
-
-  function setMemoryTokenBudget(next: number) {
-    const clamped = Math.max(400, Math.min(8192, Math.round(next)));
-    setMemoryTokenBudgetState(clamped);
-    try { localStorage.setItem(memoryBudgetKey, String(clamped)); } catch { /* ignore */ }
-  }
-
-  async function consolidateMemory() {
-    if (!nativeChat || memoryEngine === "off") return;
-    setMemoryBusy(true);
-    try {
-      await memoryConsolidate(sessionId, memoryProjectKey);
-      await refreshMemoryState(sessionId, memoryProjectKey);
-    } finally {
-      setMemoryBusy(false);
-    }
-  }
-
-  async function mutateGraphEntity(entityId: number, action: "deprecate" | "restore") {
-    if (!nativeChat) return;
-    setMemoryBusy(true);
-    try {
-      const updated = await memoryGraphMutate(sessionId, entityId, action, memoryProjectKey);
-      if (updated) setLiveGraphEvent(updated);
-      const inspected = await memoryInspect(sessionId, memoryProjectKey);
-      if (inspected) setMemoryInspectState(inspected);
-    } finally {
-      setMemoryBusy(false);
-    }
+  /** The only thing a person can do to the memory: make Prism forget one project. */
+  async function forgetProject(scopeId: string) {
+    await memoryForget(scopeId);
+    setLastMemoryBundle(null);
+    await refreshMemoryState();
   }
 
   async function setIdleUnloadMinutes(minutes: number) {
@@ -1039,7 +927,6 @@ export function useChat(open: boolean) {
     setPendingPcCommand("");
     setLastMemoryBundle(null);
     setLiveGraphEvent(null);
-    setMemoryInspectState(null);
     setPendingApproval(null);
     pendingAgentCtx.current = null;
     setSpillAlert(null);
@@ -1171,7 +1058,7 @@ export function useChat(open: boolean) {
       const folder = folderNameFromSource(next.source, blender !== null);
       setActiveFolder(folder);
       createProject(folder, next.source);
-      if (nativeChat && memoryEngine !== "off") {
+      if (nativeChat) {
         void refreshMemoryState(sessionId, `${next.source.kind}:${next.source.location}`);
       }
     }
@@ -1231,38 +1118,38 @@ export function useChat(open: boolean) {
       void invoke("chat_set_idle_unload", { minutes: idleUnloadMinutes }).catch(() => undefined);
       void refreshRuntimeStatus();
       void refreshCloudModels();
-      // Hydrate SQLite memory overview and backfill any localStorage sessions missing from SQLite
+      // The chat reopened at startup works on its project again, as if it had just been picked from the list.
+      const source = initial.current?.sessions.find(session => session.id === initial.current?.sessionId)?.project;
+      if (source) {
+        void invoke<ProjectSnapshot>("project_snapshot", { source })
+          .then(snapshot => setProject(current => current ?? { source, snapshot }))
+          .catch(() => undefined);
+      }
+      // Chats made before the memory existed are read once; what was forgotten stays forgotten.
       void (async () => {
-        const ov = await memoryOverview(100, 100);
-        if (ov) {
-          setMemoryOverviewState(ov);
-          const knownOrigins = new Set(ov.recent_turns.map(tr => tr.origin_session_id || tr.session_id));
-          const missing = sessions.filter(s => s.messages.length > 0 && !knownOrigins.has(s.id) && !backfilledSessionsRef.current.has(s.id)).slice(0, 10);
-          for (const s of missing) {
-            backfilledSessionsRef.current.add(s.id);
-            const pk = s.project ? `${s.project.kind}:${s.project.location}` : s.folder && s.folder !== "Generale" ? `folder:${s.folder}` : "default";
-            let tIdx = 1;
-            for (const m of s.messages.slice(-12)) {
-              await memoryIngestBackground({
-                sessionId: s.id,
-                projectKey: pk,
-                turnId: tIdx,
-                role: m.role,
-                content: m.content,
-                background: true,
-              });
-              if (m.role === "assistant") tIdx++;
-            }
-          }
-          if (missing.length > 0) {
-            await refreshMemoryState();
-          } else if (ov.latest_graph && ov.latest_graph.nodes.length > 0) {
-            setLiveGraphEvent(prev => (prev && prev.nodes.length > 0 ? prev : ov.latest_graph ?? null));
+        const memory = await memoryProjects();
+        if (!memory) return;
+        const known = new Set(memory.known_chats);
+        const missing = sessions.filter(s => s.messages.length > 0 && !known.has(s.id) && !backfilledSessionsRef.current.has(s.id)).slice(0, 10);
+        for (const s of missing) {
+          backfilledSessionsRef.current.add(s.id);
+          let tIdx = 1;
+          for (const m of s.messages.slice(-12)) {
+            await memoryIngestBackground({
+              sessionId: s.id,
+              projectKey: sessionProjectKey(s, projects),
+              turnId: tIdx,
+              role: m.role,
+              content: m.content,
+              background: true,
+            });
+            if (m.role === "assistant") tIdx++;
           }
         }
+        await refreshMemoryState();
       })();
     }
-  }, [open, scan, idleUnloadMinutes, refreshRuntimeStatus, refreshCloudModels, sessions, refreshMemoryState]);
+  }, [open, scan, idleUnloadMinutes, refreshRuntimeStatus, refreshCloudModels, sessions, projects, refreshMemoryState]);
 
   useEffect(() => {
     if (!nativeChat || !open) return;
@@ -1388,7 +1275,7 @@ export function useChat(open: boolean) {
         ctx_size: contextSize, engine: external?.backend ?? backend, source: "chat",
       });
     }
-    if (nativeChat && memoryEngine !== "off" && finalText) {
+    if (nativeChat && finalText) {
       const writeTurnId = Math.max(1, Math.floor(updated.length / 2));
       const writeSessionId = sessionId;
       const writeProjectKey = ctxInfo.source?.location
@@ -1636,29 +1523,28 @@ export function useChat(open: boolean) {
         sources.unshift(`--- Blender scene ---\n${scene}`);
       }
 
-      // Read-Path: Persistent Memory retrieval (non-blocking, strict token_budget, KV-Cache Block 1 + Block 3)
+      // Read-Path: Persistent Memory retrieval (non-blocking, KV-Cache Block 1 + Block 3)
       let memoryPinned = "";
       let memoryRetrieved = "";
       const nextTurnId = Math.floor(messages.length / 2) + 1;
       const turnProjectKey = turnProject?.source.location
         ? `${turnProject.source.kind}:${turnProject.source.location}`
         : memoryProjectKey;
-      if (nativeChat && memoryEngine !== "off") {
+      let memoryAnswered = false;
+      if (nativeChat) {
         const memBundle = await memoryRetrieve({
           sessionId,
           projectKey: turnProjectKey,
           query: message,
-          tokenBudget: memoryTokenBudget,
           currentTurnId: nextTurnId,
-          engineId: memoryEngine as MemoryEngineId,
         });
         if (memBundle) {
+          memoryAnswered = true;
           setLastMemoryBundle(memBundle);
-          if (memBundle.graph_activation) setLiveGraphEvent(memBundle.graph_activation);
           memoryPinned = [memBundle.core_memory_text, memBundle.task_state_text].filter(Boolean).join("\n\n");
           memoryRetrieved = memBundle.retrieved_memory_text;
         }
-        // Immediately persist the user's message into Sistema D+ so nothing written in chat is ever lost!
+        // Saved right away, so nothing written in chat is ever lost.
         void memoryIngestBackground({
           sessionId,
           projectKey: turnProjectKey,
@@ -1680,7 +1566,7 @@ export function useChat(open: boolean) {
       if (historyToks(workingHistory) > historyBudget && workingHistory.length > 1) {
         setLastCompacted(true);
         const dropped: Message[] = [];
-        if (contextStrategy === "sliding" && workingHistory.length > 4) {
+        if (workingHistory.length > 4) {
           // Evict in aligned 4-message chunks (2 turns) instead of shifting 1 message per turn!
           const chunk = Math.min(4, workingHistory.length - 2);
           while (workingHistory.length > 2 && historyToks(workingHistory) > historyBudget) {
@@ -1695,7 +1581,8 @@ export function useChat(open: boolean) {
             dropped.push(workingHistory.shift()!);
           }
         }
-        if (contextStrategy === "summarize" && dropped.length > 0 && memoryEngine === "off") {
+        // The memory already holds what leaves the window; without it, a summary takes its place.
+        if (!memoryAnswered && dropped.length > 0) {
           const rawTranscript = dropped.map(m => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`).join("\n\n");
           try {
             generatedSummary = await invoke<string>("chat_summarize", { transcript: rawTranscript });
@@ -1717,7 +1604,7 @@ export function useChat(open: boolean) {
 
       const projectContext = sources.join("\n\n").slice(0, 48000);
       const workspace = turnProject?.source.kind === "folder" ? turnProject.source.location : null;
-      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || wantsCU || egmEnabled);
+      const useAgentPipeline = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || wantsCU);
       if (useAgentPipeline) {
         handledByAgent = true;
         const startedAt = performance.now();
@@ -1772,8 +1659,6 @@ export function useChat(open: boolean) {
           enable_tools: !!workspace || wantsCU,
           include_blender: includeBlender,
           include_computer_use: wantsCU,
-          enable_egm: egmEnabled,
-          egm_passes: egmPasses,
           visual_review: false,
           vision_capable: visionFor(model),
           needs_vision: visionFor(model) && !!workspace
@@ -1894,7 +1779,7 @@ export function useChat(open: boolean) {
         setFileIssue("");
 
         // Write-Path: Non-blocking background ingestion decoupled from Read-Path latency!
-        if (nativeChat && memoryEngine !== "off") {
+        if (nativeChat) {
           const writeTurnId = Math.max(1, Math.floor(updated.length / 2));
           const writeSessionId = sessionId;
           const writeProjectKey = turnProject?.source.location
@@ -2044,14 +1929,7 @@ export function useChat(open: boolean) {
     setPendingApproval(null);
     pendingAgentCtx.current = null;
     setSpillAlert(null);
-    if (nativeChat && memoryEngine !== "off") {
-      const targetProjKey = target.project
-        ? `${target.project.kind}:${target.project.location}`
-        : target.folder && target.folder !== "Generale"
-          ? `folder:${target.folder}`
-          : "default";
-      void refreshMemoryState(target.id, targetProjKey);
-    }
+    void refreshMemoryState(target.id, sessionProjectKey(target, projects));
     try { localStorage.setItem(activeSessionKey, target.id); } catch { /* ignore */ }
     if (target.project && nativeChat) {
       const source = target.project;
@@ -2079,6 +1957,8 @@ export function useChat(open: boolean) {
       saveSessions(next);
       return next;
     });
+    // What only this chat knew goes with it. What it added to a project stays with the project.
+    void memoryForget(id).then(() => refreshMemoryState()).catch(() => undefined);
     if (id === sessionId) {
       const nextId = crypto.randomUUID();
       setSessionId(nextId);
@@ -2174,15 +2054,12 @@ export function useChat(open: boolean) {
     project, chooseProject, blender, setBlender, external, bindRuntime, runtimeReady,
     sessions, projects, sessionId, activeFolder, openSession, archiveSession, deleteSession,
     createProject, deleteProject, projectColor, setProjectColor, assignSessionFolder, addSessionTag, removeSessionTag,
-    backends, backend, setBackend, contextSize, setContextSize, contextStrategy, setContextStrategy,
+    backends, backend, setBackend, contextSize, setContextSize,
     contextUsage, idleUnloadMinutes, setIdleUnloadMinutes, runtimeStatus, unloadModel, liveTrace,
     savedArtifacts, exportLastAsPdf, openSavedFile, revealInExplorer, runFolderPython,
     computerResults, pendingPcCommand, runComputerAction, computerUseEnabled, setComputerUseEnabled,
-    egmEnabled, setEgmEnabled, egmPasses, setEgmPasses,
     agentReasoning, setAgentReasoning, agentReasoningAvailable: supportsAgentReasoning(backend, !!selectedCloudModel, !!external),
-    memoryEngine, setMemoryEngine, memoryTokenBudget, setMemoryTokenBudget, memoryProjectKey,
-    lastMemoryBundle, liveGraphEvent, memoryInspectState, memoryOverviewState, memoryBusy,
-    consolidateMemory, refreshMemoryState, mutateGraphEntity, saveMemoryNote,
+    lastMemoryBundle, liveGraphEvent, graphProjectKey, rememberedProjects, refreshMemoryState, forgetProject,
     cloudModels, selectedCloudModel, refreshCloudModels,
     agentSteps, openHeadlessBlender,
     pendingApproval, decideApproval, spillAlert, applyRecommendedCtx, dismissSpillAlert: () => setSpillAlert(null),

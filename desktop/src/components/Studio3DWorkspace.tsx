@@ -82,7 +82,6 @@ export function Studio3DWorkspace(w: PanelProps) {
   const [engine, setEngine] = useState<Studio3DEngine>("auto");
   const [cadHandoff, setCadHandoff] = useState<boolean>(true);
   const [autoRig, setAutoRig] = useState<boolean>(false);
-  const [useMemory, setUseMemory] = useState<boolean>(true);
   const [transport, setTransport] = useState<Studio3DTransport>("auto");
   const [plannerModelId, setPlannerModelId] = useState<string>("__procedural__");
   const plannerAutoSelectedRef = useRef(false);
@@ -452,7 +451,7 @@ export function Studio3DWorkspace(w: PanelProps) {
         engine,
         include_blender_lookdev: cadHandoff,
         auto_rig: autoRig || skillId === "character-rig",
-        use_memory: useMemory,
+        use_memory: true,
         reference: references[0],
         references: references.length > 0 ? references.slice(0, 5) : undefined,
         model_id: useLlm ? plannerModelId : undefined,
@@ -1324,15 +1323,6 @@ export function Studio3DWorkspace(w: PanelProps) {
                 onClick={() => setAutoRig(v => !v)}
               >
                 <Bone size={13} /> {t("Auto-Rig + FBX")}
-              </button>
-              <button
-                type="button"
-                className="studio3d-pill"
-                aria-pressed={useMemory}
-                disabled={isRunning}
-                onClick={() => setUseMemory(v => !v)}
-              >
-                {t("Sistema D+ Memory")}
               </button>
             </div>
           </div>

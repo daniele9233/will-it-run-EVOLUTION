@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { ArrowUpRight, Eye, Film, ImagePlus, OctagonAlert, Paperclip, Pencil, Plus, Power, RefreshCw, Search, ShieldCheck, X } from "lucide-react";
+import { ArrowUpRight, Eye, Film, ImagePlus, OctagonAlert, Paperclip, Pencil, Power, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { getLang,t } from "../lib/i18n";
 import { sections } from "../lib/nav";
-import { CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, formatContextLabel, nativeChat, type BackendId, type ChatSession, type ContextStrategy } from "../lib/chat";
+import { CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, formatContextLabel, nativeChat, type BackendId } from "../lib/chat";
 import {
   getComputerUseStatus,
   listDesktopWindows,
@@ -14,31 +14,13 @@ import {
   type ComputerUseStatus,
   type FocusLockWindow,
 } from "../lib/computerUse";
-import { MEMORY_ENGINES, type MemoryEngineChoice } from "../lib/memory";
+import { projectName, type MemoryProject } from "../lib/memory";
 import { ZoomControl, type PanelProps } from "./Terminal";
 import { BenchmarkSuitePanel } from "./BenchmarkSuitePanel";
 import { CloudSettings, DownloadsPanel, HardwarePanel, ModelsPanel } from "./CorePanels";
 import { MediaStrip } from "./Media";
 import { LocalChat } from "./LocalChat";
 import { Studio3DWorkspace } from "./Studio3DWorkspace";
-
-function shortProject(session: ChatSession): string {
-  if (session.folder) return session.folder;
-  if (session.project) {
-    const parts = session.project.location.replace(/\\/g, "/").split("/").filter(Boolean);
-    return session.project.kind === "github" ? session.project.location : (parts.at(-1) ?? session.project.location);
-  }
-  if (session.blenderUsed) return "Blender";
-  return session.modelName || "—";
-}
-
-function formatProjectKey(projectKey: string): string {
-  if (!projectKey || projectKey === "default") return t("Local chat");
-  if (projectKey.startsWith("github:")) return projectKey.slice("github:".length);
-  const raw = projectKey.startsWith("folder:") ? projectKey.slice("folder:".length) : projectKey;
-  const parts = raw.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts.at(-1) ?? raw;
-}
 
 function toMillis(timestamp: number): number {
   return timestamp > 1e11 ? timestamp : Math.round(timestamp * 1000);
@@ -112,8 +94,6 @@ function Row({name,detail}:{name:string;detail:React.ReactNode}){
 }
 
 function Settings(w:PanelProps){
-  const strategies: ContextStrategy[] = ["truncate", "sliding", "summarize"];
-  const strategyLabels = [t("Truncation"), t("Sliding window"), t("Auto-summarize")];
   const ctxIdx = Math.max(0, CONTEXT_SIZES.indexOf(w.chat.contextSize as typeof CONTEXT_SIZES[number]));
   const idleIdx = Math.max(0, IDLE_UNLOAD_OPTIONS.indexOf(w.chat.idleUnloadMinutes as typeof IDLE_UNLOAD_OPTIONS[number]));
   const [cuStatus, setCuStatus] = useState<ComputerUseStatus | null>(null);
@@ -160,15 +140,9 @@ function Settings(w:PanelProps){
     </select>}/>
     <Row name={t("Context window")} detail={<Switch label={t("Context window")} options={CONTEXT_SIZES.map(formatContextLabel)}
       active={ctxIdx} select={i=>w.chat.setContextSize(CONTEXT_SIZES[i]!)}/>}/>
-    <Row name={t("Long context")} detail={<Switch label={t("Long context")} options={strategyLabels}
-      active={Math.max(0, strategies.indexOf(w.chat.contextStrategy))} select={i=>w.chat.setContextStrategy(strategies[i]!)}/>}/>
     <Row name={t("Auto-unload VRAM")} detail={<Switch label={t("Auto-unload VRAM")}
       options={IDLE_UNLOAD_OPTIONS.map(m=>m===0?t("Off"):`${m}m`)}
       active={idleIdx} select={i=>void w.chat.setIdleUnloadMinutes(IDLE_UNLOAD_OPTIONS[i]!)}/>}/>
-    <Row name={t("Memory engine")} detail={<Switch label={t("Memory engine")}
-      options={MEMORY_ENGINES.map(m=>m.short)}
-      active={Math.max(0, MEMORY_ENGINES.findIndex(m=>m.id===w.chat.memoryEngine))}
-      select={i=>void w.chat.setMemoryEngine(MEMORY_ENGINES[i]!.id as MemoryEngineChoice)}/>}/>
     {nativeChat && <Row name="VRAM" detail={w.chat.runtimeStatus.loaded
       ? <button className="green" onClick={()=>void w.chat.unloadModel()}><Power/>{t("Unload VRAM")} ({w.chat.runtimeStatus.model})</button>
       : <span>{t("VRAM idle")}</span>}/>}
@@ -296,258 +270,63 @@ function Settings(w:PanelProps){
   </div>
 }
 
+const REMEMBERED_PREVIEW = 3;
+
+function RememberedProject({project,name,forget}:{project:MemoryProject;name:string;forget:()=>Promise<void>}){
+  const [all,showAll]=useState(false);
+  const [asking,ask]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const lines=all?project.remembered:project.remembered.slice(0,REMEMBERED_PREVIEW);
+  const older=project.remembered_count-project.remembered.length;
+  async function remove(){
+    setBusy(true);setError("");
+    try{ await forget(); }catch{ setBusy(false);setError(t("The memory was not deleted. Try again.")); }
+  }
+  return <article className="memory-project">
+    <header>
+      <h3 title={projectName(project.project_key)?project.project_key.replace(/^(folder|github):/,""):undefined}>{name}</h3>
+      <small>{project.chats===1?t("1 chat"):t("{n} chats",{n:project.chats})} · {shortDate(project.updated_at)}</small>
+      {!asking&&<button type="button" className="memory-forget" onClick={()=>ask(true)}><Trash2 size={14}/>{t("Delete memory")}</button>}
+    </header>
+    {asking&&<div className="sidebar-confirm-delete" role="alert">
+      <span>{t("Prism will forget what it learned here. Chats and files stay.")}</span>
+      <div>
+        <button type="button" className="danger" disabled={busy} onClick={()=>void remove()}>{t("Delete memory")}</button>
+        <button type="button" disabled={busy} onClick={()=>ask(false)}>{t("Cancel")}</button>
+      </div>
+    </div>}
+    {error&&<p role="alert">{error}</p>}
+    {project.goal&&<p className="memory-goal"><b>{t("Goal")}:</b> {project.goal}</p>}
+    {!!lines.length&&<ul>{lines.map((line,i)=><li key={`${line.at}-${i}`}>{line.text}</li>)}</ul>}
+    {project.remembered.length>REMEMBERED_PREVIEW&&<button type="button" className="memory-more" aria-expanded={all} onClick={()=>showAll(!all)}>
+      {all?t("Show less"):t("Show all ({n})",{n:project.remembered.length})}</button>}
+    {all&&older>0&&<p className="muted">{t("And {n} older ones.",{n:older})}</p>}
+  </article>
+}
+
 function BrainMemory(w:PanelProps){
-  const [index, select] = useState(0);
   const [filter, search] = useState("");
-  const [noteDraft, setNoteDraft] = useState("");
-  const names = sections();
   const refreshMemory = w.chat.refreshMemoryState;
+  useEffect(() => { void refreshMemory(); }, [refreshMemory]);
 
-  useEffect(() => {
-    if (nativeChat) {
-      void refreshMemory();
-    }
-  }, [refreshMemory]);
-
+  const projects = w.chat.rememberedProjects;
+  const nameOf = (project: MemoryProject) => projectName(project.project_key)
+    || w.chat.sessions.find(session => session.id === project.scope_id)?.title || t("Chat without a project");
   const query = filter.trim().toLowerCase();
-  const overview = w.chat.memoryOverviewState;
-  type MemoryRow = { id: string; sessionId: string; name: string; project: string; kind: string; updated: number };
-
-  const notesRows: MemoryRow[] = (() => {
-    const rows: MemoryRow[] = [];
-    const seen = new Set<string>();
-    const addUnique = (row: MemoryRow, dedupeKey: string) => {
-      if (!row.name.trim() || seen.has(dedupeKey)) return;
-      seen.add(dedupeKey);
-      rows.push(row);
-    };
-    for (const item of overview?.memories ?? []) {
-      const clean = item.content.replace(/\s+/g, " ").trim();
-      addUnique({
-        id: `mem:${item.id}`,
-        sessionId: item.session_id,
-        name: clean,
-        project: formatProjectKey(item.project_key),
-        kind: item.fact_key ? `fact:${item.fact_key}` : item.memory_type,
-        updated: toMillis(item.created_at),
-      }, `mem:${clean.toLowerCase().slice(0, 96)}`);
-    }
-    for (const turn of overview?.recent_turns ?? []) {
-      if (turn.role !== "user") continue;
-      const clean = turn.content.replace(/\s+/g, " ").trim();
-      addUnique({
-        id: `turn:${turn.id}`,
-        sessionId: turn.origin_session_id || turn.session_id,
-        name: clean,
-        project: formatProjectKey(turn.project_key),
-        kind: t("Chat"),
-        updated: toMillis(turn.created_at),
-      }, `turn:${clean.toLowerCase().slice(0, 96)}`);
-    }
-    for (const session of w.chat.sessions) {
-      session.messages
-        .filter(msg => msg.role === "user")
-        .forEach((msg, idx) => {
-          const clean = msg.content.replace(/\s+/g, " ").trim();
-          addUnique({
-            id: `local:${session.id}:${idx}`,
-            sessionId: session.id,
-            name: clean,
-            project: shortProject(session),
-            kind: session.modelName || t("Local chat"),
-            updated: session.updatedAt,
-          }, `turn:${clean.toLowerCase().slice(0, 96)}`);
-        });
-    }
-    return rows.sort((a, b) => b.updated - a.updated);
-  })();
-
-  const projectRows: MemoryRow[] = (() => {
-    const map = new Map<string, MemoryRow & { count: number; memCount: number }>();
-    for (const session of w.chat.sessions) {
-      const key = session.project ? `${session.project.kind}:${session.project.location}` : session.blenderUsed ? "blender" : `model:${session.modelName || "chat"}`;
-      const name = shortProject(session);
-      const project = session.project ? session.project.location : session.blenderUsed ? "Blender" : (session.modelName || t("Local chat"));
-      const existing = map.get(key);
-      if (!existing) {
-        map.set(key, { id: key, sessionId: session.id, name, project, kind: "1 chat", updated: session.updatedAt, count: 1, memCount: 0 });
-      } else {
-        existing.count++;
-        existing.kind = `${existing.count} chat`;
-        if (session.updatedAt > existing.updated) {
-          existing.updated = session.updatedAt;
-          existing.sessionId = session.id;
-        }
-      }
-    }
-    for (const ms of overview?.sessions ?? []) {
-      const key = ms.project_key || ms.session_id;
-      const updated = toMillis(ms.updated_at);
-      const existing = map.get(key);
-      const statsLabel = `${ms.turn_count} msg · ${ms.active_memories} mem`;
-      if (!existing) {
-        map.set(key, {
-          id: `sql:${ms.session_id}`,
-          sessionId: ms.session_id,
-          name: formatProjectKey(ms.project_key),
-          project: ms.project_key === "default" ? t("Local chat") : ms.project_key,
-          kind: statsLabel,
-          updated,
-          count: 1,
-          memCount: ms.active_memories,
-        });
-      } else {
-        existing.memCount += ms.active_memories;
-        existing.kind = `${existing.count} chat · ${existing.memCount} mem`;
-        if (updated > existing.updated) existing.updated = updated;
-      }
-    }
-    return [...map.values()].sort((a, b) => b.updated - a.updated);
-  })();
-
-  const decisionRows: MemoryRow[] = (() => {
-    const rows: MemoryRow[] = [];
-    const seen = new Set<string>();
-    const states = overview?.task_states ?? [];
-    for (const st of states) {
-      const proj = formatProjectKey(st.project_key);
-      const ts = toMillis(st.updated_at);
-      for (const d of st.decisions) {
-        const key = `dec:${st.project_key}:${d.key}:${d.value}:${d.status}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        rows.push({
-          id: key,
-          sessionId: st.session_id,
-          name: `${d.key} = ${d.value}`,
-          project: proj,
-          kind: d.status === "superseded" ? t("Superseded") : t("Decisions"),
-          updated: ts,
-        });
-      }
-      for (const c of st.active_constraints) {
-        const key = `con:${st.project_key}:${c.text}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        rows.push({
-          id: key,
-          sessionId: st.session_id,
-          name: c.text,
-          project: proj,
-          kind: t("Constraints"),
-          updated: ts,
-        });
-      }
-      if (st.current_goal) {
-        const key = `goal:${st.project_key}:${st.current_goal}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          rows.push({
-            id: key,
-            sessionId: st.session_id,
-            name: st.current_goal,
-            project: proj,
-            kind: t("Current goal"),
-            updated: ts,
-          });
-        }
-      }
-    }
-    for (const session of w.chat.sessions) {
-      rows.push({
-        id: `sess:${session.id}`,
-        sessionId: session.id,
-        name: session.title,
-        project: shortProject(session),
-        kind: `${session.messages.length} msg`,
-        updated: session.updatedAt,
-      });
-    }
-    return rows.sort((a, b) => b.updated - a.updated);
-  })();
-
-  const items = index === 0 ? notesRows : index === 1 ? projectRows : decisionRows;
-  const filtered = query ? items.filter(item =>
-    item.name.toLowerCase().includes(query) || item.project.toLowerCase().includes(query) || item.kind.toLowerCase().includes(query)
-  ) : items;
-
-  const inspectTask = w.chat.memoryInspectState?.task_state;
-  const hasInspectContent = !!(inspectTask && (
-    inspectTask.current_goal || inspectTask.active_constraints.length || inspectTask.decisions.length
-  ));
-  const fallbackOverviewTask = overview?.task_states.find(st =>
-    st.current_goal || st.active_constraints.length || st.decisions.length
-  ) ?? null;
-  const task = hasInspectContent ? inspectTask : fallbackOverviewTask;
-  const activeDecisions = task?.decisions.filter(d => d.status === "active") ?? [];
-  const supersededDecisions = task?.decisions.filter(d => d.status === "superseded") ?? [];
-  const activeConstraints = task?.active_constraints.filter(c => c.status === "active") ?? [];
+  const found = (projects ?? []).filter(project => !query || nameOf(project).toLowerCase().includes(query)
+    || project.goal.toLowerCase().includes(query) || project.remembered.some(line => line.text.toLowerCase().includes(query)));
 
   return <div className="terminal-list">
-    {nativeChat && <>
-      <Row name={t("Memory engine")} detail={<Switch label={t("Memory engine")}
-        options={MEMORY_ENGINES.map(m => m.short)}
-        active={Math.max(0, MEMORY_ENGINES.findIndex(m => m.id === w.chat.memoryEngine))}
-        select={i => void w.chat.setMemoryEngine(MEMORY_ENGINES[i]!.id as MemoryEngineChoice)}/>}/>
-      <form
-        className="project-create-form memory-note-form"
-        onSubmit={event => {
-          event.preventDefault();
-          const clean = noteDraft.trim();
-          if (!clean) return;
-          void w.chat.saveMemoryNote(clean).then(ok => {
-            if (ok) setNoteDraft("");
-          });
-        }}
-      >
-        <input
-          type="text"
-          value={noteDraft}
-          disabled={w.chat.memoryBusy || w.chat.memoryEngine === "off"}
-          placeholder={t("Save a persistent note to memory…")}
-          aria-label={t("Save a persistent note to memory…")}
-          onChange={event => setNoteDraft(event.target.value)}
-        />
-        <button type="submit" disabled={w.chat.memoryBusy || w.chat.memoryEngine === "off" || !noteDraft.trim()}>
-          <Plus size={14}/>{t("Save note")}
-        </button>
-      </form>
-      {task && <div className="memory-anchor-card">
-        <div className="pair tiny">
-          <strong>ACTIVE_TASK_STATE</strong>
-          <em>
-            epoch #{task.state_epoch} · T{task.last_turn_id}
-            {!hasInspectContent && fallbackOverviewTask ? ` · ${formatProjectKey(fallbackOverviewTask.project_key)}` : ""}
-            {hasInspectContent && w.chat.memoryInspectState?.is_project_scoped && ` · ${w.chat.memoryInspectState.linked_sessions_count ?? 1} chat`}
-            {w.chat.memoryInspectState?.neural_embedder_active && " · ONNX"}
-          </em>
-        </div>
-        {task.current_goal && <p><b>{t("Current goal")}:</b> {task.current_goal}</p>}
-        {activeConstraints.length > 0 && <p><b>{t("Constraints")}:</b> {activeConstraints.map(c => c.text).join(" · ")}</p>}
-        {activeDecisions.length > 0 && <p><b>{t("Decisions")}:</b> {activeDecisions.map(d => `${d.key}=${d.value}`).join(" · ")}</p>}
-        {supersededDecisions.length > 0 && <p className="muted"><b>{t("Superseded")}:</b> {supersededDecisions.map(d => `${d.key}=${d.value}`).join(" · ")}</p>}
-      </div>}
-    </>}
-    <Switch label={names.brain} active={index} select={select} options={[t("Notes"), t("Projects"), t("Decisions")]}/>
-    <div className="finder"><Search/><input type="text" placeholder={t("Search…")} aria-label={t("Search…")} value={filter} onChange={e=>search(e.target.value)}/>
-      {filter&&<button title={t("Clear")} onClick={()=>search("")}><X/></button>}</div>
-    <div className="columns">{[t("Name"),t("Project"),t("Type"),t("Updated")].map(name=><span key={name}>{name}</span>)}</div>
-    {filtered.length ? <div className="session-rows">
-      {filtered.map(item=><div key={item.id} className="session-row">
-        <button type="button" className="session-main" onClick={()=>{ if (item.sessionId) w.chat.openSession(item.sessionId); w.go("chat"); }}>
-          <span className="session-title memory-item-title" title={item.name}>{item.name}</span>
-          <span className="session-meta" title={item.project}>{item.project}</span>
-          <span className="session-meta">{item.kind}</span>
-          <span className="session-status">{shortDate(item.updated)}</span>
-        </button>
-      </div>)}
-    </div> : <p className="list-end">○ {filter?t("No matches."):t("No project memory is connected.")}</p>}
-    <div className="session-footer">
-      {nativeChat && <button type="button" className="green" disabled={w.chat.memoryBusy || w.chat.memoryEngine === "off"} onClick={()=>void w.chat.consolidateMemory()}>{t("Consolidate memory")}</button>}
-      {nativeChat && <button type="button" disabled={w.chat.memoryBusy} onClick={()=>void w.chat.refreshMemoryState()}><RefreshCw size={14}/>{t("Refresh")}</button>}
-      <button type="button" onClick={()=>w.go("graph")}>{t("Active memory graph")} <ArrowUpRight/></button>
-      <button type="button" onClick={()=>w.go("chat")}>{t("Open chat")} <ArrowUpRight/></button>
-    </div>
+    <p>{t("Prism remembers by itself what matters in each project and uses it when you need it. There is nothing to set up.")}</p>
+    {(projects?.length ?? 0) > 3 && <div className="finder"><Search/><input type="text" placeholder={t("Search…")} aria-label={t("Search…")} value={filter} onChange={e=>search(e.target.value)}/>
+      {filter&&<button title={t("Clear")} onClick={()=>search("")}><X/></button>}</div>}
+    {found.map(project => <RememberedProject key={project.scope_id} project={project} name={nameOf(project)}
+      forget={() => w.chat.forgetProject(project.scope_id)}/>)}
+    {!found.length && <p className="list-end">○ {query ? t("No matches.") : nativeChat && !projects ? t("Reading the memory…") : t("Nothing yet. Start a chat: what matters will appear here.")}</p>}
+    {!!projects?.length && <div className="session-footer">
+      <button type="button" onClick={()=>w.go("graph")}>{t("See the links")} <ArrowUpRight/></button>
+    </div>}
   </div>;
 }
 

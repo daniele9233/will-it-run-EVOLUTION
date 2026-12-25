@@ -1,5 +1,15 @@
 # Changelog
 
+## In lavorazione
+
+- **Una sola memoria, automatica.** Niente più scelta del motore, budget, strategia o note da gestire: Prism ricorda da solo le cose importanti di ogni progetto e le usa quando servono. La pagina **Memoria** elenca con parole normali che cosa ricorda e ha un solo comando, **Elimina memoria**, che cancella davvero quel progetto (anche dal disco) e lascia le chat. Tolti gli endpoint e i comandi per cambiare motore o modificare il grafo a mano.
+- **Mappa del codice (`prism_core/code_map.py`).** Prism conosce file, funzioni e chi le usa; l'agente la interroga con `find_code` e il **Grafo** mostra il progetto vero invece di dati dimostrativi. Su 12 domande su Prism, con Qwen4-35B-A3B, ragionamento spento e un limite di 25 passi: 11 risposte giuste con la mappa, 6 senza, nello stesso tempo e leggendo il 36% di testo in meno (una sola prova per domanda).
+- **Niente funzioni indovinate dal nome dei file (`file_claims.py`).** Se la risposta descrive codice che nessuno ha aperto, Prism mette davanti al modello ciò che quei file definiscono davvero e fa riscrivere la risposta.
+- **Memoria più pulita.** Un messaggio salvato due volte resta uno solo, le spiegazioni del modello non riempiono più il grafo di pezzi di frase, e date, preferenze e scelte dette in modo normale ("la consegna è il 15 gennaio") compaiono fra le cose ricordate. Al riavvio la chat ritrova subito la memoria del suo progetto.
+- **Si può cambiare idea con parole proprie.** "Abbiamo deciso di passare da PostgreSQL a MySQL", "meglio MySQL invece di PostgreSQL" o "porta aggiornata a 8443" sostituiscono davvero la scelta vecchia, anche dentro le regole già salvate. Per date e importi il modello sa quale frase è la più recente. Domande, ipotesi e frasi come "non usare MySQL" non cambiano nulla, e il modello non può annullare una scelta della persona.
+- **Rimosso Goldfish EGM**, con le rotte `/v1/egm/*` e il suo pannello.
+- **Installer Windows** per utente, con Python, librerie e `llama-server` (CPU e Vulkan) già dentro.
+
 ## v0.7.2 · 20 dicembre 2026
 
 - **Computer Use & Blender MCP sempre attivi e portabili su qualsiasi PC**. Rimossi i pulsanti/toggle di attivazione dalla Chat (`ChatProject.tsx`, `chat.ts`) con routing automatico dei tool in base all'intento e policy di sicurezza spostate in **Impostazioni**. Bridge loopback Blender MCP (`127.0.0.1:9876`, main-thread `bpy.app.timers`) integrato e discovery universale cross-platform (Windows Registry/Scoop/Steam, macOS, Linux) con fallback headless trasparente (`blender_headless.py`, `blender.rs`, `computer.rs`).

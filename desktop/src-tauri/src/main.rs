@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bundle;
 mod chat;
 mod memory;
 
@@ -89,11 +90,7 @@ fn main() {
             memory::memory_status,
             memory::memory_ingest,
             memory::memory_retrieve,
-            memory::memory_hot_swap,
-            memory::memory_consolidate,
-            memory::memory_inspect,
             memory::memory_graph_state,
-            memory::memory_graph_mutate,
             memory::memory_reflect,
             memory::core_request,
             memory::core_binary

@@ -25,7 +25,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from . import cad3d, computer_use, documents, file_copies, freecad_engine, pdf_export
+from . import cad3d, code_map, computer_use, documents, file_copies, freecad_engine, pdf_export
 from .file_search import SKIPPED_DIRS
 from .paths import redact_text
 
@@ -290,7 +290,7 @@ def classify_tool(
             once_per_target=dec.once_per_target,
         )
 
-    if t in ("list_dir", "read_file", "grep", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
+    if t in ("list_dir", "read_file", "grep", "find_code", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
         return ToolClassification(tool=t, risk="low", reason="Lettura in sola consultazione.", requires_approval=False)
 
     if t == "sculta_eval":
@@ -303,7 +303,7 @@ def classify_tool(
         return ToolClassification(tool=t, risk="low", reason="Generazione B-Rep con l'interfaccia geometrica di Prism Studio.", requires_approval=False)
 
     if t == "memory_remember":
-        return ToolClassification(tool=t, risk="low", reason="Salvataggio nota in Sistema D+.", requires_approval=False)
+        return ToolClassification(tool=t, risk="low", reason="Salvataggio di una nota nella memoria del progetto.", requires_approval=False)
 
     if t == "blender_execute":
         return ToolClassification(tool=t, risk="medium", reason="Esecuzione script Python su Scene.blend isolata.", requires_approval=False)
@@ -453,11 +453,12 @@ def get_openai_tool_schemas(
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a UTF-8 text file inside the workspace (supports offset for long files), or look at an image file if you can see images.",
+                "description": "Read a UTF-8 text file inside the workspace, or look at an image file if you can see images. For a long file give the line to start from.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "Relative path to the file."},
+                        "line": {"type": "integer", "description": "Line to start from, e.g. one given by find_code or grep."},
                         "offset": {"type": "integer", "description": "Character offset to continue reading."},
                     },
                     "required": ["path"],
@@ -494,6 +495,18 @@ def get_openai_tool_schemas(
                         "replace_all": {"type": "boolean", "description": "Replace every occurrence."},
                     },
                     "required": ["path", "old_string", "new_string"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "find_code",
+                "description": "Find where something is done in this project when you do not know the file: Prism already has a map of the code. Returns the best files with line numbers, who uses them and the code of the best matches. Use it first; if you need more, open the file with read_file at that line. Use grep only for exact text.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string", "description": "A few words in the language of the code (usually English), or a function name. E.g. 'validate login token'."}},
+                    "required": ["query"],
                 },
             },
         },
@@ -732,7 +745,7 @@ def get_openai_tool_schemas(
                     "type": "function",
                     "function": {
                         "name": "memory_recall",
-                        "description": "Search Sistema D+ permanent project memory for earlier decisions, constraints, code chunks, or graph relations.",
+                        "description": "Search what Prism remembers from earlier chats of this project: decisions, constraints, preferences. For the code itself use find_code.",
                         "parameters": {
                             "type": "object",
                             "properties": {"query": {"type": "string", "description": "What you want to recall."}},
@@ -744,7 +757,7 @@ def get_openai_tool_schemas(
                     "type": "function",
                     "function": {
                         "name": "memory_remember",
-                        "description": "Save a durable decision, constraint, or architectural note into Sistema D+ project memory.",
+                        "description": "Save a lasting decision, constraint or preference in the memory of this project.",
                         "parameters": {
                             "type": "object",
                             "properties": {"note": {"type": "string", "description": "Clear, self-contained fact or decision to store."}},
@@ -1170,11 +1183,27 @@ def execute_workspace_tool(
                 )
             text = target.read_text(encoding="utf-8", errors="replace")
             offset = max(0, int(args.get("offset") or 0))
+            line = int(args.get("line") or 0)
+            if line > 1 and not offset:
+                before = text.removesuffix("\n").split("\n")
+                if line > len(before):
+                    raise ValueError(f"'{args.get('path')}' ha {len(before)} righe.")
+                offset = sum(len(row) + 1 for row in before[: line - 1])
             chunk = text[offset : offset + MAX_OUTPUT]
             rest = len(text) - offset - len(chunk)
             if rest > 0:
                 chunk += f"\n... [altri {rest} caratteri: richiama read_file con offset={offset + len(chunk)}]"
             return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=redact_text(chunk), duration_ms=round((time.perf_counter() - t0) * 1000, 1))
+
+        if t == "find_code":
+            query = str(args.get("query") or "").strip()
+            if not query:
+                raise ValueError("Scrivi che cosa cercare.")
+            found = code_map.describe(code_map.for_project(workspace).search(query))
+            return ToolExecutionResult(
+                ok=True, tool=t, risk=cls.risk, output=_truncate(found or "Nessun file trovato: prova altre parole in inglese oppure grep."),
+                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            )
 
         if t == "grep":
             pattern = str(args.get("pattern") or "")

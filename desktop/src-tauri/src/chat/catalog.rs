@@ -165,11 +165,20 @@ pub fn model_directory(app: &AppHandle, directory: Option<&Path>) -> Result<Path
     if let Some(path) = portable_models_dir() {
         return Ok(path);
     }
-    let local_library = Path::new(r"D:\Models");
-    if cfg!(windows) && local_library.is_dir() {
-        return Ok(local_library.into());
+    let roaming = app.path().app_data_dir().map_err(|e| e.to_string())?.join("models");
+    let local = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("models");
+    Ok(library_folder(Path::new(if cfg!(windows) { r"D:\Models" } else { "" }), roaming, local))
+}
+
+/// The same local folder the Python engine downloads to: models weigh gigabytes and must not roam with the profile.
+fn library_folder(shared: &Path, roaming: PathBuf, local: PathBuf) -> PathBuf {
+    if shared.is_dir() {
+        shared.into()
+    } else if roaming.is_dir() {
+        roaming
+    } else {
+        local
     }
-    app.path().app_data_dir().map(|dir| dir.join("models")).map_err(|e| e.to_string())
 }
 
 fn portable_root() -> Option<PathBuf> {
@@ -953,6 +962,22 @@ mod tests {
         fs::write(&model_file, b"GGUF").unwrap();
         fs::write(&rt_file, b"bin").unwrap();
         assert_eq!(bundled_runtime_for_model(&model_file), Some(rt_file));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn models_go_to_the_local_folder_on_a_new_pc() {
+        let root = env::temp_dir().join(format!("prism-models-test-{}", uuid::Uuid::new_v4().simple()));
+        let (shared, roaming, local) = (root.join("shared"), root.join("roaming"), root.join("local"));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(library_folder(&shared, roaming.clone(), local.clone()), local);
+
+        // Models already downloaded by an older version stay where they are.
+        fs::create_dir_all(&roaming).unwrap();
+        assert_eq!(library_folder(&shared, roaming.clone(), local.clone()), roaming);
+
+        fs::create_dir_all(&shared).unwrap();
+        assert_eq!(library_folder(&shared, roaming, local), shared);
         let _ = fs::remove_dir_all(&root);
     }
 }

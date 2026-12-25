@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import blender_headless, cad3d, computer_use, egm, sculta_engine, studio3d
+from . import blender_headless, cad3d, computer_use, sculta_engine, studio3d
 from .agent import AgentOrchestrator, AgentRunResponse
 from .autotune import (
     AutoTuneCandidate,
@@ -160,8 +160,6 @@ class AgentTurnReq(BaseModel):
     enable_tools: bool = True
     include_blender: bool = False
     include_computer_use: bool = False
-    enable_egm: bool = False
-    egm_passes: int = 1
     visual_review: bool = False
     vision_capable: bool = False
     trust_session: bool = False
@@ -600,8 +598,6 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             enable_tools=req.enable_tools,
             include_blender=req.include_blender,
             include_computer_use=req.include_computer_use,
-            enable_egm=req.enable_egm,
-            egm_passes=req.egm_passes,
             visual_review=req.visual_review,
             vision_capable=req.vision_capable,
             trust_session=req.trust_session,
@@ -850,6 +846,5 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
     cad3d.mount(router)
     studio3d.mount(router, hardware=services.hardware, memory_pool=memory_pool)
     computer_use.mount(router, memory_pool=memory_pool)
-    egm.mount(router)
     app.include_router(router)
     return services

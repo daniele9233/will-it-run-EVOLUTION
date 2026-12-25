@@ -1,43 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Atlas, Cluster, Vertex } from "./atlas";
 import { coreRequest } from "./core";
-
-export type MemoryEngineId = "system_a" | "system_b" | "system_c" | "hybrid_bc";
-export type MemoryEngineChoice = MemoryEngineId | "off";
-
-export const MEMORY_ENGINES: Array<{ id: MemoryEngineChoice; short: string; label: string }> = [
-  { id: "hybrid_bc", short: "D+ · B+C", label: "Sistema D+ · Ibrido B+C (Neurale + Reranker + Reflection)" },
-  { id: "system_c", short: "C · Graph", label: "Sistema C · Active Graph (Graphify)" },
-  { id: "system_b", short: "B · Hybrid", label: "Sistema B · Hybrid RRF + Ebbinghaus" },
-  { id: "system_a", short: "A · VCM", label: "Sistema A · Virtual Context (OS)" },
-  { id: "off", short: "Off", label: "Off" },
-];
-
-export interface TaskConstraint {
-  id: string;
-  text: string;
-  status: "active" | "satisfied" | "superseded";
-  turn_id: number;
-  superseded_by?: string | null;
-}
-
-export interface TaskDecision {
-  key: string;
-  value: string;
-  status: "active" | "superseded";
-  turn_id: number;
-  previous_value?: string | null;
-}
-
-export interface ActiveTaskState {
-  current_goal: string;
-  active_constraints: TaskConstraint[];
-  decisions: TaskDecision[];
-  modified_entities: string[];
-  remaining_steps: string[];
-  state_epoch: number;
-  last_turn_id: number;
-}
+import { t } from "./i18n";
 
 export interface RetrievedItemTrace {
   item_id: string;
@@ -67,6 +31,8 @@ export interface GraphNodeSnapshot {
   superseded_by?: number | null;
   ppr_score: number;
   activation_role: "anchor" | "retrieved" | "active" | "superseded";
+  /** Folder of a source file; empty or missing for a memory. */
+  area?: string;
 }
 
 export interface GraphEdgeSnapshot {
@@ -90,7 +56,6 @@ export interface GraphEdgeSnapshot {
 export interface GraphActivationEvent {
   session_id: string;
   turn_id: number;
-  engine_id: MemoryEngineId;
   anchor_node_ids: number[];
   retrieved_node_ids: number[];
   active_node_ids: number[];
@@ -104,7 +69,6 @@ export interface GraphActivationEvent {
 }
 
 export interface MemoryContextBundle {
-  engine_id: MemoryEngineId;
   session_id: string;
   query: string;
   core_memory_text: string;
@@ -124,41 +88,10 @@ export interface MemoryContextBundle {
   debug_meta?: Record<string, unknown>;
 }
 
-export interface MemoryInspectState {
-  session_id: string;
-  chat_session_id?: string;
-  project_key?: string;
-  is_project_scoped?: boolean;
-  linked_sessions_count?: number;
-  active_engine: MemoryEngineId;
-  registered_engines: MemoryEngineId[];
-  neural_embedder?: string;
-  neural_embedder_active?: boolean;
-  state_epoch: number;
-  db_size_bytes: number;
-  task_state: ActiveTaskState;
-  write_queue_pending: number;
-  write_errors: string[];
-  reflection?: {
-    enabled: boolean;
-    llm_model: string;
-    runs: number;
-    facts_added: number;
-    triples_added: number;
-    conflicts_resolved: number;
-    last_latency_ms: number;
-  } | null;
-  engine_state: Record<string, unknown>;
-  last_graph_activation?: GraphActivationEvent | null;
-}
-
 export interface MemoryGraphOverlay {
   anchors: Set<number>;
   retrieved: Set<number>;
-  superseded: Set<number>;
   traversedEdges: Set<number>;
-  supersededEdges: Set<number>;
-  edgeLabels: Map<number, string>;
 }
 
 export interface ConvertedMemoryGraph {
@@ -169,55 +102,86 @@ export interface ConvertedMemoryGraph {
   idxByEntityId: Map<number, number>;
 }
 
-const ENTITY_TYPE_PALETTE: Record<string, { label: string; color: string }> = {
-  Goal: { label: "Goal", color: "#90c961" },
-  Decision: { label: "Decision", color: "#b59bdc" },
-  Tech: { label: "Tech", color: "#5bc0eb" },
-  Service: { label: "Service", color: "#d8a066" },
-  File: { label: "File", color: "#87bdde" },
-  Constraint: { label: "Constraint", color: "#e09bb6" },
-  Error: { label: "Error", color: "#e06c75" },
-  Config: { label: "Config", color: "#76c6b7" },
-  Concept: { label: "Concept", color: "#98a7dd" },
+const MEMORY_COLOR = "#90c961";
+const MEMORY_KINDS: Record<string, { label: () => string; color: string }> = {
+  Goal: { label: () => t("Goals"), color: MEMORY_COLOR },
+  Decision: { label: () => t("Decisions"), color: "#b59bdc" },
+  Tech: { label: () => t("Technologies"), color: "#5bc0eb" },
+  Service: { label: () => t("Services"), color: "#d8a066" },
+  File: { label: () => t("Files"), color: "#87bdde" },
+  Constraint: { label: () => t("Rules"), color: "#e09bb6" },
+  Error: { label: () => t("Problems"), color: "#e06c75" },
+  Config: { label: () => t("Settings"), color: "#76c6b7" },
 };
+const OTHER_KIND = { label: () => t("Topics"), color: "#98a7dd" };
+const FOLDER_COLORS = ["#5bc0eb", "#d8a066", "#b59bdc", "#76c6b7", "#e09bb6", "#87bdde", "#e06c75", "#d6c765", "#98a7dd"];
 
-/**
- * Convert a live GraphActivationEvent from Sistema C into an Atlas + MemoryGraphOverlay
- * directly renderable by Prism's hardware-accelerated 2D Canvas `constellation.ts` engine.
- */
-export function graphEventToAtlas(
-  event: GraphActivationEvent,
-  showSuperseded = true,
-): ConvertedMemoryGraph | null {
-  const filteredNodes = showSuperseded
-    ? event.nodes
-    : event.nodes.filter(n => n.status !== "superseded");
-  if (!filteredNodes.length) return null;
+/** What to call the folder, repository or chat a memory belongs to. Empty for a chat without a project. */
+export function projectName(projectKey: string): string {
+  if (!projectKey || projectKey === "default") return "";
+  if (projectKey.startsWith("github:")) return projectKey.slice("github:".length);
+  const folder = projectKey.replace(/^folder:/, "");
+  return folder.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? folder;
+}
 
-  const groupIndexByType = new Map<string, number>();
+type Source = { kind: string; location: string } | null;
+
+/** Chats of the same folder or repository share one memory; a chat without a project has its own.
+ *  The list of projects gives the path when the chat only carries the project's name. */
+export function sessionProjectKey(chat: { folder: string; project: Source }, projects: Array<{ name: string; source: Source }> = []): string {
+  const source = chat.project ?? projects.find(p => p.name === chat.folder)?.source;
+  if (source?.location) return `${source.kind}:${source.location}`;
+  return chat.folder && chat.folder !== "Generale" ? `folder:${chat.folder}` : "default";
+}
+
+export function relationLabel(relation: string): string {
+  if (relation === "USES" || relation.startsWith("USES_")) return t("uses");
+  if (relation === "REPLACED_BY") return t("replaced by");
+  if (relation === "NAMED") return t("is called");
+  if (relation === "MODIFIES") return t("changes");
+  if (relation === "MENTIONS") return t("mentions");
+  if (relation === "DEPENDS_ON") return t("depends on");
+  return t("linked to");
+}
+
+/** The memory calls the project and whoever writes "Project" and "User". */
+export function personalName(node: GraphNodeSnapshot): string {
+  if (node.entity_type !== "Goal") return node.label;
+  return node.label === "Project" ? t("This project") : node.label === "User" ? t("You") : node.label;
+}
+
+/** Turn the project graph into the shape the canvas draws. Facts replaced later are left out. */
+export function graphEventToAtlas(event: GraphActivationEvent): ConvertedMemoryGraph | null {
+  const current = event.nodes.filter(n => n.status !== "superseded").map(n => ({ ...n, label: personalName(n) }));
+  if (!current.length) return null;
+
+  const withCode = current.some(n => n.area);
+  const groupIndexes = new Map<string, number>();
   const groups: Cluster[] = [];
-  const getGroup = (etype: string): number => {
-    const existing = groupIndexByType.get(etype);
+  const getGroup = (snap: GraphNodeSnapshot): number => {
+    const kind = MEMORY_KINDS[snap.entity_type] ?? OTHER_KIND;
+    const key = snap.area ? `folder:${snap.area}` : withCode ? "memories" : kind.color;
+    const existing = groupIndexes.get(key);
     if (existing !== undefined) return existing;
-    const spec = ENTITY_TYPE_PALETTE[etype] ?? { label: etype, color: "#98a7dd" };
-    const idx = groups.length;
-    groups.push({ label: spec.label, color: spec.color });
-    groupIndexByType.set(etype, idx);
-    return idx;
+    const index = groups.length;
+    groups.push(snap.area
+      ? { label: snap.area === "…" ? t("Other folders") : snap.area, color: FOLDER_COLORS[[...groupIndexes.keys()].filter(k => k.startsWith("folder:")).length % FOLDER_COLORS.length]! }
+      : withCode ? { label: t("Memories"), color: MEMORY_COLOR } : { label: kind.label(), color: kind.color });
+    groupIndexes.set(key, index);
+    return index;
   };
 
-  // Pre-register groups and pick one level-0 hub per entity type for clean radial clustering
+  // One level-0 hub per group gives a clean radial layout
   const idxByEntityId = new Map<number, number>();
-  const firstOfType = new Set<string>();
+  const hubs = new Set<number>();
   const nodes: Vertex[] = [];
   const nodeByIdx: GraphNodeSnapshot[] = [];
 
   const anchors = new Set<number>();
   const retrieved = new Set<number>();
-  const superseded = new Set<number>();
 
   // Sort nodes so hubs/anchors/important nodes appear first per group
-  const sorted = [...filteredNodes].sort((a, b) =>
+  const sorted = [...current].sort((a, b) =>
     Number(b.activation_role === "anchor") - Number(a.activation_role === "anchor")
     || b.importance - a.importance
     || a.id - b.id,
@@ -225,9 +189,9 @@ export function graphEventToAtlas(
 
   for (const snap of sorted) {
     const id = nodes.length;
-    const group = getGroup(snap.entity_type);
-    const isHub = !firstOfType.has(snap.entity_type);
-    firstOfType.add(snap.entity_type);
+    const group = getGroup(snap);
+    const isHub = !hubs.has(group);
+    hubs.add(group);
     const level = isHub ? 0 : snap.activation_role === "anchor" || snap.activation_role === "retrieved" ? 1 : 2;
     idxByEntityId.set(snap.id, id);
     nodes.push({
@@ -240,9 +204,7 @@ export function graphEventToAtlas(
     });
     nodeByIdx.push(snap);
 
-    if (snap.status === "superseded" || snap.activation_role === "superseded") {
-      superseded.add(id);
-    } else if (snap.activation_role === "anchor") {
+    if (snap.activation_role === "anchor") {
       anchors.add(id);
     } else if (snap.activation_role === "retrieved") {
       retrieved.add(id);
@@ -252,12 +214,10 @@ export function graphEventToAtlas(
   const edges: [number, number][] = [];
   const edgesByIdx: GraphEdgeSnapshot[] = [];
   const traversedEdges = new Set<number>();
-  const supersededEdges = new Set<number>();
-  const edgeLabels = new Map<number, string>();
   const edgePairSeen = new Set<string>();
 
   for (const e of event.edges) {
-    if (!showSuperseded && e.status === "superseded") continue;
+    if (e.status === "superseded") continue;
     const u = idxByEntityId.get(e.source_id);
     const v = idxByEntityId.get(e.target_id);
     if (u === undefined || v === undefined || u === v) continue;
@@ -272,17 +232,12 @@ export function graphEventToAtlas(
     edgesByIdx.push(e);
     nodes[a]!.neighbors.push(b);
     nodes[b]!.neighbors.push(a);
-    edgeLabels.set(edgeIdx, e.relation_type);
-    if (e.status === "superseded") {
-      supersededEdges.add(edgeIdx);
-    } else if (e.traversed) {
-      traversedEdges.add(edgeIdx);
-    }
+    if (e.traversed) traversedEdges.add(edgeIdx);
   }
 
   return {
     atlas: { nodes, groups, edges },
-    overlay: { anchors, retrieved, superseded, traversedEdges, supersededEdges, edgeLabels },
+    overlay: { anchors, retrieved, traversedEdges },
     nodeByIdx,
     edgesByIdx,
     idxByEntityId,
@@ -296,9 +251,7 @@ export async function memoryRetrieve(params: {
   sessionId: string;
   projectKey?: string;
   query: string;
-  tokenBudget?: number;
   currentTurnId?: number;
-  engineId?: MemoryEngineId;
 }): Promise<MemoryContextBundle | null> {
   if (!isTauri()) return null;
   try {
@@ -307,9 +260,7 @@ export async function memoryRetrieve(params: {
         session_id: params.sessionId,
         project_key: params.projectKey ?? "default",
         query: params.query,
-        token_budget: params.tokenBudget ?? 1600,
         current_turn_id: params.currentTurnId ?? null,
-        engine_id: params.engineId ?? null,
       },
     });
   } catch {
@@ -345,45 +296,6 @@ export async function memoryIngestBackground(params: {
   }
 }
 
-export async function memoryHotSwap(
-  sessionId: string,
-  targetEngine: MemoryEngineId,
-  backfill = true,
-  projectKey = "default",
-): Promise<boolean> {
-  if (!isTauri()) return false;
-  try {
-    await invoke("memory_hot_swap", { sessionId, projectKey, targetEngine, backfill });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function memoryConsolidate(
-  sessionId: string,
-  projectKey = "default",
-): Promise<Record<string, unknown> | null> {
-  if (!isTauri()) return null;
-  try {
-    return await invoke<Record<string, unknown>>("memory_consolidate", { sessionId, projectKey });
-  } catch {
-    return null;
-  }
-}
-
-export async function memoryInspect(
-  sessionId: string,
-  projectKey = "default",
-): Promise<MemoryInspectState | null> {
-  if (!isTauri()) return null;
-  try {
-    return await invoke<MemoryInspectState>("memory_inspect", { sessionId, projectKey });
-  } catch {
-    return null;
-  }
-}
-
 export async function memoryGraphState(
   sessionId: string,
   projectKey = "default",
@@ -396,88 +308,26 @@ export async function memoryGraphState(
   }
 }
 
-export interface MemoryOverviewSession {
-  session_id: string;
+export interface MemoryProject {
+  scope_id: string;
   project_key: string;
-  active_engine: string;
-  state_epoch: number;
-  turn_count: number;
-  active_memories: number;
-  active_entities: number;
+  chats: number;
   updated_at: number;
+  goal: string;
+  remembered_count: number;
+  remembered: Array<{ text: string; at: number }>;
 }
 
-export interface MemoryOverviewTurn {
-  id: number;
-  session_id: string;
-  origin_session_id: string;
-  project_key: string;
-  turn_id: number;
-  role: "user" | "assistant" | "system" | "tool";
-  content: string;
-  created_at: number;
-}
-
-export interface MemoryOverviewItem {
-  id: number;
-  session_id: string;
-  project_key: string;
-  memory_type: "episodic" | "semantic";
-  fact_key?: string | null;
-  content: string;
-  importance: number;
-  status: string;
-  source_turn_id: number;
-  created_at: number;
-}
-
-export interface MemoryOverviewTaskState {
-  session_id: string;
-  project_key: string;
-  state_epoch: number;
-  last_turn_id: number;
-  current_goal: string;
-  active_constraints: TaskConstraint[];
-  decisions: TaskDecision[];
-  updated_at: number;
-}
-
-export interface MemoryOverviewState {
-  sessions: MemoryOverviewSession[];
-  recent_turns: MemoryOverviewTurn[];
-  memories: MemoryOverviewItem[];
-  task_states: MemoryOverviewTaskState[];
-  latest_graph?: GraphActivationEvent | null;
-}
-
-export async function memoryOverview(limitTurns = 80, limitItems = 80): Promise<MemoryOverviewState | null> {
+/** Every project Prism remembers, and the chats that must not be imported again. */
+export async function memoryProjects(): Promise<{ projects: MemoryProject[]; known_chats: string[] } | null> {
   if (!isTauri()) return null;
   try {
-    return await coreRequest<MemoryOverviewState>(
-      "GET",
-      `/v1/memory/overview?limit_turns=${limitTurns}&limit_items=${limitItems}`,
-    );
+    return await coreRequest("GET", "/v1/memory/projects");
   } catch {
     return null;
   }
 }
 
-export async function memoryGraphMutate(
-  sessionId: string,
-  entityId: number,
-  action: "deprecate" | "restore",
-  projectKey = "default",
-): Promise<GraphActivationEvent | null> {
-  if (!isTauri()) return null;
-  try {
-    const res = await invoke<{ ok: boolean; graph: GraphActivationEvent }>("memory_graph_mutate", {
-      sessionId,
-      projectKey,
-      entityId,
-      action,
-    });
-    return res.graph ?? null;
-  } catch {
-    return null;
-  }
+export async function memoryForget(scopeId: string): Promise<void> {
+  if (isTauri()) await coreRequest("DELETE", `/v1/memory/projects/${encodeURIComponent(scopeId)}`);
 }

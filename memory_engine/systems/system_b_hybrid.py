@@ -248,6 +248,8 @@ class HybridEpisodicSemanticSystem(BaseMemorySystem):
         t0 = time.perf_counter()
         self.storage.ensure_session(self.session_id)
         ext = self.extractor.extract(content, role=role)
+        if role == "assistant":
+            self.task_manager.keep_settled(self.task_manager.load(self.session_id), ext)
         toks = self.budget_manager.counter.count(content)
 
         # 1. Update canonical ACTIVE_TASK_STATE
@@ -532,7 +534,9 @@ class HybridEpisodicSemanticSystem(BaseMemorySystem):
 
             # Surgical per-slot anti-leakage guard: strip ONLY sentences mentioning a superseded
             # slot value without its replacement (preserving unrelated active facts in the same turn!).
-            if not include_sup and stale_slot_pairs and not (row["memory_type"] == "semantic" and row["fact_key"]):
+            # A rule naming the old choice stays in ACTIVE_TASK_STATE, where it is brought up to date.
+            keyed_fact = row["memory_type"] == "semantic" and row["fact_key"] and not row["fact_key"].startswith("constraint:")
+            if not include_sup and stale_slot_pairs and not keyed_fact:
                 cleaned = strip_stale_sentences(raw_content, stale_slot_pairs)
                 if cleaned is None:
                     continue

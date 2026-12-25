@@ -211,7 +211,14 @@ CREATE TABLE IF NOT EXISTS retrieval_traces (
     created_at       REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_traces_sess ON retrieval_traces(session_id, id DESC);
+
+-- Chats whose memory the person deleted: the app must not import them again.
+CREATE TABLE IF NOT EXISTS forgotten_chats (
+    chat_id TEXT PRIMARY KEY
+);
 """
+
+REMEMBERED_IMPORTANCE = 0.6
 
 _FTS_TERM_RE = re.compile(r"[A-Za-z0-9_./:-À-ÖØ-öø-ÿ]{2,}", re.UNICODE)
 
@@ -248,6 +255,7 @@ class MemoryStorage:
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON;")
             self._conn.execute("PRAGMA busy_timeout = 5000;")
+            self._conn.execute("PRAGMA secure_delete = ON;")  # deleted memories leave no readable trace in the file
             if self.db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL;")
                 self._conn.execute("PRAGMA synchronous = NORMAL;")
@@ -617,6 +625,74 @@ class MemoryStorage:
                 """
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def list_projects(self, *, limit_remembered: int = 40) -> list[dict[str, Any]]:
+        """What Prism remembers of each project, in the person's own words, newest project first."""
+        with self._lock:
+            scopes = self._conn.execute(
+                """
+                SELECT s.session_id, s.project_key, MAX(r.created_at) AS updated_at,
+                       COUNT(DISTINCT r.origin_session_id) AS chats
+                FROM memory_sessions s JOIN raw_turns r ON r.session_id = s.session_id
+                GROUP BY s.session_id ORDER BY updated_at DESC
+                """
+            ).fetchall()
+            projects = []
+            for scope in scopes:
+                rows = self._conn.execute(
+                    """
+                    SELECT r.content, r.created_at, r.turn_id,
+                           -- a turn whose every fact was replaced later is history, not something still remembered
+                           (COUNT(m.fact_key) = 0 OR SUM(m.fact_key IS NOT NULL AND m.status = 'active') > 0) AS still_true
+                    FROM raw_turns r
+                    LEFT JOIN memory_items m ON m.session_id = r.session_id AND m.source_turn_id = r.turn_id
+                    WHERE r.session_id = ? AND r.role = 'user'
+                    GROUP BY r.id
+                    HAVING COALESCE(MAX(CASE WHEN m.content LIKE '[T% user]%' THEN m.importance END), 1.0) >= ?
+                    ORDER BY r.created_at DESC, r.id DESC
+                    """,
+                    (scope["session_id"], REMEMBERED_IMPORTANCE),
+                ).fetchall()
+                state = self.load_latest_task_state(scope["session_id"])
+                rules = {rule.turn_id for rule in state.active_constraints if rule.status == "active"}
+                rows = [row for row in rows if row["still_true"] or row["turn_id"] in rules]
+                projects.append(
+                    {
+                        "scope_id": scope["session_id"],
+                        "project_key": scope["project_key"],
+                        "chats": int(scope["chats"]),
+                        "updated_at": float(scope["updated_at"]),
+                        "goal": state.current_goal,
+                        "remembered_count": len(rows),
+                        "remembered": [
+                            {"text": " ".join(state.up_to_date(row["content"]).split())[:300], "at": float(row["created_at"])}
+                            for row in rows[:limit_remembered]
+                        ],
+                    }
+                )
+        return projects
+
+    def known_chats(self) -> list[str]:
+        """Chats already in memory, plus those the person asked to forget."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT origin_session_id AS chat_id FROM raw_turns UNION SELECT chat_id FROM forgotten_chats"
+            ).fetchall()
+        return [row["chat_id"] for row in rows if row["chat_id"]]
+
+    def forget_scope(self, scope_id: str) -> bool:
+        """Delete everything remembered of one project (or of one chat without a project)."""
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO forgotten_chats SELECT DISTINCT origin_session_id FROM raw_turns WHERE session_id = ?",
+                (scope_id,),
+            )
+            self._conn.execute("DELETE FROM memory_fts WHERE session_id = ?", (scope_id,))
+            deleted = self._conn.execute("DELETE FROM memory_sessions WHERE session_id = ?", (scope_id,)).rowcount
+            self._conn.execute("INSERT INTO memory_fts(memory_fts) VALUES('optimize')")
+            self._conn.commit()
+        self.checkpoint_wal()
+        return deleted > 0
 
     def get_overview(self, *, limit_turns: int = 80, limit_items: int = 80) -> dict[str, Any]:
         """Return cross-session persisted turns, memory items, task states, and latest graph scope."""

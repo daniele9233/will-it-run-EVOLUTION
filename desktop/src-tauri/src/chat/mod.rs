@@ -6,7 +6,7 @@ pub mod computer;
 pub mod github;
 pub mod project;
 
-pub(crate) use self::catalog::{configured_model_libraries, portable_models_dir};
+pub(crate) use self::catalog::{configured_model_libraries, model_directory};
 
 use std::{
     path::{Path, PathBuf},

@@ -278,6 +278,25 @@ GENERIC_ALIAS_TO_SLOT: dict[str, str] = {
     "broker": "tech:queue",
 }
 
+# What a person expects to be remembered even when it is not about code: dates, preferences, choices, who is who.
+_DATE = r"(?:\d{1,2}[/.]\d{1,2}|\d{1,2}(?:st|nd|rd|th)? (?:gen|feb|mar|apr|mag|giu|lug|ago|set|ott|nov|dic|jan|may|jun|jul|aug|sep|oct|dec)\w*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w* \d{1,2})"
+_LASTING_RE = re.compile(
+    rf"\b(?:consegna|scadenza|scade|lancio|deadline|due|launch|entro|by)\b.*\b{_DATE}"
+    r"|\b(?:non )?(?:preferisco|preferiamo|mi piacciono|mi piace|i prefer|we prefer|i like)\b"
+    r"|\b(?:sempre|mai|always|never)\b"
+    r"|\bbudget\b[^?]*\d"
+    r"|\b(?:abbiamo|ho) (?:deciso|scelto|stabilito)\b|\b(?:we|i)(?: have|'ve)? (?:decided|chosen|chose)\b"
+    r"|\b(?:vogliamo|voglio|dobbiamo) (?:creare|costruire|realizzare|sviluppare|aprire|lanciare)\b|\bwe (?:want|need) to (?:build|create|launch)\b"
+    r"|\b(?:mi chiamo|my name is|si occupa d\w+|is responsible for|takes care of)\b"
+    r"|\b(?:il|la|the|our|nostro|nostra|mio|mia|my) (?:budget|azienda|cliente|company|client|customer)\b[^?]*\b(?:e|is|si chiama|vende|vuole|sells|wants)\b"
+)
+
+
+def _states_something_lasting(prose: str) -> bool:
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", strip_accents(prose.lower()))
+    return any(_LASTING_RE.search(sentence) for sentence in sentences if not sentence.rstrip().endswith("?"))
+
+
 _FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:py|rs|ts|tsx|js|jsx|sql|toml|yaml|yml|json|md|css|html|go|cpp|c|h|sh|ps1|cmd))\b"
 )
@@ -336,8 +355,40 @@ _TRANSITION_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 # Direct adoption patterns: "usiamo SQLite", "adottiamo FastAPI", "passiamo a PostgreSQL"
+# The same change as people really say it. Only the person can say it, and only about technologies Prism knows.
+_OLD, _NEW, _NOT = r"(?P<old>[A-Za-z0-9_.+#-]*\w)", r"(?P<new>[A-Za-z0-9_.+#-]*\w)", r"(?<!\bnon )(?<!\bnot )(?<!n't )"
+_SPOKEN_CHANGES: tuple[re.Pattern[str], ...] = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"{_NOT}\b(?:pass|migr|spost|cambi|switch|mov)\w*\s+(?:\w+\s+){{0,3}}?(?:da|from)\s+{_OLD}\s+(?:a|ad|su|verso|to)\s+{_NEW}",
+    rf"{_NOT}\b(?:sostitu|rimpiazz|replac)\w*\s+{_OLD}\s+(?:con|with|by)\s+{_NEW}",
+    rf"\b{_NEW}\s+(?:invece\s+di|al\s+posto\s+di|anzich[eé]|instead\s+of|rather\s+than)\s+{_OLD}",
+    rf"\b(?:invece\s+di|al\s+posto\s+di|instead\s+of)\s+{_OLD},?\s+(?:\w+\s+){{1,2}}{_NEW}",
+    rf"\b(?:lasciamo|lascia|abbandoniamo|abbandona|togliamo|togli|basta|drop)\s+(?:perdere\s+|stare\s+|con\s+)?{_OLD}\W+(?:\w+\s+){{1,3}}{_NEW}",
+    rf"\b(?:non\s+us\w+\s+pi[uù]|no\s+longer\s+us\w+)\s+{_OLD}\W+(?:\w+\s+){{1,3}}{_NEW}",
+    rf"{_NOT}\b(?:pass|migr|andiamo|andare|cambi|switch|mov)\w*\s+(?:(?:il|la|the|tutto)\s+)?(?:\w+\s+)?(?:a|ad|su|in|con|to)\s+{_NEW}",
+    rf"{_NOT}\b(?:voglio|vogliamo|preferisco|preferiamo|meglio|mettiamo|scelgo|deciso\s+(?:di|per)|scelto|(?:i|we)\s+want|decided\s+on)\s+(?:di\s+)?(?:usare\s+|to\s+use\s+)?{_NEW}",
+    rf"\b(?:il|la|the|nostro|nostra|our)\s+(?P<what>\w+)\s+(?:è|sarà|diventa|is|will\s+be)\s+{_NEW}",
+))
+_UNDECIDED_RE = re.compile(r"\b(?:forse|magari|potremmo|potrei|potresti|sarebbe|conver\w+|se|maybe|perhaps|might|could|whether|if)\b", re.IGNORECASE)
+
+
+_REFUSED_RE = re.compile(r"\b(?:non|not|never|mai|don't|evita(?:re)?|avoid)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
+
+
+def _spoken_changes(sentence: str) -> list[tuple[str, str]]:
+    """(before, after) for each choice changed in this sentence; before is empty when the person does not name it."""
+    changes = []
+    if not _UNDECIDED_RE.search(sentence):
+        for match in (found for pattern in _SPOKEN_CHANGES for found in pattern.finditer(sentence)):
+            said = match.groupdict()
+            new, old = lookup_tech_slot(said["new"]), lookup_tech_slot(said.get("old") or "")
+            if new is None or (said.get("what") and GENERIC_ALIAS_TO_SLOT.get(said["what"].lower()) != new[0]):
+                continue
+            changes.append((old[1] if old and old[0] == new[0] else "", new[1]))
+    return changes
+
+
 _ADOPT_RE = re.compile(
-    r"\b(?:usiamo|utilizziamo|adottiamo|scegliamo|useremo|passiamo\s+a|migriamo\s+a|abbiamo\s+scelto|confermo|we\s+use|let'?s\s+use|using|adopt(?:ing)?|switch(?:ing)?\s+to|chosen|standardize\s+on)\s+(?:il\s+|la\s+|lo\s+|the\s+)?([A-Za-z0-9_.+#-]+(?:\s+[A-Za-z0-9_.+#-]+){0,2})",
+    r"(?<!\bnon )(?<!\bnot )(?<!n't )\b(?:usiamo|utilizziamo|adottiamo|scegliamo|useremo|passiamo\s+a|migriamo\s+a|abbiamo\s+scelto|confermo|we\s+use|let'?s\s+use|using|adopt(?:ing)?|switch(?:ing)?\s+to|chosen|standardize\s+on)\s+(?:il\s+|la\s+|lo\s+|the\s+)?([A-Za-z0-9_.+#-]+(?:\s+[A-Za-z0-9_.+#-]+){0,2})",
     re.IGNORECASE,
 )
 
@@ -467,7 +518,11 @@ _FQDN_RE = re.compile(
 
 # Config/parameter decision patterns: "porta 8443", "budget di 2048 token", "timeout a 30s"
 _CONFIG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("config:port", re.compile(r"\b(?:porta|port)\s*(?:=|:|su|on|a|to|is|è)?\s*(\d{2,5})\b", re.IGNORECASE)),
+    ("config:port", re.compile(
+        r"\b(?:porta|port)\s*(?:(?:aggiornata|cambiata|spostata|passa|diventa|ora|adesso|now|is|è|changed|moved|updated)\s+){0,2}"
+        r"(?:(?:da|from)\s+\d{2,5}\s+)?(?:=|:|su|on|a|to|is|è|in\s+(?=\d{4}))?\s*(\d{2,5})\b",
+        re.IGNORECASE,
+    )),
     ("config:token_budget", re.compile(r"\b(?:token[_\s-]?budget|budget(?:\s+di)?\s+token)\s*(?:=|:|di|a|to|is|è)?\s*(\d{3,6})\b", re.IGNORECASE)),
     ("config:timeout", re.compile(r"\btimeout\s*(?:=|:|a|di|to|is|è)?\s*(\d+\s*(?:ms|s|sec|secondi|seconds|min|m))\b", re.IGNORECASE)),
     ("config:max_latency", re.compile(r"\blatenza\s+massima\s*(?:=|:|di|a|è|<|<=)?\s*(\d+\s*ms)\b", re.IGNORECASE)),
@@ -482,7 +537,7 @@ _RELATION_PATTERNS: tuple[tuple[str, bool, re.Pattern[str]], ...] = (
         "DEPENDS_ON",
         False,
         re.compile(
-            rf"{_ENTITY_PHRASE}\s+(?:dipende\s+da|dipendono\s+da|richiede|necessita\s+di|depends\s+on|requires|relies\s+on)\s+{_ENTITY_PHRASE}",
+            rf"{_ENTITY_PHRASE}\s+(?:dipend(?:e|ono)\s+da(?:l|llo|lla|i|gli|lle|ll['’])?|richiede|necessita\s+di|depends\s+on|requires|relies\s+on)\s+{_ENTITY_PHRASE}",
             re.IGNORECASE,
         ),
     ),
@@ -593,7 +648,7 @@ _DIGRESSION_HINTS: tuple[str, ...] = (
 
 
 _TRAILING_CLAUSE_RE = re.compile(
-    r"\s+(?:per|nel|nella|nello|nei|negli|nelle|su|sul|sulla|sullo|sui|sugli|sulle|con|senza|tramite|mediante|durante|quando|dove|che|poich[eé]|perch[eé]|allo\s+scopo|in|on|at|for|with|from|to|by|via|during|because|which|that|while|when|where|as|so)\b.*$",
+    r"\s+(?:per|nel|nella|nello|nei|negli|nelle|su|sul|sulla|sullo|sui|sugli|sulle|con|senza|tramite|mediante|durante|quando|dove|che|poich[eé]|perch[eé]|allo\s+scopo|come|in|on|at|for|with|from|to|by|via|during|because|which|that|while|when|where|as|so)\b.*$",
     re.IGNORECASE,
 )
 
@@ -669,7 +724,12 @@ def _is_valid_entity(name: str) -> bool:
         return False
     if all(w in _BAD_ENTITY_WORDS or len(w) <= 1 for w in words):
         return False
-    return True
+    return not (len(words) > 1 and words[0].endswith("mente"))
+
+
+def _is_a_name(phrase: str) -> bool:
+    """AuthGateway, token_vault, api.example.com, PostgreSQL: something with a name of its own, not a piece of a sentence."""
+    return lookup_tech_slot(phrase) is not None or bool(re.search(r"[A-Z0-9]|\w[_./-]\w", phrase) and len(phrase.split()) <= 3)
 
 
 # ---------------------------------------------------------------------------
@@ -1070,7 +1130,8 @@ class DualPathExtractor:
                         res.goal_update = gvm.group(1).strip(" .")
 
             # 2. Constraints extraction (skip superseding transition sentences so old tech isn't pinned as a constraint)
-            is_transition_sentence = any(pat.search(s_clean) for pat in _TRANSITION_PATTERNS)
+            spoken = _spoken_changes(s_clean) if role == "user" and not s_is_question else []
+            is_transition_sentence = bool(spoken) or any(pat.search(s_clean) for pat in _TRANSITION_PATTERNS)
             if not s_is_question and not is_transition_sentence:
                 cm = _CONSTRAINT_RE.search(s_clean)
                 if cm:
@@ -1100,61 +1161,61 @@ class DualPathExtractor:
             # 4. Explicit Superseding Transitions (highest precision!)
             transition_matched_targets: set[str] = set()
             if not s_is_question:
-                for pat in _TRANSITION_PATTERNS:
-                    for tm in pat.finditer(s_clean):
-                        old_raw = clean_entity_phrase(tm.group(1))
-                        new_raw = clean_entity_phrase(tm.group(2))
-                        if not old_raw or not new_raw or old_raw.lower() == new_raw.lower():
-                            continue
-                        old_tech = lookup_tech_slot(old_raw)
-                        new_tech = lookup_tech_slot(new_raw)
-                        slot_key = (
-                            (new_tech[0] if new_tech else None)
-                            or (old_tech[0] if old_tech else None)
-                            or f"choice:{strip_accents(old_raw.lower()).replace(' ', '_')}"
-                        )
-                        old_disp = old_tech[1] if old_tech else old_raw
-                        new_disp = new_tech[1] if new_tech else new_raw
-                        transition_matched_targets.add(new_disp.lower())
-                        transition_matched_targets.add(old_disp.lower())
-                        add_decision(
-                            ExtractedDecision(
-                                fact_key=slot_key,
-                                subject="Project",
-                                predicate=SLOT_RELATIONS.get(slot_key, "USES"),
-                                value=new_disp,
-                                replaces_value=old_disp,
-                                confidence=0.96,
-                                evidence=s_clean,
-                            )
-                        )
-                        rel_name = SLOT_RELATIONS.get(slot_key, "USES")
-                        add_triple(
-                            "Project",
-                            rel_name,
-                            new_disp,
-                            src_type="Goal",
-                            tgt_type="Tech" if new_tech else None,
-                            is_functional=True,
-                            replaces_target=old_disp,
+                strict = [tm.group(1, 2) for pat in _TRANSITION_PATTERNS for tm in pat.finditer(s_clean)]
+                for before, after in [change for change in spoken if change[0]] or strict:
+                    old_raw = clean_entity_phrase(before)
+                    new_raw = clean_entity_phrase(after)
+                    if not old_raw or not new_raw or old_raw.lower() == new_raw.lower():
+                        continue
+                    old_tech = lookup_tech_slot(old_raw)
+                    new_tech = lookup_tech_slot(new_raw)
+                    slot_key = (
+                        (new_tech[0] if new_tech else None)
+                        or (old_tech[0] if old_tech else None)
+                        or f"choice:{strip_accents(old_raw.lower()).replace(' ', '_')}"
+                    )
+                    old_disp = old_tech[1] if old_tech else old_raw
+                    new_disp = new_tech[1] if new_tech else new_raw
+                    transition_matched_targets.add(new_disp.lower())
+                    transition_matched_targets.add(old_disp.lower())
+                    add_decision(
+                        ExtractedDecision(
+                            fact_key=slot_key,
+                            subject="Project",
+                            predicate=SLOT_RELATIONS.get(slot_key, "USES"),
+                            value=new_disp,
+                            replaces_value=old_disp,
                             confidence=0.96,
                             evidence=s_clean,
                         )
-                        add_triple(
-                            old_disp,
-                            "REPLACED_BY",
-                            new_disp,
-                            src_type="Tech" if old_tech else None,
-                            tgt_type="Tech" if new_tech else None,
-                            is_functional=True,
-                            confidence=0.96,
-                            evidence=s_clean,
-                        )
+                    )
+                    rel_name = SLOT_RELATIONS.get(slot_key, "USES")
+                    add_triple(
+                        "Project",
+                        rel_name,
+                        new_disp,
+                        src_type="Goal",
+                        tgt_type="Tech" if new_tech else None,
+                        is_functional=True,
+                        replaces_target=old_disp,
+                        confidence=0.96,
+                        evidence=s_clean,
+                    )
+                    add_triple(
+                        old_disp,
+                        "REPLACED_BY",
+                        new_disp,
+                        src_type="Tech" if old_tech else None,
+                        tgt_type="Tech" if new_tech else None,
+                        is_functional=True,
+                        confidence=0.96,
+                        evidence=s_clean,
+                    )
 
             # 5. Direct Technology/Architecture Adoption ("usiamo SQLite", "passiamo a PostgreSQL")
             if not s_is_question:
-                for am in _ADOPT_RE.finditer(s_clean):
-                    cand_raw = clean_entity_phrase(am.group(1))
+                for adopted in [*(am.group(1) for am in _ADOPT_RE.finditer(s_clean)), *(after for before, after in spoken if not before)]:
+                    cand_raw = clean_entity_phrase(adopted)
                     if not cand_raw:
                         continue
                     tech = lookup_tech_slot(cand_raw)
@@ -1218,6 +1279,8 @@ class DualPathExtractor:
             if not s_is_question:
                 for cfg_key, cfg_pat in _CONFIG_PATTERNS:
                     for cm in cfg_pat.finditer(s_clean):
+                        if _REFUSED_RE.search(s_clean[: cm.start()]):
+                            continue
                         val = cm.group(1).strip()
                         add_decision(
                             ExtractedDecision(
@@ -1282,6 +1345,8 @@ class DualPathExtractor:
                         tgt_raw = clean_entity_phrase(rm.group(2))
                         if not _is_valid_entity(src_raw) or not _is_valid_entity(tgt_raw):
                             continue
+                        if role == "assistant" and not (_is_a_name(src_raw) and _is_a_name(tgt_raw)):
+                            continue  # its explanations are full of verbs that link nothing
                         # Avoid swallowing full transition phrases already captured cleanly
                         if any(k in src_raw.lower() for k in ("passiamo", "sostituiamo", "migriamo", "abbandoniamo")):
                             continue
@@ -1330,6 +1395,8 @@ class DualPathExtractor:
             score = min(score, 0.48)
         if role == "assistant" and not res.decisions and not res.triples and not res.modified_files:
             score *= 0.78
+        if role == "user" and _states_something_lasting(prose_text):
+            score = max(score, 0.62)
         res.importance = round(max(0.12, min(1.0, score)), 3)
         return res
 

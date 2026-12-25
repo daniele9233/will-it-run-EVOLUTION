@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { graphEventToAtlas, type GraphActivationEvent } from "./memory";
+import { t } from "./i18n";
+import { graphEventToAtlas, projectName, relationLabel, sessionProjectKey, type GraphActivationEvent } from "./memory";
 
 const sampleEvent: GraphActivationEvent = {
   session_id: "s1",
   turn_id: 12,
-  engine_id: "system_c",
   anchor_node_ids: [1],
   retrieved_node_ids: [2],
   active_node_ids: [1, 2],
@@ -45,25 +45,83 @@ const sampleEvent: GraphActivationEvent = {
   ],
 };
 
-describe("Graphify active memory atlas conversion", () => {
-  it("maps anchors, retrieved, superseded nodes and traversed edges cleanly", () => {
-    const res = graphEventToAtlas(sampleEvent, true);
-    expect(res).not.toBeNull();
-    expect(res!.atlas.nodes).toHaveLength(3);
-    expect(res!.atlas.edges).toHaveLength(2);
-    expect(res!.overlay.anchors.size).toBe(1);
-    expect(res!.overlay.retrieved.size).toBe(1);
-    expect(res!.overlay.superseded.size).toBe(1);
-    expect(res!.overlay.traversedEdges.size).toBe(1);
-    expect(res!.overlay.supersededEdges.size).toBe(1);
+const code = (id: number, path: string, area: string) => ({
+  id, canonical_name: path, label: path.split("/").at(-1)!, entity_type: "Code", area,
+  aliases: [], summary: "vat_for", status: "active" as const, importance: 0.5, access_count: 0,
+  first_turn_id: 0, last_turn_id: 0, valid_from: 0, ppr_score: 0, activation_role: "active" as const,
+});
+
+describe("project graph", () => {
+  it("lights up what the last answer used", () => {
+    const res = graphEventToAtlas(sampleEvent)!;
+    expect(res.nodeByIdx.map(n => n.label)).toEqual(["AuthGateway", "PostgreSQL"]);
+    expect([...res.overlay.anchors, ...res.overlay.retrieved].map(i => res.nodeByIdx[i]!.label)).toEqual(["AuthGateway", "PostgreSQL"]);
+    expect(res.overlay.traversedEdges.size).toBe(1);
   });
 
-  it("hides superseded nodes and edges when showSuperseded is false", () => {
-    const res = graphEventToAtlas(sampleEvent, false);
-    expect(res).not.toBeNull();
-    expect(res!.atlas.nodes).toHaveLength(2);
-    expect(res!.atlas.edges).toHaveLength(1);
-    expect(res!.overlay.superseded.size).toBe(0);
-    expect(res!.overlay.supersededEdges.size).toBe(0);
+  it("leaves out facts that were replaced later", () => {
+    const res = graphEventToAtlas(sampleEvent)!;
+    expect(res.atlas.nodes.some(n => n.label === "SQLite")).toBe(false);
+    expect(res.atlas.edges).toHaveLength(1);
+  });
+
+  it("groups the code by folder, apart from the memories", () => {
+    const event: GraphActivationEvent = {
+      ...sampleEvent,
+      nodes: [...sampleEvent.nodes, code(-1, "shop/cart.py", "shop"), code(-2, "shop/tax.py", "shop"), code(-3, "web/api.ts", "web")],
+      edges: [...sampleEvent.edges, { ...sampleEvent.edges[0]!, id: -1, source_id: -1, target_id: -2, relation_type: "USES", evidence_text: "vat_for", traversed: false }],
+    };
+    const res = graphEventToAtlas(event)!;
+    const groupOf = (label: string) => res.atlas.groups[res.atlas.nodes.find(n => n.label === label)!.group]!.label;
+    expect(groupOf("cart.py")).toBe("shop");
+    expect(groupOf("tax.py")).toBe("shop");
+    expect(groupOf("api.ts")).toBe("web");
+    expect(groupOf("PostgreSQL")).not.toBe("shop");
+    const colors = res.atlas.groups.map(g => g.color);
+    expect(new Set(colors).size).toBe(colors.length);
+    expect(res.idxByEntityId.get(-2)).toBe(res.atlas.nodes.find(n => n.label === "tax.py")!.id);
+  });
+
+  it("is empty when there is nothing to show", () => {
+    expect(graphEventToAtlas({ ...sampleEvent, nodes: [], edges: [] })).toBeNull();
+    expect(graphEventToAtlas({ ...sampleEvent, nodes: [sampleEvent.nodes[2]!], edges: [] })).toBeNull();
+  });
+});
+
+describe("words a person understands", () => {
+  it("calls the person and the project by their names in the graph", () => {
+    const own = (id: number, name: string) => ({ ...sampleEvent.nodes[0]!, id, canonical_name: name.toLowerCase(), label: name, entity_type: "Goal" });
+    const labels = graphEventToAtlas({ ...sampleEvent, nodes: [own(1, "Project"), own(2, "User"), { ...own(3, "User"), entity_type: "Tech" }] })!.nodeByIdx.map(n => n.label);
+    expect(labels).toEqual([t("This project"), t("You"), "User"]);
+  });
+
+  it("names a project like its folder", () => {
+    expect(projectName("folder:D:\\Lavoro\\negozio\\")).toBe("negozio");
+    expect(projectName("folder:/home/ada/blog")).toBe("blog");
+    expect(projectName("folder:Blender")).toBe("Blender");
+    expect(projectName("github:ada/blog")).toBe("ada/blog");
+    expect(projectName("default")).toBe("");
+  });
+
+  it("never shows a relation as a code", () => {
+    for (const relation of ["USES", "USES_DATABASE", "REPLACED_BY", "NAMED", "MODIFIES", "MENTIONS", "DEPENDS_ON", "SOMETHING_NEW"]) {
+      expect(relationLabel(relation)).not.toMatch(/[A-Z]{2}|_/);
+    }
+  });
+
+  it("finds the memory a chat belongs to", () => {
+    const chat = { folder: "", project: null };
+    expect(sessionProjectKey(chat)).toBe("default");
+    expect(sessionProjectKey({ ...chat, folder: "Generale" })).toBe("default");
+    expect(sessionProjectKey({ ...chat, folder: "Blender" })).toBe("folder:Blender");
+    expect(sessionProjectKey({ folder: "negozio", project: { kind: "folder", location: "D:\\negozio" } })).toBe("folder:D:\\negozio");
+  });
+
+  it("knows the folder of a project even before the project is loaded", () => {
+    const projects = [{ name: "negozio", source: { kind: "folder", location: "D:\\negozio" } }, { name: "Idee", source: null }];
+    expect(sessionProjectKey({ folder: "negozio", project: null }, projects)).toBe("folder:D:\\negozio");
+    expect(sessionProjectKey({ folder: "Idee", project: null }, projects)).toBe("folder:Idee");
+    expect(sessionProjectKey({ folder: "", project: null }, projects)).toBe("default");
+    expect(sessionProjectKey({ folder: "negozio", project: { kind: "folder", location: "E:\\altro" } }, projects)).toBe("folder:E:\\altro");
   });
 });

@@ -86,6 +86,7 @@ impl MemorySidecar {
         if let Some(env_root) = env::var_os("PRISM_MEMORY_ROOT").map(PathBuf::from) {
             candidates.push(env_root);
         }
+        candidates.extend(crate::bundle::engine(app));
         if let Ok(cwd) = env::current_dir() {
             candidates.push(cwd.clone());
             for anc in cwd.ancestors().take(4) {
@@ -157,9 +158,10 @@ impl MemorySidecar {
         let db_path = Self::resolve_db_path(app, &root);
         let port = Self::free_port()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
-        let python_bin = env::var("PRISM_PYTHON")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        let chosen_python = env::var("PRISM_PYTHON").ok().filter(|s| !s.trim().is_empty());
+        let bundled_python = crate::bundle::python(app).filter(|_| chosen_python.is_none());
+        let python_bin = chosen_python
+            .or_else(|| bundled_python.as_ref().map(|path| path.to_string_lossy().to_string()))
             .or_else(|| {
                 app.path().app_local_data_dir().ok().and_then(|dir| {
                     let cand = if cfg!(windows) {
@@ -192,6 +194,13 @@ impl MemorySidecar {
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
+        if let Some(python) = &bundled_python {
+            // Libraries of another Python on this PC must not get into the bundled one.
+            cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH").env("PYTHONNOUSERSITE", "1");
+            if let Some(path) = crate::bundle::path_with_python(python, env::var_os("PATH")) {
+                cmd.env("PATH", path);
+            }
+        }
 
         if env::var_os("PRISM_CAD_DATA_DIR").is_none() && env::var_os("PRISM_DATA_DIR").is_none() {
             if let Ok(local_dir) = app.path().app_local_data_dir() {
@@ -208,10 +217,10 @@ impl MemorySidecar {
             cmd.env("PRISM_MODEL_LIBRARIES", serde_json::to_string(libraries).map_err(|e| e.to_string())?);
         }
         if env::var_os("PRISM_MODELS_DIR").is_none() {
-            let primary = model_libraries.map(|libraries| libraries.primary).or_else(crate::chat::portable_models_dir);
-            if let Some(models) = primary {
-                cmd.env("PRISM_MODELS_DIR", models);
-            }
+            // One folder for the catalog and the downloads: the engine ignores one that does not exist yet.
+            let models = crate::chat::model_directory(app, None)?;
+            fs::create_dir_all(&models).map_err(|e| e.to_string())?;
+            cmd.env("PRISM_MODELS_DIR", models);
         }
         let child = cmd
             .spawn()
@@ -513,61 +522,6 @@ pub async fn memory_retrieve(app: AppHandle, state: State<'_, MemorySidecar>, pa
 }
 
 #[tauri::command]
-pub async fn memory_hot_swap(
-    app: AppHandle,
-    state: State<'_, MemorySidecar>,
-    session_id: String,
-    project_key: Option<String>,
-    target_engine: String,
-    backfill: Option<bool>,
-) -> Result<Value, String> {
-    state
-        .post_json(
-            &app,
-            "/v1/memory/hot_swap",
-            json!({
-                "session_id": session_id,
-                "project_key": project_key.unwrap_or_else(|| "default".into()),
-                "target_engine": target_engine,
-                "backfill": backfill.unwrap_or(true),
-            }),
-        )
-        .await
-}
-
-#[tauri::command]
-pub async fn memory_consolidate(
-    app: AppHandle,
-    state: State<'_, MemorySidecar>,
-    session_id: String,
-    project_key: Option<String>,
-) -> Result<Value, String> {
-    state
-        .post_json(
-            &app,
-            "/v1/memory/consolidate",
-            json!({
-                "session_id": session_id,
-                "project_key": project_key.unwrap_or_else(|| "default".into()),
-            }),
-        )
-        .await
-}
-
-#[tauri::command]
-pub async fn memory_inspect(
-    app: AppHandle,
-    state: State<'_, MemorySidecar>,
-    session_id: String,
-    project_key: Option<String>,
-) -> Result<Value, String> {
-    let pk = project_key.unwrap_or_else(|| "default".into());
-    state
-        .get_json(&app, "/v1/memory/inspect", &[("session_id", &session_id), ("project_key", &pk)])
-        .await
-}
-
-#[tauri::command]
 pub async fn memory_graph_state(
     app: AppHandle,
     state: State<'_, MemorySidecar>,
@@ -577,29 +531,6 @@ pub async fn memory_graph_state(
     let pk = project_key.unwrap_or_else(|| "default".into());
     state
         .get_json(&app, "/v1/memory/graph", &[("session_id", &session_id), ("project_key", &pk)])
-        .await
-}
-
-#[tauri::command]
-pub async fn memory_graph_mutate(
-    app: AppHandle,
-    state: State<'_, MemorySidecar>,
-    session_id: String,
-    project_key: Option<String>,
-    entity_id: i64,
-    action: String,
-) -> Result<Value, String> {
-    state
-        .post_json(
-            &app,
-            "/v1/memory/graph/mutate",
-            json!({
-                "session_id": session_id,
-                "project_key": project_key.unwrap_or_else(|| "default".into()),
-                "entity_id": entity_id,
-                "action": action,
-            }),
-        )
         .await
 }
 

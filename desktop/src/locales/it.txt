@@ -64,7 +64,9 @@ Search nodes… ||| Cerca nodi…
 Matches ||| Risultati
 Selected node ||| Nodo selezionato
 Center node ||| Centra nodo
-{n} links ||| {n} legami
+{n} links ||| {n} collegamenti
+1 link ||| 1 collegamento
+This project ||| Questo progetto
 Neighbors ||| Vicini
 Path ||| Percorso
 Shortest path ||| Percorso più breve
@@ -74,7 +76,6 @@ No path in the visible groups. ||| Nessun percorso nei gruppi visibili.
 Connected nodes ||| Nodi collegati
 Show all ||| Mostra tutti
 Show less ||| Mostra meno
-Communities ||| Comunità
 Drag nodes or the map. Scroll to zoom. ||| Trascina un nodo o la mappa. Usa la rotella per lo zoom.
 Zoom out ||| Riduci
 Zoom in ||| Ingrandisci
@@ -82,7 +83,7 @@ Fit map ||| Adatta mappa
 Interactive project graph ||| Grafo interattivo del progetto
 Demo ||| Demo
 Nodes ||| Nodi
-Links ||| Legami
+Links ||| Collegamenti
 Groups ||| Gruppi
 Project graph ||| Grafo del progetto
 Sample project ||| Progetto di esempio
@@ -296,17 +297,11 @@ Event ||| Evento
 No events to display. ||| Nessun evento da mostrare.
 Open ||| Aperte
 Archived ||| Archiviate
-Project ||| Progetto
 Date ||| Data
 Status ||| Stato
 No sessions to display. ||| Nessuna sessione da mostrare.
 Projects ||| Progetti
-Notes ||| Note
 Decisions ||| Decisioni
-Name ||| Nome
-Type ||| Tipo
-Updated ||| Aggiornamento
-No project memory is connected. ||| Nessuna memoria di progetto collegata.
 Processor ||| Processore
 Cores ||| Core
 Threads ||| Thread
@@ -389,6 +384,7 @@ No repositories found. ||| Nessun repository trovato.
 partial list ||| elenco parziale
 Remove project context ||| Rimuovi contesto progetto
 No GGUF models found. Use the folder icon to find your models. ||| Nessun modello GGUF. Usa l'icona della cartella per scegliere i modelli.
+Choose a model to download ||| Scegli un modello da scaricare
 
 Chat history ||| Cronologia chat
 Saved chats ||| Chat salvate
@@ -409,10 +405,6 @@ Context window ||| Finestra di contesto
 System prompt ||| Prompt di sistema
 Unload VRAM ||| Scarica VRAM
 External server ||| Server esterno
-Long context ||| Contesto lungo
-Truncation ||| Troncamento
-Sliding window ||| Finestra scorrevole
-Auto-summarize ||| Riassunto automatico
 Auto-unload VRAM ||| Auto-unload VRAM
 Search chats, tags and messages ||| Cerca chat, tag e messaggi
 Add tag ||| Aggiungi tag
@@ -460,20 +452,6 @@ Show in Explorer ||| Mostra in Explorer
 Delete project ||| Elimina cartella progetto
 Remove project from Prism? ||| Eliminare il progetto e le sue chat da Prism?
 
-Memory engine ||| Motore di memoria
-Active memory ||| Memoria attiva
-Consolidate memory ||| Consolida memoria
-Anchor ||| Ancora
-Retrieved ||| Recuperati
-Superseded ||| Superati
-Accesses ||| Accessi
-Aliases ||| Alias
-Deprecate node ||| Depreca nodo
-Relations ||| Relazioni
-Active memory graph ||| Grafo memoria attiva
-Current goal ||| Obiettivo corrente
-Constraints ||| Vincoli
-Refresh ||| Aggiorna
 Power ||| Potenza
 Bandwidth ||| Banda passante
 Used ||| Usata
@@ -643,7 +621,6 @@ Vision Critic review ||| Revisione Vision Critic
 Applying Vision Critic fix ||| Applicazione correzione Vision Critic
 Rigging & Memory ||| Rigging e Memoria
 Auto-Rig + FBX ||| Auto-Rig + FBX
-Sistema D+ Memory ||| Memoria Sistema D+
 Toggle skeleton bone overlay ||| Mostra/nascondi scheletro e ossa
 Skeleton ||| Scheletro
 Animation clip ||| Clip animazione
@@ -682,18 +659,8 @@ Stop browser ||| Ferma browser
 Isolated CDP browser stopped. ||| Browser CDP isolato arrestato.
 Desktop UIA snapshot ||| Snapshot Desktop UIA
 Compact Action Tree (0 VRAM) ||| Action Tree compatto (0 VRAM)
-Goldfish EGM ||| Goldfish EGM
 Agent reasoning ||| Ragionamento agente
 The agent thinks before each step: more accurate, but slower. ||| L'agente ragiona prima di ogni passo: più preciso, ma più lento.
-Elephant-Goldfish Mode: ON ||| Modalità Elephant-Goldfish: ON
-Elephant-Goldfish Mode: OFF ||| Modalità Elephant-Goldfish: OFF
-Goldfish review passes ||| Passaggi revisione Goldfish
-1 Goldfish pass (Spec Audit) ||| 1 passaggio Goldfish (Audit Specifica)
-2 Goldfish passes (Spec + Security/Edge) ||| 2 passaggi Goldfish (Specifica + Sicurezza/Edge)
-Audit Doc/Code Drift ||| Audit Drift Doc/Codice
-Drift detected: {count} findings. ||| Drift rilevato: {count} segnalazioni.
-No doc-vs-code drift detected. ||| Nessun drift doc/codice rilevato.
-Workspace aligned: {routes} routes, {ipc} IPC commands. ||| Workspace allineato: {routes} rotte, {ipc} comandi IPC.
 Unexpected view error ||| Errore imprevisto nella vista
 Reload view ||| Ricarica vista
 Back to Home ||| Torna alla Home
@@ -723,8 +690,42 @@ Allowed domains updated. ||| Domini consentiti aggiornati.
 Save ||| Salva
 Focus Lock ||| Blocco finestra (Focus Lock)
 Refresh windows ||| Aggiorna finestre
-Save a persistent note to memory… ||| Salva una nota persistente in memoria…
-Save note ||| Salva nota
 Open previs .mp4 ||| Apri previs .mp4
 Open storyboard ||| Apri storyboard
 Camera .json ||| Camera .json
+Goals ||| Obiettivi
+Technologies ||| Tecnologie
+Services ||| Servizi
+Files ||| File
+Rules ||| Regole
+Problems ||| Problemi
+Topics ||| Argomenti
+Memories ||| Ricordi
+Other folders ||| Altre cartelle
+uses ||| usa
+replaced by ||| sostituito da
+is called ||| si chiama
+changes ||| modifica
+mentions ||| cita
+depends on ||| dipende da
+linked to ||| collegato a
+Memory on ||| Memoria attiva
+Memory used ||| Memoria usata
+See what Prism remembers ||| Guarda cosa ricorda Prism
+Prism remembers by itself what matters in each project and uses it when you need it. There is nothing to set up. ||| Prism ricorda da solo le cose importanti di ogni progetto e le usa quando servono. Non devi impostare niente.
+Chat without a project ||| Chat senza progetto
+1 chat ||| 1 chat
+{n} chats ||| {n} chat
+Goal ||| Obiettivo
+Delete memory ||| Elimina memoria
+Prism will forget what it learned here. Chats and files stay. ||| Prism dimenticherà quello che ha imparato qui. Le chat e i file restano.
+The memory was not deleted. Try again. ||| La memoria non è stata eliminata. Riprova.
+Show all ({n}) ||| Mostra tutto ({n})
+And {n} older ones. ||| E altri {n} più vecchi.
+Reading the memory… ||| Leggo la memoria…
+Nothing yet. Start a chat: what matters will appear here. ||| Ancora niente. Inizia una chat: le cose importanti compariranno qui.
+See the links ||| Guarda i collegamenti
+Contains ||| Contiene
+Used in the last answer ||| Usati nell'ultima risposta
+Prism draws this map by itself: it links what you decide in chat with the files of the project. ||| Prism disegna questa mappa da solo: collega quello che decidi in chat con i file del progetto.
+Nothing to show yet. Open a project folder in chat and its map appears here. ||| Ancora niente da mostrare. Apri una cartella di progetto in chat e la sua mappa comparirà qui.

@@ -1,4 +1,4 @@
-"""Finds the files an answer talks about as read although no tool opened them, so that Prism can have them read for real."""
+"""Finds the files an answer talks about as read, or whose functions it guesses, although no tool opened them, so that Prism can have them read for real."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .file_search import project_files
+
+CHECK = "[Controllo di Prism]"
 
 _NAME_RE = re.compile(r"(?<![\w/\\.-])(?:[\w.-]+[/\\])*[\w-][\w.-]*\.[A-Za-z]\w{0,7}\b")
 _SENTENCE_RE = re.compile(r"(?<=[.;!?])\s+|\n+")
@@ -24,6 +26,16 @@ _CLAIMED_RE = re.compile(
     re.IGNORECASE,
 )
 _DENIED_RE = re.compile(r"\b(?:non|senza|mai|evita\s+di|don['’]?t|do\s+not|did\s+not|didn['’]?t|haven['’]?t|never|without|not)\s+(?:\w+\s+)?$", re.IGNORECASE)
+# "`make_tables`", "`Storage(path)`" or "make_tables()": a name taken from the code.
+_SYMBOL_RE = re.compile(r"`([A-Za-z_]\w+)(?:\([^`]*\))?`|\b([A-Za-z_]\w+)\(\)")
+_MEMORY_RE = re.compile(r"\[HYBRID_BC_MEMORY\].*?(?:\[/HYBRID_BC_MEMORY\]|\Z)", re.DOTALL)
+_SAID_RE = re.compile(r"\[T\d+ user\].*?(?=\n- |\n\[|\Z)", re.DOTALL)
+_FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+_HANDS_OFF_RE = re.compile(
+    r"\ba\s+memoria\b|\b(?:non|senza)\s+(?:\w+\s+)?(?:legg|apri|cerc|guard|controll|consult)\w*|\b(?:without|don['’]?t|do\s+not)\s+(?:read|open|look|search|check)\w*",
+    re.IGNORECASE,
+)
+_SHOWN_RE = re.compile(r"^--- (.+):\d+ ---$", re.MULTILINE)
 _READERS = frozenset({"read_file", "grep", "edit_file", "write_file"})
 # A script or a command may read anything, and its text does not always say what.
 _ANYTHING = frozenset({"run_python", "powershell", "run_tests", "git"})
@@ -55,21 +67,39 @@ def opened(steps: Iterable[Any]) -> set[str] | None:
         if step.tool in _READERS:
             told = json.dumps(step.arguments, ensure_ascii=False) + (step.output if step.tool == "grep" else "")
             names.update(re.split(r"[/\\]", name)[-1].lower() for name in _NAME_RE.findall(told))
+        if step.tool == "find_code":
+            names.update(path.rsplit("/", 1)[-1].lower() for path in _SHOWN_RE.findall(step.output))
     return names
 
 
+def _guessed(request: str, answer: str, steps: list[Any], messages: list[dict[str, Any]]) -> list[str]:
+    """File names of an answer that also names functions nobody has shown to the model, when it has not looked at any code."""
+    if any(step.status == "executed" and (step.tool == "find_code" or step.tool in _READERS) for step in steps) or _HANDS_OFF_RE.search(request):
+        return []
+    prose = _FENCE_RE.sub("", answer)
+    symbols = {match[1] or match[2] for match in _SYMBOL_RE.finditer(prose)}
+    # What the model said itself proves nothing, so of the memory only the words of the person count.
+    shown = "\n".join(
+        _MEMORY_RE.sub(lambda memory: "\n".join(_SAID_RE.findall(memory[0])), m["content"] if isinstance(m.get("content"), str) else json.dumps(m.get("content"), ensure_ascii=False))
+        for m in messages if m.get("role") != "assistant"
+    )
+    return names_in(prose) if any(not re.search(rf"\b{symbol}\b", shown) for symbol in symbols) else []
+
+
 def unread(request: str, answer: str, steps: list[Any], earlier: set[str], messages: list[dict[str, Any]], workspace: Path) -> list[str]:
-    """Project files that the person asked to read, or that the answer says it read, and that nobody opened."""
+    """Project files that the person asked to read, that the answer says it read or whose functions it guesses, and that nobody opened."""
     now = opened(steps)
     if now is None:
         return []
     wanted = [name for name in _named(request, _ASKED_RE) if re.split(r"[/\\]", name)[-1].lower() not in now]
     wanted += [name for name in _named(answer, _CLAIMED_RE) if re.split(r"[/\\]", name)[-1].lower() not in now | earlier]
+    # The outline Prism sends with its check tells what a file defines: that is not having read it.
+    sent = json.dumps([m for m in messages if not str(m.get("content")).startswith(CHECK)], ensure_ascii=False)
+    wanted += [name for name in _guessed(request, answer, steps, messages) if re.split(r"[/\\]", name)[-1].lower() not in earlier]
     if not wanted:
         return []
     files = {path.relative_to(workspace).as_posix().lower(): path for path in islice(project_files(workspace), _MAX_PROJECT_FILES)}
     found: dict[str, None] = {}
-    sent = json.dumps(messages, ensure_ascii=False)
     for name in wanted:
         tail = name.replace("\\", "/").lower().removeprefix("./")
         path = next((path for rel, path in files.items() if rel == tail or rel.endswith(f"/{tail}")), None)

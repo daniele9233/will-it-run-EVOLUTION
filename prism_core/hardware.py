@@ -296,7 +296,13 @@ _WIN_CIM_SCRIPT = r"""
 $os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, LoadPercentage
 $mem = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Speed, ConfiguredClockSpeed, SMBIOSMemoryType)
-$gpus = @(Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, DriverVersion)
+# AdapterRAM stops at 4 GB: the exact size is the one the driver writes in the registry.
+$sizes = @{}
+Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction SilentlyContinue | ForEach-Object {
+  $size = $_.'HardwareInformation.qwMemorySize'
+  if ($_.DriverDesc -and $size) { $sizes[$_.DriverDesc] = [int64]$size }
+}
+$gpus = @(Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, DriverVersion, @{ Name = 'MemorySize'; Expression = { $sizes[$_.Name] } })
 $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID, VolumeName, Size, FreeSpace)
 $media = @{}
 try {
@@ -516,7 +522,7 @@ class HardwareService:
             vendor, backend, is_igpu = vendor_from_name(cname)
             if vendor == "nvidia" and gpus:
                 continue
-            vram_mb = round(float(cg.get("AdapterRAM") or 0) / (1024 * 1024), 1)
+            vram_mb = round(float(cg.get("MemorySize") or cg.get("AdapterRAM") or 0) / (1024 * 1024), 1)
             gpus.append(
                 GpuInfo(
                     index=len(gpus),

@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from memory_engine.extractor import repair_and_parse_json
 
-from . import blender_headless, bob_engine, computer_use, documents, egm, file_claims, pdf_export, sculta_engine
+from . import blender_headless, bob_engine, code_map, computer_use, documents, file_claims, pdf_export, sculta_engine
 from .agent_stream import completion_error, read_completion
 from .cloud import CloudProviderId, CloudVault
 from .file_search import project_files
@@ -106,7 +106,6 @@ class AgentRunResponse(BaseModel):
     decode_tps: float | None = None
     cost_usd: float = 0.0
     visual_review_passes: int = 0
-    egm_report: dict[str, Any] | None = None
     error: str | None = None
 
 
@@ -167,7 +166,6 @@ class _SavedAgentRun:
         self.deletions: dict[str, bool] = {}  # files of the current reply already approved or refused together
         self.unfinished: dict[Path, tuple[int, int]] = {}  # files cut off by the length limit, as they were left
         self.visual_review_passes = 0
-        self.egm_report: dict[str, Any] | None = None
         self.created_at = time.time()
         # The message with the person's request: it always stays word for word, whatever gets summarised.
         self.request = next((m for m in reversed(messages) if m.get("role") == "user"), None)
@@ -936,7 +934,7 @@ class AgentOrchestrator:
                 arguments=args,
                 risk="low",
                 status="executed",
-                output=f"Salvato nella memoria persistente Sistema D+ (T{next_t}).",
+                output="Salvato nella memoria del progetto.",
                 duration_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
 
@@ -994,6 +992,11 @@ class AgentOrchestrator:
             return []
         request = run.user_request.rsplit("[USER_QUERY]\n", 1)[-1]
         return file_claims.unread(request, answer, run.steps, self._opened.get(run.session_id, set()), run.messages, run.workspace)
+
+    @staticmethod
+    def _real_content(run: _SavedAgentRun, paths: list[str]) -> str:
+        outline = redact_text(code_map.for_project(run.workspace).outline(paths))
+        return f"Ecco che cosa definiscono davvero, con il numero di riga:\n\n{outline}\n\n" if outline else ""
 
     def _continue_loop(self, run: _SavedAgentRun) -> AgentRunResponse:
         valid_names = {t["function"]["name"] for t in run.tools}
@@ -1114,8 +1117,11 @@ class AgentOrchestrator:
                     names = ", ".join(unread)
                     run.messages.append({"role": "assistant", "content": content})
                     run.messages.append({"role": "user", "content": (
-                        f"[Controllo di Prism] In questa richiesta nessuno strumento ha aperto {names}: quello che ne hai scritto non viene dal file. "
-                        "Aprilo adesso con read_file (a blocchi con offset, se è lungo) e poi scrivi di nuovo la risposta completa, solo con ciò che contiene davvero."
+                        f"{file_claims.CHECK} In questa richiesta nessuno strumento ha aperto {names}: quello che ne hai scritto non viene dal file. "
+                        f"{self._real_content(run, unread)}"
+                        "Per il codice completo usa find_code, oppure read_file (a blocchi con offset, se è lungo). "
+                        "Poi rispondi di nuovo, per intero e solo con ciò che c'è davvero, a questa richiesta:\n"
+                        + run.user_request.rsplit("[USER_QUERY]\n", 1)[-1].strip()
                     )})
                     continue
                 final_answer = self._save_requested_documents(run, clean_answer)
@@ -1123,7 +1129,7 @@ class AgentOrchestrator:
                     final_answer += "\n\nAttenzione: la risposta è incompleta, il modello si è interrotto più volte. Scrivi «continua» e riprendo da qui."
                     final_answer = final_answer.strip()
                 if unread:
-                    final_answer += f"\n\nAttenzione: in questa richiesta {', '.join(unread)} non è stato aperto. Quello che la risposta ne dice va verificato."
+                    final_answer += f"\n\nAttenzione: la risposta parla di {', '.join(unread)} senza averne letto il codice. Quello che ne dice va verificato."
                 for path, left in run.unfinished.items():
                     if _file_mark(path) == left:
                         final_answer += (
@@ -1145,7 +1151,6 @@ class AgentOrchestrator:
                     completion_tokens=run.completion_tokens,
                     cost_usd=round(run.cost_usd, 6),
                     visual_review_passes=run.visual_review_passes,
-                    egm_report=run.egm_report,
                 )
 
             assistant: dict[str, Any] = {"role": "assistant", "content": content, "tool_calls": [
@@ -1465,8 +1470,6 @@ class AgentOrchestrator:
         enable_tools: bool = True,
         include_blender: bool = False,
         include_computer_use: bool = False,
-        enable_egm: bool = False,
-        egm_passes: int = 1,
         visual_review: bool = False,
         vision_capable: bool = False,
         trust_session: bool = False,
@@ -1526,7 +1529,9 @@ class AgentOrchestrator:
                 "(oppure usa lo strumento `export_pdf`, a pezzi con append=true se il documento è lungo). "
                 "NON creare MAI script Python (`fpdf`, `reportlab`, `weasyprint`) per generare PDF: Prism esporta nativamente il PDF A4 enterprise automaticamente! "
                 "Per un documento Word usa `export_docx` con il testo in Markdown, a pezzi con append=true se è lungo: niente python-docx né file .docx fatti a mano. "
-                "Se l'utente chiede di creare o modificare codice/progetti, trova i punti con grep, modifica i file esistenti con edit_file, "
+                "Per orientarti nel codice usa `find_code` (Prism ne conosce già file, funzioni e chi le usa, e ti mostra il codice trovato); se non basta apri il file con `read_file` a quella riga (`line`). `grep` serve solo per un testo esatto. "
+                "Il nome di un file non dice cosa contiene, e una tua vecchia risposta nella memoria può essere sbagliata o superata: prima di indicare una funzione o spiegare cosa fa un file, guardalo. "
+                "Se l'utente chiede di creare o modificare codice/progetti, modifica i file esistenti con edit_file, "
                 "crea quelli nuovi con write_file e usa verifiche mirate quando servono. "
                 "Per un gioco browser senza dipendenze usa un index.html funzionante. "
                 "Cita soltanto i file confermati dagli strumenti. "
@@ -1571,7 +1576,7 @@ class AgentOrchestrator:
             )
             if wants_pdf and not include_blender and not include_computer_use and not wants_code_exec:
                 # Focused lean toolset for PDF tasks referencing workspace files
-                allowed = {"list_dir", "read_file", "grep", *documents.EXPORT_TOOLS, "memory_recall", "memory_remember"}
+                allowed = {"list_dir", "read_file", "find_code", "grep", *documents.EXPORT_TOOLS, "memory_recall", "memory_remember"}
                 tools = [t for t in tools if t["function"]["name"] in allowed]
         elif include_blender:
             all_tools = get_openai_tool_schemas(include_blender=True, include_memory=False)
@@ -1603,80 +1608,7 @@ class AgentOrchestrator:
         )
         self._begin_request(run, progress_id)
 
-        def _execute() -> AgentRunResponse:
-            if enable_egm and last_user.strip():
-                try:
-                    if run.progress:
-                        run.progress.update({"tool": "egm_elephant_spec"})
-                    mem_ctx = ""
-                    if self.memory_pool is not None:
-                        try:
-                            eng = self.memory_pool.get(session_id, project_key=project_key)
-                            mem_ctx = eng.retrieve(last_user, token_budget=700).formatted_prompt_block or ""
-                        except Exception:
-                            mem_ctx = ""
-                    ws_files = "\n".join(
-                        sorted(
-                            p.relative_to(ws).as_posix()
-                            for p in ws.iterdir()
-                            if not p.name.startswith(".")
-                        )[:80]
-                    )
-                    report = egm.run_egm_pipeline(
-                        lambda m: self._call_llm(run.model_spec, m, None),
-                        user_request=last_user,
-                        workspace_inventory=ws_files,
-                        memory_context=mem_ctx,
-                        passes=max(1, min(2, int(egm_passes))),
-                    )
-                    run.egm_report = report
-                    run.prompt_tokens += int(report.get("prompt_tokens") or 0)
-                    run.completion_tokens += int(report.get("completion_tokens") or 0)
-                    run.cost_usd += float(report.get("cost_usd") or 0.0)
-                    run.steps.append(
-                        AgentStepTrace(
-                            step=0,
-                            tool="egm_elephant_spec",
-                            arguments={"mode": "elephant"},
-                            risk="low",
-                            status="executed",
-                            output=str(report.get("spec_md") or "")[:3000],
-                            duration_ms=float(report.get("elephant_ms") or 0.0),
-                        )
-                    )
-                    for idx_r, rv in enumerate(report.get("reviews") or [], 1):
-                        run.steps.append(
-                            AgentStepTrace(
-                                step=0,
-                                tool="egm_goldfish_review",
-                                arguments={"pass": idx_r, "perspective": rv.get("perspective", "spec_audit")},
-                                risk="low",
-                                status="executed",
-                                output=json.dumps(rv, ensure_ascii=False)[:3000],
-                                duration_ms=float(rv.get("duration_ms") or 0.0),
-                            )
-                        )
-                    self._publish_steps(run)
-                    handoff = str(report.get("handoff_block") or "").strip()
-                    if handoff:
-                        if run.messages and run.messages[0].get("role") == "system":
-                            run.messages[0]["content"] = f"{run.messages[0]['content']}\n\n{handoff}"
-                        else:
-                            run.messages.insert(0, {"role": "system", "content": handoff})
-                except Exception as exc:
-                    run.steps.append(
-                        AgentStepTrace(
-                            step=0,
-                            tool="egm_goldfish_review",
-                            arguments={},
-                            risk="low",
-                            status="error",
-                            output=f"EGM fallback (procedo direttamente): {redact_text(str(exc))}",
-                        )
-                    )
-            return self._continue_loop(run)
-
-        return self._tracked(run, _execute)
+        return self._tracked(run, lambda: self._continue_loop(run))
 
     @staticmethod
     def _begin_request(run: _SavedAgentRun, progress_id: str | None) -> None:

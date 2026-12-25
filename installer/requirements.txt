@@ -1,0 +1,12 @@
+# Libraries that travel inside the Windows package. The build stops when this PC has other versions.
+fastapi==0.115.0
+uvicorn==0.30.6
+httpx==0.27.2
+pydantic==2.12.5
+numpy==2.3.3
+networkx==3.6.1
+onnxruntime==1.24.4
+tokenizers==0.22.2
+pillow==13.0.0
+pytest==9.0.3
+pip==25.2

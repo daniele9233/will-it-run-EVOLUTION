@@ -1,4 +1,8 @@
-# Motore di Memoria Persistente Multi-Architettura (`memory_engine/`)
+# La memoria automatica di Prism (`memory_engine/`)
+
+**In breve.** Chi usa Prism non sceglie nulla: c'è una memoria per progetto, si riempie da sola e si può eliminare dalla pagina **Memoria**. L'app usa sempre `hybrid_bc` (sotto chiamato `Sistema D+`); gli altri sistemi restano nel codice come sue parti e come termine di confronto nei benchmark.
+
+**Perché proprio questo.** Stesse 16 frasi in italiano, 14 domande, 25 dicembre 2026: `system_a` 9/14, `system_c` da solo 4/14, `system_b` 14/14 con 491 token, `hybrid_bc` 14/14 con 360 token e in più il grafo.
 
 Il sottosistema `memory_engine/` implementa un'architettura neuro-simbolica locale progettata specificamente per **LLM locali quantizzati (7B–35B)** con vincoli di VRAM, context window finita e sensibilità alla KV-Cache.
 
@@ -30,6 +34,10 @@ Il sottosistema `memory_engine/` implementa un'architettura neuro-simbolica loca
    Ogni fatto e arco del grafo conserva `created_at`, `valid_from`, `invalidated_at` e `superseded_by`. Se al turno 5 si decide *"usiamo SQLite"* e al turno 40 *"passiamo a PostgreSQL"*:
    - Le query sullo stato corrente ricevono **solo** PostgreSQL (`0%` leak di verità obsolete, anche su frasi miste grazie allo **Surgical Stale Sentence Stripping**).
    - Le query con intento storico/audit (*"cosa usavamo prima?"*, rilevate da `detect_temporal_intent` IT/EN) possono ispezionare la catena storica completa.
+   - Il cambio può essere detto con parole proprie (*"meglio MySQL invece di PostgreSQL"*, *"porta aggiornata a 8443"*). Domande, ipotesi e negazioni non cambiano nulla.
+   - Decide solo la persona: una frase del modello non sostituisce mai una scelta già presa (`TaskStateManager.keep_settled`).
+   - Per date, importi e altro testo libero il modello riceve entrambe le frasi con il loro ordine nel tempo e l'indicazione che vale la più recente.
+   - Una regola che nominava la scelta vecchia resta valida e viene aggiornata (`ActiveTaskState.up_to_date`).
 
 4. **Separazione Write-Path / Read-Path + Persistenza Immediata dei Turni Utente:**
    Ogni messaggio utente viene persistito immediatamente in SQLite prima della risposta del modello (così nulla scritto in Chat va perso in caso di errore, stop o cambio modello), mentre estrazione semantica della risposta, indicizzazione e consolidamento girano su coda asincrona in background senza impattare la latenza percepita. L'endpoint `GET /v1/memory/overview` esegue il flush dei write-queue attivi e fornisce alla tab `Memoria` la vista unificata cross-sessione (`sessions`, `recent_turns`, `memories`, `task_states`, `latest_graph`).
@@ -44,7 +52,8 @@ Tutte le architetture implementano `BaseMemorySystem` ([`memory_engine/base.py`]
 - `retrieve(query, active_task_state, token_budget) -> MemoryContextBundle` (testo pronto per il prompt + ID recuperati, score, token usati, latenza in ms, payload Graphify)
 - `consolidate() -> ConsolidationReport` (deduplicazione, compressione, risoluzione conflitti, WAL checkpoint)
 - `inspect_state() -> dict` (telemetria completa per UI `Memoria` e debug)
-- `hot_swap(target_system)` (cambio motore live con backfill deterministico dalla storia SQLite)
+- `hot_swap(target_system)` (usato all'avvio per portare a `hybrid_bc` i database salvati con un altro motore, e dai benchmark; non è esposto all'utente)
+- `forget()` (elimina un progetto; le scritture ancora in coda vengono scartate)
 
 ---
 
@@ -69,7 +78,7 @@ Trasforma **Graphify** da visualizzatore passivo a motore di ragionamento relazi
 - **Estrazione Strutturata:** triple tipizzate `(Source_Entity, Relation_Type, Target_Entity)` con `timestamp`, `confidence`, `status (active/deprecated)` e `source_turn_id`.
 - **Entity Resolution & Deduplicazione:** unifica alias come `"il DB"`, `"database locale"`, `"SQLite DB"` in un unico nodo canonico con alias tracciati.
 - **Retrieval Multi-Hop:** seleziona nodi ancora da query + `ACTIVE_TASK_STATE`, esegue **Weighted Degree-Normalized Personalized PageRank (PPR) + Anchor-Bridge Shortest Paths** (`k = 2..3` hop) e serializza il sottografo in formato compatto entro il `token_budget`.
-- **Sincronizzazione Bidirezionale UI:** emette `GraphActivationEvent` a ogni turno evidenziando nodi e archi `anchor`, `retrieved`, `active` e `superseded` nel tab `Grafo` e nel pannello `Sinapsi D+`.
+- **Sincronizzazione Bidirezionale UI:** emette `GraphActivationEvent` a ogni turno evidenziando nodi e archi `anchor`, `retrieved`, `active` e `superseded` nella pagina `Grafo` e nel pannello `Sinapsi`. I nodi superati non vengono disegnati.
 
 ### Sistema D+ — Ibrido Adattivo B+C + 3 Pilastri Avanzati (`system_d_hybrid_bc.py`) — *Default*
 
@@ -101,7 +110,7 @@ I 3 pilastri esclusivi di **Sistema D+**:
 ## 4. Riprodurre Benchmark e Torture Suite
 
 ```bash
-# Test unitari & integrazione memoria (22 test su 4 file)
+# Test unitari & integrazione memoria (116 test su 5 file)
 python -m pytest memory_engine/tests/ -v
 
 # Benchmark comparativo 65 turni (A vs B vs C vs D+)

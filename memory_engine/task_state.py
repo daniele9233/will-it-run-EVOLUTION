@@ -43,6 +43,9 @@ class TaskStateManager:
         """Update ACTIVE_TASK_STATE from extracted signals; persist only if hash changed."""
         state = self.load(session_id)
 
+        if role == "assistant":
+            self.keep_settled(state, extraction)
+
         # 1. Goal update (only user or explicit goal statement updates main goal)
         if extraction.goal_update and (role == "user" or not state.current_goal):
             # Avoid letting small digressions overwrite the primary goal unless explicitly declared
@@ -105,6 +108,8 @@ class TaskStateManager:
                         previous_value=previous_active,
                     )
                 )
+                for rule in state.active_constraints:
+                    rule.text = state.up_to_date(rule.text)
 
         # 4. Modified files / entities
         existing_files = set(state.modified_entities)
@@ -133,6 +138,19 @@ class TaskStateManager:
         if changed:
             state.last_turn_id = turn_id
         return state, changed, epoch
+
+    @staticmethod
+    def keep_settled(state: ActiveTaskState, extraction: ExtractionResult) -> None:
+        """The model repeats and guesses: what it says never replaces a choice already made."""
+        settled = {d.key.lower(): d.value.lower() for d in state.decisions if d.status == "active"}
+        denied = {
+            d.value.lower() for d in extraction.decisions
+            if settled.get(d.fact_key.strip().lower(), d.value.lower()) != d.value.lower()
+            or (d.replaces_value and d.replaces_value.lower() in settled.values())
+        }
+        if denied:
+            extraction.decisions = [d for d in extraction.decisions if d.value.lower() not in denied]
+            extraction.triples = [t for t in extraction.triples if t.target.lower() not in denied]
 
     def render_within_budget(self, state: ActiveTaskState, max_tokens: int) -> tuple[str, int]:
         rendered = state.render_canonical()

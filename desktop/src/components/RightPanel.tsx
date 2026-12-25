@@ -4,7 +4,7 @@ import { Activity, Award, Box, Cpu, Download, Network, Power, ScanLine } from "l
 import { modelColor, type LeaderboardRow, type PillarMeta, type ToolReadiness } from "../lib/bench";
 import { chatWorking, nativeChat, type LocalChatState } from "../lib/chat";
 import type { HardwareRecommendResponse, MeasuredBenchmark } from "../lib/core";
-import { MEMORY_ENGINES, type GraphActivationEvent } from "../lib/memory";
+import { graphEventToAtlas, personalName, projectName, type GraphActivationEvent } from "../lib/memory";
 import { t } from "../lib/i18n";
 import { sections, type Workspace } from "../lib/nav";
 import { Scope } from "./Scope";
@@ -667,10 +667,7 @@ function DownloadsChunkCanvas({ active, speedMbps, pct }: {
 // ---------------------------------------------------------------------------
 // 4. REAL MULTI-BRANCH MEMORY GRAPH CANVAS (EMPTY & STATIC IF ZERO INTERCONNECTIONS!)
 // ---------------------------------------------------------------------------
-function MemoryGraphCanvas({ graph, onnxActive }: {
-  graph: GraphActivationEvent | null;
-  onnxActive: boolean;
-}) {
+function MemoryGraphCanvas({ graph }: { graph: GraphActivationEvent | null }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const graphRef = useRef(graph);
   graphRef.current = graph;
@@ -710,9 +707,12 @@ function MemoryGraphCanvas({ graph, onnxActive }: {
       t0 += dt * 0.9;
 
       // Build deterministic multi-branch tree/radial layout from REAL graph nodes & edges!
-      const nodes = g.nodes.slice(0, 32);
+      // At most 32 dots stay readable here: some memories first, then the files with the most links.
+      const live = g.nodes.filter(n => n.status !== "superseded");
+      const code = live.filter(n => n.area);
+      const nodes = [...live.filter(n => !n.area).slice(0, code.length ? 16 : 32), ...code].slice(0, 32);
       const nodeIds = new Set(nodes.map(n => n.id));
-      const edges = g.edges.filter(e => nodeIds.has(e.source_id) && nodeIds.has(e.target_id)).slice(0, 56);
+      const edges = g.edges.filter(e => e.status !== "superseded" && nodeIds.has(e.source_id) && nodeIds.has(e.target_id)).slice(0, 56);
 
       // Compute node degree so hub/anchor nodes anchor primary branches & leaf nodes form outer sub-branches
       const degree = new Map<number, number>();
@@ -762,7 +762,7 @@ function MemoryGraphCanvas({ graph, onnxActive }: {
           px = cx + Math.cos(ang) * maxRx * 0.94 * wobble;
           py = cy + Math.sin(ang) * maxRy * 0.94 * wobble;
         }
-        pos.set(n.id, { x: px, y: py, role: n.activation_role, status: n.status, label: n.label, deg });
+        pos.set(n.id, { x: px, y: py, role: n.activation_role, status: n.status, label: personalName(n), deg });
       });
 
       // Draw real curved graph branches + flowing memory signals
@@ -783,9 +783,7 @@ function MemoryGraphCanvas({ graph, onnxActive }: {
           ? "rgba(224, 155, 182, 0.22)"
           : isTrav
             ? "rgba(144, 201, 97, 0.62)"
-            : onnxActive
-              ? "rgba(99, 210, 151, 0.34)"
-              : "rgba(144, 201, 97, 0.28)";
+            : "rgba(144, 201, 97, 0.28)";
         ctx.lineWidth = isTrav ? 1.8 : 1.1;
         ctx.stroke();
 
@@ -797,7 +795,7 @@ function MemoryGraphCanvas({ graph, onnxActive }: {
           const sy = inv * inv * a.y + 2 * inv * u * my + u * u * b.y;
           ctx.beginPath();
           ctx.arc(sx, sy, isTrav ? 2.6 : 1.8, 0, Math.PI * 2);
-          ctx.fillStyle = isTrav ? "#e8fbd6" : (onnxActive ? "#63d297" : "#90c961");
+          ctx.fillStyle = isTrav ? "#e8fbd6" : "#90c961";
           ctx.fill();
         }
       });
@@ -852,7 +850,7 @@ function MemoryGraphCanvas({ graph, onnxActive }: {
     }
 
     return () => { cancelAnimationFrame(raf); ro.disconnect(); };
-  }, [hasRealLinks, graph?.nodes.length, graph?.edges.length, onnxActive]);
+  }, [hasRealLinks, graph?.nodes.length, graph?.edges.length]);
 
   return <canvas ref={ref} className="viz-canvas" aria-hidden="true"/>;
 }
@@ -1290,27 +1288,23 @@ export function RightPanel({ workspace, chat, activity }: {
   }
 
   if (workspace.page === "brain") {
-    const inspect = chat.memoryInspectState;
     const graph = chat.liveGraphEvent;
-    const engLabel = MEMORY_ENGINES.find(e => e.id === chat.memoryEngine)?.short ?? "D+ · B+C";
-    const onnx = !!inspect?.neural_embedder_active;
-    const nodes = graph?.nodes.length ?? 0;
-    const edges = graph?.edges.length ?? 0;
-    const hasLinks = nodes > 0 && edges > 0;
-    return <SidePanel title="Sinapsi D+" status={hasLinks ? `${nodes} nodi · ${edges} rami` : "In attesa"} name="viz-panel">
+    const edges = (graph && graphEventToAtlas(graph)?.atlas.edges.length) ?? 0; // counted as on the Graph page
+    const hasLinks = edges > 0;
+    const project = chat.rememberedProjects?.find(p => p.scope_id === graph?.session_id);
+    return <SidePanel title="Sinapsi" status={hasLinks ? "Attiva" : "In attesa"} name="viz-panel">
       <div className="viz-stage">
-        <MemoryGraphCanvas graph={graph} onnxActive={onnx}/>
+        <MemoryGraphCanvas graph={graph}/>
         <div className={`viz-badge${hasLinks ? " active" : ""}`}>
-          <Network aria-hidden="true"/> {hasLinks ? `${nodes} NODI · ${edges} RAMI ATTIVI` : "NESSUNA INTERCONNESSIONE IN MEMORIA"}
+          <Network aria-hidden="true"/> {hasLinks ? `${edges} COLLEGAMENTI` : "ANCORA NESSUN COLLEGAMENTO"}
         </div>
       </div>
       <dl>{[
-        ["Motore", engLabel],
-        ["Epoch stato", inspect?.task_state ? `#${inspect.task_state.state_epoch} · T${inspect.task_state.last_turn_id}` : "—"],
-        ["Grafo reale", `${nodes} nodi · ${edges} archi`],
-        ["Scope chat", `${inspect?.linked_sessions_count ?? 1} sessioni`],
-        ["Reranker", onnx ? "ONNX attivo ✓" : "BM25 + RRF"],
-      ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        ["Progetto", projectName(chat.graphProjectKey) || "Chat senza progetto"],
+        ["Cose ricordate", String(project?.remembered_count ?? 0)],
+        ["Collegamenti", String(edges)],
+        ["Ultimo aggiornamento", project ? new Date(project.updated_at * 1000).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"],
+      ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>)}</dl>
     </SidePanel>;
   }
 
@@ -1372,7 +1366,7 @@ export function RightPanel({ workspace, chat, activity }: {
         ["GPU Lease", s.gpuLease],
         ["VRAM reale", vramText],
         ["Vision Critic", criticText],
-        ["Sistema D+", s.memoryConnected ? "Collegato ✓" : "Standby"],
+        ["Memoria", s.memoryConnected ? "Collegata ✓" : "In attesa"],
         ["Triangoli reali", s.triangles > 0 ? s.triangles.toLocaleString() : "—"],
         ...(s.cadVolumeCm3 != null ? [["Volume CAD", `${s.cadVolumeCm3.toFixed(1)} cm³`]] : []),
         ["Render engine", s.renderDevice ?? "Cycles AgX"],
@@ -1431,7 +1425,7 @@ export function RightPanel({ workspace, chat, activity }: {
     <dl>{[
       ["Sezione", labels[workspace.page]],
       ["Runtime", nativeChat ? (chat.runtimeStatus.loaded ? (chat.runtimeStatus.model ?? "Attivo") : "VRAM libera") : "Preview"],
-      ["Memoria", MEMORY_ENGINES.find(e => e.id === chat.memoryEngine)?.short ?? "D+"],
+      ["Memoria", "Automatica"],
     ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
   </SidePanel>;
 }

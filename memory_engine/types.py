@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -61,6 +62,16 @@ class ActiveTaskState(BaseModel):
     state_epoch: int = 1
     last_turn_id: int = 0
 
+    def up_to_date(self, text: str) -> str:
+        """The same words with the choices of today: "usiamo A e niente librerie a pagamento" becomes "usiamo B e niente ..."."""
+        current = {d.key.lower(): d.value for d in self.decisions if d.status == "active"}
+        for old in self.decisions:
+            new = current.get(old.key.lower(), old.value)
+            if old.status != "active" and new.lower() != old.value.lower():
+                adopted = rf"(?<!\bnon )(?<!\bnot )\b((?:usiamo|usare|usa|utilizziamo|use|using|è|is)\s+(?:il\s+|la\s+|the\s+)?){re.escape(old.value)}\b"
+                text = re.sub(adopted, lambda match, new=new: match[1] + new, text, flags=re.IGNORECASE)
+        return text
+
     def render_canonical(self) -> str:
         """Deterministic, zero-timestamp canonical rendering for KV-Cache prefix stability."""
         lines: list[str] = ["[ACTIVE_TASK_STATE]"]
@@ -90,9 +101,9 @@ class ActiveTaskState(BaseModel):
 
         entities = sorted({e.strip() for e in self.modified_entities if e.strip()})
         if entities:
-            lines.append(f"Modified Entities/Files: {', '.join(entities)}")
+            lines.append(f"Files mentioned: {', '.join(entities)}")
         else:
-            lines.append("Modified Entities/Files: (none)")
+            lines.append("Files mentioned: (none)")
 
         steps = [s.strip() for s in self.remaining_steps if s.strip()]
         if steps:
@@ -142,6 +153,7 @@ class GraphNodeSnapshot(BaseModel):
     superseded_by: int | None = None
     ppr_score: float = 0.0
     activation_role: ActivationRole = "active"
+    area: str = ""  # folder of a source file; empty for a memory
 
 
 class GraphEdgeSnapshot(BaseModel):

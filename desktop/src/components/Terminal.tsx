@@ -201,10 +201,6 @@ export function Terminal(w: PanelProps) {
  useEffect(()=>{
    const el=nav.current?.querySelector<HTMLElement>("[aria-current]");
    if(el&&nav.current)nav.current.scrollLeft=el.offsetLeft-nav.current.offsetWidth/2+el.offsetWidth/2;
-   if(w.page==="brain" && nativeChat && w.chat.memoryEngine!=="off") {
-     void w.chat.refreshMemoryState();
-   }
- // eslint-disable-next-line react-hooks/exhaustive-deps
  },[w.page]);
 
  function updateSidebarWidth(next: number) {

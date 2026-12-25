@@ -159,6 +159,41 @@ impl Drop for Runtime {
     }
 }
 
+/// Whether the engine sees nothing but graphics integrated in the processor. They are slower than the processor itself
+/// (an UHD 770 writes at a third of its speed), so they are worse than no card at all.
+/// Same rule as `vendor_from_name` in `prism_core/hardware.py`, which plans the memory.
+fn only_integrated_graphics(devices: &str) -> bool {
+    let mut names = devices.lines().filter_map(|line| {
+        let (_, device) = line.trim().split_once(": ")?;
+        Some(device.rsplit_once(" (")?.0.to_ascii_lowercase())
+    }).peekable();
+    names.peek().is_some() && names.all(|name| {
+        if name.contains("amd") || name.contains("radeon") {
+            name.contains("graphics") && !name.contains("rx ")
+        } else {
+            name.contains("intel") && !name.contains("arc")
+        }
+    })
+}
+
+/// Asks the engine once which cards it sees. Only the Vulkan library can pick integrated graphics.
+fn processor_is_faster(executable: &Path) -> bool {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !executable.with_file_name("ggml-vulkan.dll").is_file() {
+        return false;
+    }
+    *ANSWER.get_or_init(|| {
+        let mut command = std::process::Command::new(executable);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        command.arg("--list-devices").stdin(Stdio::null()).output()
+            .is_ok_and(|found| only_integrated_graphics(&String::from_utf8_lossy(&found.stdout)))
+    })
+}
+
 fn free_port() -> Result<u16, String> {
     let socket = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     let port = socket.local_addr().map_err(|e| e.to_string())?.port();
@@ -257,6 +292,9 @@ impl Runtime {
             command.args(["--fit", "on", "--fit-ctx", &fit_min]);
         } else {
             command.args(["--n-gpu-layers", &cfg.gpu_layers, "--fit", "off"]);
+        }
+        if processor_is_faster(executable) {
+            command.args(["--device", "none"]);
         }
         if let Some(projector) = projector {
             command.arg("--mmproj").arg(projector);
@@ -528,6 +566,21 @@ pub fn local_client() -> reqwest::Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integrated_graphics_are_left_alone_only_without_a_graphics_card() {
+        let list = |names: &[&str]| names.iter().enumerate().fold("Available devices:\n".to_owned(), |text, (i, name)| {
+            format!("{text}  Vulkan{i}: {name} (16268 MiB, 15500 MiB free)\n")
+        });
+        let intel = "Intel(R) UHD Graphics 770";
+        assert!(only_integrated_graphics(&list(&[intel])));
+        assert!(only_integrated_graphics(&list(&["AMD Radeon(TM) Graphics"])));
+        assert!(!only_integrated_graphics(&list(&["AMD Radeon RX 7900 XTX", "AMD Radeon(TM) Graphics"])));
+        assert!(!only_integrated_graphics(&list(&[intel, "Intel(R) Arc(TM) A770 Graphics"])));
+        assert!(!only_integrated_graphics(&list(&[intel, "NVIDIA GeForce RTX 4080 SUPER"])));
+        assert!(!only_integrated_graphics("Available devices:\n  (none)\n"));
+        assert!(!only_integrated_graphics(""));
+    }
 
     #[test]
     fn launch_config_sanitizes_untrusted_values() {

@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Archive, Check, Cpu, ExternalLink, FolderOpen, History, Link2,
+  AlertTriangle, Archive, Check, Cpu, Download, ExternalLink, FolderOpen, History, Link2,
   Maximize2, Minimize2, Paperclip, Plus, Power, ScanLine, Send, ShieldAlert, Square, Trash2, Unlink2, Wrench, X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -8,10 +8,9 @@ import { invoke } from "@tauri-apps/api/core";
 
 import {
   CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, chatError, chatWorking, formatContextLabel, nativeChat,
-  type BackendId, type ContextStrategy, type LocalChatState, type ServerModel,
+  type BackendId, type LocalChatState, type ServerModel,
 } from "../lib/chat";
 import { approvalScope, isSingleShotOnly } from "../lib/computerUse";
-import { MEMORY_ENGINES, type MemoryEngineChoice } from "../lib/memory";
 import { t } from "../lib/i18n";
 import { visualKind } from "../lib/chat-attachments";
 import { ChatProject } from "./ChatProject";
@@ -69,28 +68,12 @@ function ChatRuntime({ chat }: { chat: LocalChatState }) {
           </select>
         </label>
         <label>
-          <span>{t("Long context")}</span>
-          <select aria-label={t("Long context")} disabled={busy} value={chat.contextStrategy}
-            onChange={event => chat.setContextStrategy(event.target.value as ContextStrategy)}>
-            <option value="truncate">{t("Truncation")}</option>
-            <option value="sliding">{t("Sliding window")}</option>
-            <option value="summarize">{t("Auto-summarize")}</option>
-          </select>
-        </label>
-        <label>
           <span>{t("Auto-unload VRAM")}</span>
           <select aria-label={t("Auto-unload VRAM")} disabled={busy} value={chat.idleUnloadMinutes}
             onChange={event => void chat.setIdleUnloadMinutes(Number(event.target.value))}>
             {IDLE_UNLOAD_OPTIONS.map(mins => <option key={mins} value={mins}>
               {mins === 0 ? t("Off") : `${mins} min`}
             </option>)}
-          </select>
-        </label>
-        <label>
-          <span>{t("Memory engine")}</span>
-          <select aria-label={t("Memory engine")} disabled={busy || chat.memoryBusy} value={chat.memoryEngine}
-            onChange={event => void chat.setMemoryEngine(event.target.value as MemoryEngineChoice)}>
-            {MEMORY_ENGINES.map(eng => <option key={eng.id} value={eng.id}>{eng.label}</option>)}
           </select>
         </label>
       </div>
@@ -277,10 +260,8 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
             <span><i className="ctx-sys"/>{t("System prompt")}: <b>{ctx.system}</b></span>
             <span><i className="ctx-hist"/>{t("History")}: <b>{ctx.history}</b></span>
             <span><i className="ctx-att"/>{t("Attached files")}: <b>{ctx.attachments}</b></span>
-            {nativeChat && chat.memoryEngine !== "off" && <button type="button" className="chat-mem-chip"
-              onClick={() => go("graph")} title={t("Active memory graph")}>
-              {MEMORY_ENGINES.find(m => m.id === chat.memoryEngine)?.short ?? "C · Graph"}
-              {chat.lastMemoryBundle ? ` · ${chat.lastMemoryBundle.tokens_used}t · ${chat.lastMemoryBundle.latency_ms.toFixed(1)}ms` : ""}
+            {nativeChat && <button type="button" className="chat-mem-chip" onClick={() => go("brain")} title={t("See what Prism remembers")}>
+              {chat.lastMemoryBundle?.retrieved_items.length ? t("Memory used") : t("Memory on")}
             </button>}
           </div>
         </div>;
@@ -404,6 +385,8 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
         : chat.catalog && !chat.runtimeReady ? chatError("runtime_missing")
         : !hasModels ? t("No GGUF models found. Use the folder icon to find your models.")
         : t("Select a model and write a message.")}</p>}
+      {!visible.length && nativeChat && chat.catalog && chat.runtimeReady && !hasModels &&
+        <button type="button" className="core-btn green" onClick={() => go("models")}><Download/> {t("Choose a model to download")}</button>}
       {visible.map((message, index) => <div key={index} className="command-row chat-message">
         <b className={message.role === "user" ? "pink" : "green"}>{message.role === "user" ? t("You") : "ENGINE"}</b>
         <div className="chat-msg-body">

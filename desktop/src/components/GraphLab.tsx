@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { ArrowUpRight, Crosshair, Eye, EyeOff, Focus, Minus, Pause, Play, Plus, RefreshCw, RotateCcw, Route, Search, X } from "lucide-react";
-import { createAtlas, shortestPath, type Vertex } from "../lib/atlas";
+import { ArrowUpRight, Crosshair, Focus, Minus, Pause, Play, Plus, RotateCcw, Route, Search, X } from "lucide-react";
+import { createAtlas, shortestPath, type Atlas, type Vertex } from "../lib/atlas";
 import { createMap, type GraphView } from "../lib/constellation";
 import { t } from "../lib/i18n";
-import { graphEventToAtlas, MEMORY_ENGINES, type MemoryEngineChoice } from "../lib/memory";
+import { graphEventToAtlas, projectName, relationLabel, type ConvertedMemoryGraph } from "../lib/memory";
 import { nativeChat } from "../lib/chat";
 import { Lab, SaveImage } from "./Lab";
 import type { PanelProps } from "./Terminal";
@@ -12,31 +12,34 @@ import "./graph.css";
 type Drag = { x: number; y: number; id: number; moved: boolean };
 const colorVar = (ink: string) => ({ "--tone": ink } as CSSProperties);
 
+/** In the app: the real links of the project. In the web preview, which has no memory: a sample. */
 export function GraphLab(w: PanelProps) {
-  const demoAtlas = useMemo(createAtlas, []);
-  const [graphMode, setGraphMode] = useState<"auto" | "live" | "demo">("auto");
-  const [showSuperseded, setShowSuperseded] = useState(true);
+  const refresh = w.chat.refreshMemoryState;
+  const event = w.chat.liveGraphEvent;
+  useEffect(() => { void refresh(); }, [refresh]);
+  const converted = useMemo(() => event ? graphEventToAtlas(event) : null, [event]);
+  const sample = useMemo(() => nativeChat ? null : createAtlas(), []);
+  const data = converted?.atlas ?? sample;
+  if (data) return <GraphMap key={w.chat.graphProjectKey} w={w} data={data} converted={converted}/>;
+  return <Lab w={w} edition={t("Graph")} stageTitle={t("Project graph")} controls={null} inspector={<section>
+    <p>{t("Prism draws this map by itself: it links what you decide in chat with the files of the project.")}</p>
+    <button type="button" className="green" onClick={() => w.go("chat")}>{t("Open chat")} <ArrowUpRight/></button>
+  </section>}>
+    <p className="graph-empty">{t("Nothing to show yet. Open a project folder in chat and its map appears here.")}</p>
+  </Lab>;
+}
 
-  useEffect(() => {
-    if (nativeChat && w.chat.memoryEngine !== "off") {
-      void w.chat.refreshMemoryState();
-    }
-  }, [w.chat.sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const converted = useMemo(
-    () => (w.chat.liveGraphEvent ? graphEventToAtlas(w.chat.liveGraphEvent, showSuperseded) : null),
-    [w.chat.liveGraphEvent, showSuperseded],
-  );
-  const liveActive = graphMode === "live" ? !!converted : graphMode === "auto" && !!converted;
-  const data = liveActive && converted ? converted.atlas : demoAtlas;
-  const memoryOverlay = liveActive && converted ? converted.overlay : null;
+function GraphMap({ w, data, converted }: { w: PanelProps; data: Atlas; converted: ConvertedMemoryGraph | null }) {
+  const memoryOverlay = converted?.overlay ?? null;
   const { groups, nodes, edges } = data;
 
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<ReturnType<typeof createMap> | null>(null);
   const pointer = useRef<Drag | null>(null);
   const [zoom, setZoom] = useState(1);
-  const [selected, select] = useState(0);
+  // Kept by entity, so the same dot stays selected when the map is refreshed.
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const select = (index: number) => setSelectedId(converted ? converted.nodeByIdx[index]!.id : index);
   const [hover, point] = useState(-1);
   const [query, filter] = useState("");
   const [hidden, hide] = useState<Set<number>>(() => new Set());
@@ -48,31 +51,31 @@ export function GraphLab(w: PanelProps) {
   const [limit, more] = useState(6);
   const clock = useRef(0);
 
-  const safeSelected = selected >= 0 && selected < nodes.length ? selected : 0;
+  const safeSelected = (converted ? converted.idxByEntityId.get(selectedId ?? NaN) : selectedId) ?? 0;
   const safeHover = hover >= 0 && hover < nodes.length ? hover : -1;
 
   const stats = useMemo(() => groups.map((_, g) => nodes.filter(n => n.group === g).length), [groups, nodes]);
   const shown = useMemo(() => nodes.filter(n => !hidden.has(n.group)), [hidden, nodes]);
   const chosen = nodes[safeSelected]!;
-  const chosenMeta = liveActive && converted ? converted.nodeByIdx[safeSelected] ?? null : null;
+  const chosenMeta = converted?.nodeByIdx[safeSelected] ?? null;
   const related = chosen.neighbors.filter(id => !hidden.has(nodes[id]!.group));
   const chosenRelations = useMemo(() => {
-    if (!liveActive || !converted || !chosenMeta) return [];
+    if (!converted || !chosenMeta) return [];
     return converted.edgesByIdx.filter(
       e => e.source_id === chosenMeta.id || e.target_id === chosenMeta.id,
     );
-  }, [liveActive, converted, chosenMeta]);
+  }, [converted, chosenMeta]);
 
   const result = useMemo(() => {
     const key = query.toLowerCase().trim();
     if (!key) return null;
     return shown.filter(n => {
-      const meta = liveActive && converted ? converted.nodeByIdx[n.id] : null;
-      const aliasHit = meta ? meta.aliases.some(a => a.toLowerCase().includes(key)) : false;
+      const meta = converted?.nodeByIdx[n.id];
+      const aliasHit = !!meta && [meta.canonical_name, meta.summary, ...meta.aliases].some(a => a.toLowerCase().includes(key));
       return n.label.toLowerCase().includes(key) || groups[n.group]!.label.toLowerCase().includes(key) || aliasHit;
     })
       .sort((a, b) => Number(b.label.toLowerCase().startsWith(key)) - Number(a.label.toLowerCase().startsWith(key)) || a.level - b.level);
-  }, [query, shown, groups, liveActive, converted]);
+  }, [query, shown, groups, converted]);
 
   const path = useMemo(() => origin !== null && destination !== null && origin < nodes.length && destination < nodes.length
     ? shortestPath(data, origin, destination, hidden) : [], [data, origin, destination, hidden, nodes.length]);
@@ -214,37 +217,10 @@ export function GraphLab(w: PanelProps) {
   }
 
   const tone = groups[chosen.group]!;
-  const liveEvent = w.chat.liveGraphEvent;
+  const isCode = !!chosenMeta?.area;
+  const usedNow = memoryOverlay ? memoryOverlay.anchors.size + memoryOverlay.retrieved.size : 0;
+  const title = converted ? projectName(w.chat.graphProjectKey) || t("Chat without a project") : t("Sample project");
   const inspector = <>
-    <section className="graph-memory-bar">
-      <div className="pair tiny">
-        {t("Memory engine")}
-        <em>{liveActive ? t("Active memory") : t("Sample project")}</em>
-      </div>
-      <div className="graph-mode-row">
-        <button type="button" aria-pressed={liveActive} disabled={!converted}
-          onClick={() => { setGraphMode("live"); select(0); hide(new Set()); }}>
-          {t("Active memory")}
-        </button>
-        <button type="button" aria-pressed={!liveActive}
-          onClick={() => { setGraphMode("demo"); select(0); hide(new Set()); }}>
-          {t("Sample project")}
-        </button>
-      </div>
-      {nativeChat && <div className="graph-engine-row">
-        <select aria-label={t("Memory engine")} value={w.chat.memoryEngine} disabled={w.chat.memoryBusy}
-          onChange={e => void w.chat.setMemoryEngine(e.target.value as MemoryEngineChoice)}>
-          {MEMORY_ENGINES.map(eng => <option key={eng.id} value={eng.id}>{eng.label}</option>)}
-        </select>
-        <button type="button" title={t("Consolidate memory")} disabled={w.chat.memoryBusy || w.chat.memoryEngine === "off"}
-          onClick={() => void w.chat.consolidateMemory()}><RefreshCw size={13}/></button>
-      </div>}
-      {liveActive && liveEvent && <div className="graph-activation-legend">
-        <span className="mem-pill anchor">● {t("Anchor")}: <b>{liveEvent.anchor_node_ids.length}</b></span>
-        <span className="mem-pill retrieved">● {t("Retrieved")}: <b>{liveEvent.retrieved_node_ids.length}</b></span>
-        <span className="mem-pill superseded">◌ {t("Superseded")}: <b>{liveEvent.superseded_node_ids.length}</b></span>
-      </div>}
-    </section>
     <section className="graph-search">
       <label><Search size={15}/><input type="search" value={query} placeholder={t("Search nodes…")} aria-label={t("Search nodes…")}
         onChange={e => { filter(e.target.value); setFocus(false); point(-1); if (destination !== null) { mark(null); end(null); } }}
@@ -261,24 +237,17 @@ export function GraphLab(w: PanelProps) {
       </div>}
     </section>
     <section className="graph-info" style={colorVar(tone.color)}>
-      <div className="pair tiny">{t("Selected node")}<em>{chosenMeta ? `${chosenMeta.entity_type} · ${chosenMeta.activation_role.toUpperCase()}` : chosen.kind}</em></div>
+      <div className="pair tiny">{t("Selected node")}<em>{isCode ? t("File") : tone.label}</em></div>
       <button type="button" className="node-name" onClick={() => recenter(safeSelected)} title={t("Center node")}>
         <i/><span>{chosen.label}</span><Crosshair/>
       </button>
       <div className="node-sub">
         <span>{tone.label}</span>
-        <span>{t("{n} links", { n: related.length })}</span>
-        {chosenMeta && <span>T{chosenMeta.first_turn_id}–T{chosenMeta.last_turn_id}</span>}
+        <span>{related.length === 1 ? t("1 link") : t("{n} links", { n: related.length })}</span>
       </div>
-      {chosenMeta && <div className="graph-meta-details">
-        <div className="pair tiny"><span>PPR / {t("Accesses")}</span><em>{chosenMeta.ppr_score.toFixed(3)} · {chosenMeta.access_count}×</em></div>
-        {chosenMeta.aliases.length > 0 && <p className="muted tiny-line">{t("Aliases")}: {chosenMeta.aliases.join(", ")}</p>}
-        <div className="graph-actions">
-          <button type="button" disabled={w.chat.memoryBusy}
-            onClick={() => void w.chat.mutateGraphEntity(chosenMeta.id, chosenMeta.status === "superseded" ? "restore" : "deprecate")}>
-            {chosenMeta.status === "superseded" ? t("Restore") : t("Deprecate node")}
-          </button>
-        </div>
+      {chosenMeta && (isCode || chosenMeta.summary) && <div className="graph-meta-details">
+        {isCode && chosenMeta.canonical_name !== chosen.label && <p className="muted tiny-line">{chosenMeta.canonical_name}</p>}
+        {chosenMeta.summary && <p className="tiny-line">{isCode ? `${t("Contains")}: ` : ""}{chosenMeta.summary}</p>}
       </div>}
       <div className="graph-actions">
         <button type="button" aria-pressed={focus} onClick={() => {
@@ -294,29 +263,30 @@ export function GraphLab(w: PanelProps) {
         path.map(id => <button key={id} type="button" onClick={() => recenter(id, 2)} style={colorVar(groups[nodes[id]!.group]!.color)}>
           <i/>{nodes[id]!.label}
         </button>) : <p>{t("No path in the visible groups.")}</p>}
-    </section> : liveActive && chosenRelations.length > 0 ? <section>
-      <div className="tiny pair">{t("Relations")}<em>{chosenRelations.length}</em></div>
+    </section> : converted && chosenRelations.length > 0 ? <section>
+      <div className="tiny pair">{t("Links")}<em>{chosenRelations.length}</em></div>
       <div className="node-list">
-        {chosenRelations.slice(0, 10).map(rel => {
+        {chosenRelations.slice(0, limit === 6 ? 10 : chosenRelations.length).map(rel => {
           const isOut = chosenMeta && rel.source_id === chosenMeta.id;
           const otherId = isOut ? rel.target_id : rel.source_id;
           const otherIdx = converted?.idxByEntityId.get(otherId);
-          return <button key={rel.id} type="button"
-            className={rel.status === "superseded" ? "rel-superseded" : rel.traversed ? "rel-traversed" : undefined}
-            style={colorVar(rel.status === "superseded" ? "#c47c83" : rel.traversed ? "#63d297" : tone.color)}
+          const other = otherIdx === undefined ? "" : nodes[otherIdx]!.label;
+          const verb = relationLabel(rel.relation_type);
+          return <button key={rel.id} type="button" title={rel.evidence_text || undefined}
+            className={rel.traversed ? "rel-traversed" : undefined} style={colorVar(rel.traversed ? "#63d297" : tone.color)}
             onClick={() => { if (otherIdx !== undefined) pick(otherIdx, true); }}>
-            <i/><span>{isOut ? `${rel.relation_type} → ${rel.target_label}` : `${rel.source_label} → ${rel.relation_type}`}</span>
-            <small>T{rel.source_turn_id}</small>
+            <i/><span>{isOut ? `${verb} → ${other}` : `${other} → ${verb}`}</span>
           </button>;
         })}
       </div>
+      {chosenRelations.length > 10 && <button type="button" className="expand-nodes" onClick={() => more(limit === 6 ? 7 : 6)}>{limit === 6 ? t("Show all") : t("Show less")} <ArrowUpRight/></button>}
     </section> : <section>
       <div className="tiny pair">{t("Connected nodes")}<em>{related.length}</em></div>
       <div className="node-list">{related.slice(0, limit).map(id => item(nodes[id]!))}</div>
       {related.length > 6 && <button type="button" className="expand-nodes" onClick={() => more(limit === 6 ? related.length : 6)}>{limit === 6 ? t("Show all") : t("Show less")} <ArrowUpRight/></button>}
     </section>}
     <section>
-      <div className="pair tiny">{t("Communities")}<button type="button" className="restore" disabled={!hidden.size} onClick={() => hide(new Set())}>{t("Show all")}</button></div>
+      <div className="pair tiny">{t("Groups")}<button type="button" className="restore" disabled={!hidden.size} onClick={() => hide(new Set())}>{t("Show all")}</button></div>
       <div className="communities">{groups.map((group, i) =>
         <button key={group.label} type="button" style={colorVar(group.color)} aria-pressed={!hidden.has(i)}
           disabled={!hidden.has(i) && hidden.size === groups.length - 1} onClick={() => toggleGroup(i)}>
@@ -332,9 +302,6 @@ export function GraphLab(w: PanelProps) {
       <button type="button" onClick={() => setLinks(!links)} aria-pressed={links}>{t("Links")}</button>
       <button type="button" onClick={() => setLabels(!labels)} aria-pressed={labels}>{t("Labels")}</button>
       <button type="button" onClick={startPath} aria-pressed={origin !== null}><Route/>{origin === null ? t("Trace path") : t("Close path")}</button>
-      {liveActive && <button type="button" onClick={() => setShowSuperseded(s => !s)} aria-pressed={showSuperseded}>
-        {showSuperseded ? <Eye/> : <EyeOff/>}{t("Superseded")}
-      </button>}
     </div>
     <div className="stage-end">
       <div className="map-zoom">
@@ -347,19 +314,15 @@ export function GraphLab(w: PanelProps) {
     </div>
   </>;
 
-  return <Lab w={w} edition={t("Graph")} stageTitle={liveActive ? t("Active memory graph") : t("Project graph")}
-    stageStatus={liveActive ? `${t("Active memory")} · ${MEMORY_ENGINES.find(m => m.id === w.chat.memoryEngine)?.short ?? "C"}` : t("Sample project")}
+  return <Lab w={w} edition={t("Graph")} stageTitle={t("Project graph")} stageStatus={title}
     inspector={inspector} controls={controls}>
     <canvas ref={canvas} aria-label={t("Interactive project graph")} onPointerDown={handleDown} onPointerMove={handleMove} onPointerUp={handleUp}
       onLostPointerCapture={() => { pointer.current = null; }} onPointerLeave={() => point(-1)}/>
     <div className="stage-hud">
-      <span><i className="live-dot"/><b>{liveActive ? t("Active memory") : t("Demo")}</b></span>
+      <span><i className="live-dot"/><b>{converted ? title : t("Demo")}</b></span>
       <span>{t("Nodes")}: <b>{visible.size}</b></span>
       <span>{t("Links")}: <b>{edgeCount}</b></span>
-      {liveActive && liveEvent ? <>
-        <span>{t("Anchor")}: <b>{liveEvent.anchor_node_ids.length}</b></span>
-        <span>{t("Retrieved")}: <b>{liveEvent.retrieved_node_ids.length}</b></span>
-      </> : <span>{t("Groups")}: <b>{groups.length - hidden.size}</b></span>}
+      {usedNow > 0 && <span className="rel-traversed">{t("Used in the last answer")}: <b>{usedNow}</b></span>}
       <button type="button" title={t("Fit map")} onClick={fit}><Focus/></button>
     </div>
   </Lab>;

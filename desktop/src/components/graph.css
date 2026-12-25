@@ -60,24 +60,7 @@
 .communities button[aria-pressed=false] i { background: none }
 .map-zoom { display: inline-flex; align-items: center; gap: .25em }
 .map-zoom button:nth-child(2) { min-width: 4.2em; font-family: var(--mono) }
-.graph-memory-bar { display: grid; gap: .45em; padding-bottom: .55em; border-bottom: 1px dashed #302e2a }
-.graph-mode-row, .graph-engine-row { display: flex; gap: .35em; align-items: center }
-.graph-mode-row button {
-  flex: 1; padding: .35em .45em; border: 1px solid var(--line); color: var(--second); font-size: .86em;
-}
-.graph-mode-row button[aria-pressed=true] { color: var(--green); background: #161b11; border-color: #90c96155 }
-.graph-mode-row button:disabled { opacity: .45; cursor: not-allowed }
-.graph-engine-row select {
-  flex: 1; min-width: 0; background: #141311; color: var(--ink); border: 1px solid var(--line);
-  padding: .32em .45em; font: .86em var(--mono);
-}
-.graph-engine-row button { padding: .36em .5em; border: 1px solid var(--line); color: var(--second) }
-.graph-activation-legend { display: flex; flex-wrap: wrap; gap: .35em; font: .8em var(--mono) }
-.mem-pill { padding: .16em .42em; border: 1px solid #2b2926; background: #131210 }
-.mem-pill.anchor { color: #ffd166; border-color: #ffd16644 }
-.mem-pill.retrieved { color: #63d297; border-color: #63d29744 }
-.mem-pill.superseded { color: #c47c83; border-color: #c47c8344 }
 .graph-meta-details { display: grid; gap: .35em; margin-bottom: .45em }
 .tiny-line { font: .82em/1.35 var(--mono); overflow-wrap: anywhere }
-.rel-superseded { opacity: .55; text-decoration: line-through }
 .rel-traversed { color: #63d297 !important }
+.graph-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 2em; text-align: center; color: var(--muted) }

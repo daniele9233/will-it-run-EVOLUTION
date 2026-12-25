@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from memory_engine.server import create_app
 
 
-def test_memory_sidecar_auth_ingest_retrieve_hotswap_and_graph_mutate(tmp_path: Path) -> None:
+def test_memory_sidecar_auth_ingest_retrieve_and_overview(tmp_path: Path) -> None:
     db_file = tmp_path / "sidecar.sqlite3"
     token = "secret-boot-token-123"
     app = create_app(db_path=db_file, api_token=token)
@@ -73,34 +73,7 @@ def test_memory_sidecar_auth_ingest_retrieve_hotswap_and_graph_mutate(tmp_path: 
         pg_node = next(n for n in nodes if n["canonical_name"] == "postgresql")
         assert pg_node["status"] == "active"
 
-        # 5. Hot-swap to System A and System B cleanly
-        for target in ("system_a", "system_b", "system_c"):
-            r_swap = client.post(
-                "/v1/memory/hot_swap",
-                headers=headers,
-                json={"session_id": "sess_ui", "target_engine": target, "backfill": True},
-            )
-            assert r_swap.status_code == 200
-            assert r_swap.json()["active_engine"] == target
-
-        # 6. Bidirectional Graphify mutation (deprecate + restore)
-        r_dep = client.post(
-            "/v1/memory/graph/mutate",
-            headers=headers,
-            json={"session_id": "sess_ui", "entity_id": pg_node["id"], "action": "deprecate"},
-        )
-        assert r_dep.status_code == 200
-        assert pg_node["id"] in r_dep.json()["graph"]["superseded_node_ids"]
-
-        r_res = client.post(
-            "/v1/memory/graph/mutate",
-            headers=headers,
-            json={"session_id": "sess_ui", "entity_id": pg_node["id"], "action": "restore"},
-        )
-        assert r_res.status_code == 200
-        assert pg_node["id"] not in r_res.json()["graph"]["superseded_node_ids"]
-
-        # 7. Cross-session overview exposes persisted turns, memories, task states and latest graph
+        # 5. Cross-session overview exposes persisted turns, memories, task states and latest graph
         r_ov = client.get("/v1/memory/overview", headers=headers)
         assert r_ov.status_code == 200
         ov = r_ov.json()

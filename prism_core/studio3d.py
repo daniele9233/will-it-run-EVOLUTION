@@ -4056,7 +4056,7 @@ def mount(router: APIRouter, *, hardware: Any = None, memory_pool: Any = None) -
     def studio3d_plan(req: PlanReq) -> dict[str, Any]:
         try:
             mem_hints = orchestrator.retrieve_memory_hints(req.prompt) if req.use_memory else ""
-            prompt_with_mem = f"{req.prompt}\n\n[Preferenze Sistema D+]\n{mem_hints}" if mem_hints else req.prompt
+            prompt_with_mem = f"{req.prompt}\n\n[Preferenze del progetto]\n{mem_hints}" if mem_hints else req.prompt
             if req.runtime is not None:
                 out = plan_with_local_llm(
                     runtime=req.runtime.model_dump(),

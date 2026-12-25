@@ -1,10 +1,10 @@
 # kikkoderiso — Will It Run EVOLUTION
 
-**Suite Desktop All-in-One per LLM Locali, Memoria Persistente Multi-Architettura (`Sistema D+`), Fit Engine Hardware/VRAM, Agentic Loop con Approval Gate e Studio 3D/Blender — 100% locale, zero dipendenza da LM Studio.**
+**Suite Desktop All-in-One per LLM Locali, Memoria Automatica dei Progetti con Mappa del Codice, Fit Engine Hardware/VRAM, Agentic Loop con Approval Gate e Studio 3D/Blender — 100% locale, zero dipendenza da LM Studio.**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon%20ready-111111?style=flat-square)](#architettura-cross-platform)
 [![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#stack-tecnologico)
-[![Memory](https://img.shields.io/badge/Memory-Sistema%20D%2B%20(100%25%20Torture%20Suite)-111111?style=flat-square)](#motore-di-memoria-persistente-sistema-d)
+[![Memory](https://img.shields.io/badge/Memory-automatica%2C%20locale-111111?style=flat-square)](#2-memoria-automatica-dei-progetti)
 [![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
 [![Version](https://img.shields.io/badge/Release-v0.7.2-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.7.2)
 
@@ -16,7 +16,7 @@ La release rende **Computer Use 2.0** e **Blender MCP** sempre attivi e portabil
 
 ### Versioni precedenti (0.7.1 / 0.7.0 / 0.6.0 / 0.5.1)
 
-La v0.7.1 ha introdotto Goldfish EGM, Audit Drift e Monster Benchmark Suite v2.0.0 ([note v0.7.1](docs/RELEASE_v0.7.1.md)); la v0.7.0 Computer Use 2.0 Nativo ([note v0.7.0](docs/RELEASE_v0.7.0.md)); la v0.6.0 Studio 3D (M1–M4) e Auto-Tune ([note v0.6.0](docs/RELEASE_v0.6.0.md)); la v0.5.1 Muse Glimmer 1.5 30B e CAD3D ([note v0.5.1](docs/RELEASE_v0.5.1.md)).
+La v0.7.1 ha introdotto Goldfish EGM (ora rimosso), Audit Drift e Monster Benchmark Suite v2.0.0 ([note v0.7.1](docs/RELEASE_v0.7.1.md)); la v0.7.0 Computer Use 2.0 Nativo ([note v0.7.0](docs/RELEASE_v0.7.0.md)); la v0.6.0 Studio 3D (M1–M4) e Auto-Tune ([note v0.6.0](docs/RELEASE_v0.6.0.md)); la v0.5.1 Muse Glimmer 1.5 30B e CAD3D ([note v0.5.1](docs/RELEASE_v0.5.1.md)).
 
 ## Cos'è il progetto
 
@@ -25,7 +25,7 @@ La v0.7.1 ha introdotto Goldfish EGM, Audit Drift e Monster Benchmark Suite v2.0
 ### Principi fondanti
 1. **Zero dipendenza da LM Studio (non negoziabile):** i modelli vengono cercati, scaricati direttamente nella libreria locale di kikkoderiso e caricati dai suoi runtime nativi gestiti (`llama.cpp`, `Strata`, `qwen4_fast`, con astrazione predisposta per Metal/MLX su macOS Apple Silicon).
 2. **Metriche reali e igiene VRAM assoluta:** i modelli installati mostrano esclusivamente velocità `tok/s` **realmente misurate** (persistite in SQLite `model_benchmarks` o misurate dal decode live). Ogni benchmark o cambio modello svuota automaticamente la VRAM (`chat_unload` in `finally`), azzerando i processi `llama-server` orfani.
-3. **Memoria persistente da ingegneria di produzione (`Sistema D+`):** hot-swap tra 4 architetture (`Sistema A`, `Sistema B`, `Sistema C Active Graph`, **`Sistema D+ Ibrido B+C`**) con stabilità KV-Cache, anti-deriva `ACTIVE_TASK_STATE`, superseding bi-temporale (`superseded_by`), memoria condivisa cross-sessione per progetto, embedding/reranker ONNX locali a **0 MB di VRAM GPU** e riflessione asincrona in idle.
+3. **Memoria automatica dei progetti:** Prism ricorda da solo obiettivi, regole e decisioni di ogni progetto e li ritrova in qualsiasi chat aperta su quella cartella. Non c'è nulla da scegliere o impostare; l'unico comando è **Elimina memoria**, progetto per progetto. Conosce anche il codice: una mappa di file, funzioni e collegamenti che si aggiorna da sola. Tutto resta sul computer, con **0 MB di VRAM**.
 4. **Local-First & Privacy-by-Design:** un unico sidecar loopback autenticato per avvio (nessun bearer token esposto al frontend JS), CSP rigorosa, vault chiavi cloud cifrato con **Windows DPAPI** (predisposto per macOS Keychain) e confinamento del workspace su tutti i tool agentici.
 
 ---
@@ -38,7 +38,7 @@ flowchart TB
         Boot["Boot Intro · Full Autoregressive Pipeline\n+ W3 Logit Probability Slot-Lock (Argmax)"]
         Labs["3D & Visual Labs\nHome (Backbone 3D) · Studio 3D (Viewport GLB Binario + Regia 3D)\nLLM (Token Lab) · Grafo (Graphify Attivo)"]
         Chat["LocalChat + Sidebar Progetti (stile Claude Code)\nContext Window 8K–128K · Workspace · SKILL.md · tok/s"]
-        CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench + Auto-Tune) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi D+)"]
+        CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench + Auto-Tune) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi)"]
     end
 
     subgraph Rust["Host Nativo · Tauri 2 + Rust (40 Comandi IPC)"]
@@ -47,9 +47,9 @@ flowchart TB
         Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
     end
 
-    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (116 Endpoint HTTP)"]
-        Mem["memory_engine/ · Sistema A / B / C / D+ (13 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection · Overview"]
-        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite v2.0 (8 Pilastri / 32 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Goldfish EGM\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
+    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (115 Endpoint HTTP)"]
+        Mem["memory_engine/ · Memoria automatica unica (13 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection · Overview"]
+        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite v2.0 (8 Pilastri / 32 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Mappa del codice\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
     end
 
     UI <-->|"Tauri IPC"| Rust
@@ -59,8 +59,8 @@ flowchart TB
 
 Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Topologia completa a 3 livelli, sicurezza, igiene VRAM, cross-platform e mappa integrale dei file.
-- **[`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md)** — Specifica completa di `BaseMemorySystem`, Sistemi A/B/C/D/D+, pipeline ONNX a 0 MB VRAM e risultati delle 6 Torture Suite.
-- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **116 endpoint HTTP** del sidecar e dei **40 comandi IPC Rust/Tauri**.
+- **[`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md)** — Come funziona dentro la memoria automatica: architettura, confronto misurato fra i motori, ricerca per significato a 0 MB di VRAM.
+- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **115 endpoint HTTP** del sidecar e dei **36 comandi IPC Rust/Tauri**.
 - **[`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md)** — Specifica tecnica, invarianti VRAM/coordinate e contratti di **Studio 3D**.
 
 ---
@@ -71,34 +71,33 @@ Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **Intro Avvio Monocromatica (`Boot.tsx`):** pipeline autoregressiva completa (`01 / TOKEN` + `ID` + `02 / VECTOR [d=6]` → `03 / TRANSFORMER BACKBONE L01..L16` → `04 / NEXT TOKEN SOFTMAX`) con **W3 · Logit Probability Slot-Lock (Campionamento Argmax)** che genera dal vivo `KIKKODERISO` lettera per lettera, tasto manuale `ENTRA` (nessun timer automatico) e icona **Home** fissa in basso a sinistra nell'app per riaprirla in ogni momento.
 - **Home (`Backbone 3D`):** visualizzatore Three.js a 40 layer (30 GDN · 10 QSA) guidato in tempo reale dai token, entropia e `top_logprobs` del modello attivo, con chat integrata.
 - **LLM (`Dentro un LLM`):** laboratorio interattivo tokenizzazione, vettori, probabilità e sampling live.
-- **Grafo (`Graphify Attivo`):** canvas XYFlow bidirezionale sincronizzato con il motore di memoria — illumina i nodi `anchor`, `retrieved`, `active` e `superseded` usati nell'ultima risposta e permette modifiche manuali al grafo.
+- **Grafo:** la mappa del progetto, disegnata da Prism senza richieste: file e cartelle del codice, chi usa che cosa, e le cose decise in chat. Si accendono i punti usati nell'ultima risposta; di ogni file si leggono percorso, funzioni e collegamenti.
 - **Chat Locale Avanzata:**
   - Sidebar **Progetti** ridimensionabile (splitter verticale trascinabile + finestra flottante **Cronologia chat** ridimensionabile ed espandibile) con titoli su 2 righe, anteprime, colori personalizzabili (8 tinte), ricerca full-text, filtri `#tag` e archiviazione.
-  - Barra **Finestra di Contesto** (`8K / 16K / 32K / 64K / 128K`, default `128K` con `--fit on`, KV-cache `q8_0`, output `8192` token e visione `--mmproj` on-demand) con segmentazione `Prompt di sistema / Cronologia / File allegati` e 3 strategie per contesti lunghi (`Troncamento`, `Finestra scorrevole`, `Riassunto automatico`).
+  - Barra **Finestra di Contesto** (`8K / 16K / 32K / 64K / 128K`, default `128K` con `--fit on`, KV-cache `q8_0`, output `8192` token e visione `--mmproj` on-demand) con segmentazione `Prompt di sistema / Cronologia / File allegati`. Quando la chat supera la finestra, le parti vecchie escono da sole e restano nella memoria del progetto.
   - **Drag-and-Drop Universale:** accetta immagini, video (estrazione fotogrammi), codice e documenti (`PDF`, `DOCX`, `XLSX`, `PPTX`, `ODT`, `EPUB`, `ZIP`, `RTF`, binari) estratti lato Rust fino a 50 MiB / 8 allegati per turno.
   - **Toolkit Cartella Progetto:** inventario live della cartella, salvataggio multi-file (`SAVE_FILE`), generatore **PDF 1.4 multipagina A4 nativo in Rust**, apertura file, **Mostra in Explorer**, esecuzione **script Python 1-clic** con auto-correzione errori.
   - **Computer Use 2.0 & Blender MCP sempre attivi (0 MB VRAM · Zero Docker):** attivazione automatica per intento senza toggle manuali in Chat (policy di sicurezza, domini consentiti, Focus Lock e Kill-Switch in **Impostazioni**), Browser CDP isolato pure-Python (moduli con suggerimenti e calendari, una sola conferma per sito in ogni richiesta), Desktop Accessibility Tree (Windows UIA / macOS AX), Set-of-Mark, bridge loopback Blender MCP zero-setup (`127.0.0.1:9876`) portabile su qualsiasi PC con fallback headless.
-  - **Modalità attivabile Goldfish EGM (Apache-2.0):** unisce la memoria lunga di `Sistema D+` (*Elephant Spec*) a 1–2 revisioni *Goldfish* a memoria zero sullo stesso modello (**0 MB VRAM extra**) per intercettare blind spot, edge case e drift doc/codice prima di modificare file.
   - **Integrazione GitHub (`gh` CLI):** device flow OAuth via browser, elenco repository pubblici e privati e ispezione file senza mai esporre token al frontend.
-- **Pannelli Contestuali Dedicati (Activity-Gated):** ogni sezione ha il proprio pannello destro dedicato — `Silicon Scan` (Hardware), `Tensor Bench` (Modelli), **`Regia 3D`** (Studio 3D), **`Benchmark Radar`** (Benchmark), `Flusso Dati` (Download), `Sinapsi D+` (Memoria), `Telemetria` (Chat) — con animazioni **completamente statiche in standby** (`0` loop `requestAnimationFrame` a riposo) che si attivano solo durante scansioni, pipeline 3D, test, download o grafi reali.
+- **Pannelli Contestuali Dedicati (Activity-Gated):** ogni sezione ha il proprio pannello destro dedicato — `Silicon Scan` (Hardware), `Tensor Bench` (Modelli), **`Regia 3D`** (Studio 3D), **`Benchmark Radar`** (Benchmark), `Flusso Dati` (Download), `Sinapsi` (Memoria), `Telemetria` (Chat) — con animazioni **completamente statiche in standby** (`0` loop `requestAnimationFrame` a riposo) che si attivano solo durante scansioni, pipeline 3D, test, download o grafi reali.
 - **Altre sezioni:** **`Studio 3D`** (pipeline 3D automatizzata completa), `Immagini`, `Video`, `Clona un sito`, **`Benchmark` (suite unificata Arena + Benchmark)**, `Log`, `Impostazioni` + **Zoom globale fluido `70%–150%`** (`Ctrl +/-/0` e `Ctrl + rotella`) + badge versione dinamico (`AppVersion`).
 
 ---
 
-### 2. Motore di Memoria Persistente (`Sistema D+`)
+### 2. Memoria Automatica dei Progetti
 
-Implementato in [`memory_engine/`](memory_engine/) con interfaccia unificata `BaseMemorySystem`, hot-swap a caldo con backfill automatico e Write-Path asincrono non bloccante:
+Per chi usa Prism la memoria è una sola frase: **ricorda da solo quello che conta di ogni progetto**. Nella pagina **Memoria** si legge, con le proprie parole, che cosa è stato ricordato; **Elimina memoria** lo cancella davvero dal disco e le vecchie chat non lo riportano indietro.
 
-| Sistema | Architettura | Punti di forza |
-| :--- | :--- | :--- |
-| **Sistema A (`system_a`)** | Virtual Context Manager (stile OS / MemGPT) | 3 tier (`Core Memory` + `Recall Buffer` con puntatori `turn_id` + `Archival Storage`), parser comandi resiliente per modelli 7B–32B |
-| **Sistema B (`system_b`)** | Hybrid RAG + Ebbinghaus / ACT-R | SQLite FTS5 `BM25F` (peso 2.5× su identificatori esatti) + Dense Cosine + Reciprocal Rank Fusion (`RRF`) + decadimento/rinforzo cognitivo |
-| **Sistema C (`system_c`)** | Active Graph Memory (`Graphify` attivo) | Triple bi-temporali `(S, R, O)`, Entity Alias Resolution, multi-hop **Weighted Degree-Normalized PPR + Anchor Bridges**, sync bidirezionale UI |
-| **Sistema D+ (`hybrid_bc`, default)** | **Ibrido Adattivo B+C + Neural ONNX + Cross-Session + Idle Reflection** | Combina B + C tramite **Adaptive Query Router**, **Cross-Session Scope per Progetto** (`proj::<slug>_<sha1>`), **E5-small INT8 ONNX** + **Jina Reranker v2 INT8 ONNX** su CPU (**0 MB GPU VRAM**), **Surgical Stale Sentence Stripping**, **Window-Echo Dedup** e **Idle LLM Reflection** |
+| Cosa fa | Come (per chi sviluppa) |
+| :--- | :--- |
+| Ricorda obiettivi, regole e decisioni, e capisce quando una nuova sostituisce la vecchia | [`memory_engine/`](memory_engine/): un solo motore (`hybrid_bc`), ricerca per parole e per significato + grafo, fatti superati esclusi (`superseded_by`) |
+| Vale per tutte le chat della stessa cartella, separata dagli altri progetti | Ambito per progetto (`proj::<nome>_<impronta>`) |
+| Conosce il codice: dove si fa una cosa e chi la usa | [`prism_core/code_map.py`](prism_core/code_map.py): file, funzioni e usi in oltre dieci linguaggi, in memoria, aggiornata a ogni modifica; l'agente la usa con lo strumento `find_code` |
+| Non rallenta la chat e non occupa la scheda grafica | Scrittura in secondo piano, modelli di ricerca su processore |
 
 #### Risultati Misurati — Benchmark & Torture Suite
 
-| Benchmark / Torture Suite | Carico & Condizioni | Sistema D+ (`hybrid_bc`) | Metriche Chiave |
+| Benchmark / Torture Suite | Carico & Condizioni | Memoria di Prism (`hybrid_bc`) | Metriche Chiave |
 | :--- | :--- | :---: | :--- |
 | **65-Turn Core Suite** ([`benchmark_memory.py`](benchmark_memory.py)) | State Superseding, Audit Bi-Temporale, Multi-Hop 3-hop, Anti-Drift, Exact Code Needle, Alias Dedup (`<= 1024` tok) | **100.0%** | `10.3 ms` media · `631` tok medi · DB `995 KB` |
 | **128K Context Overflow** ([`stress_suite_d_plus.py`](stress_suite_d_plus.py)) | **157.398 token** (220 turni) testati su budget 4K / 8K / 32K / 128K | **100.0%** (4/4) | Compressione **282×** (`558` tok max) · `14.2–28.2 ms` warm |
@@ -118,7 +117,7 @@ Implementato in [`prism_core/`](prism_core/) e montato sul sidecar unico:
 - **Fit Engine & Hugging Face Model Explorer (`fit.py`, `catalog.py`):** calcolo compatibilità VRAM/MoE (`EXCELLENT` / `GOOD` / `TIGHT` / `TOO_LARGE`), ricerca live su Hugging Face con lista file `.gguf`, benchmark reali su modelli installati (`Misura installati`) con cleanup VRAM obbligatorio in `finally`.
 - **Download Manager Resumable + Disk-Safety Gate (`downloads.py`):** download HTTP chunked con `Range` resume, pausa/riprendi/annulla e **blocco obbligatorio di sicurezza disco** (riserva minima **15 GiB** liberi sul volume target).
 - **Smart VRAM Gateway & Anti-Spill (`gateway.py`):** apprende la retta empirica `VRAM(ctx) = intercept + slope · ctx` via regressione OLS per ogni modello, monitora lo spill GPU→RAM Windows tramite `spill_probe` e applica protezione automatica two-strike per impedire crolli di velocità.
-- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`read_file`, `write_file`, `list_files`, `search_code`, `run_tests`, `git_status`, `git_diff`, `run_shell`). Quando il contesto sta per riempirsi l'agente riassume la parte vecchia del lavoro e prosegue, le risposte tagliate vengono continuate, e una risposta che dice di aver letto un file mai aperto torna indietro finché il file non viene letto davvero. PDF (`export_pdf`) e Word (`export_docx`) si scrivono a pezzi, con il nome richiesto. Le modifiche ai file del progetto procedono senza domande, con una copia dell'originale sempre ripristinabile (`restore_file`); eliminazioni dei tuoi file, credenziali, shell e git distruttivo mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta). I test riparati registrano automaticamente pattern **Error → Fix** in Sistema D+.
+- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`read_file`, `write_file`, `list_files`, `search_code`, `run_tests`, `git_status`, `git_diff`, `run_shell`). Quando il contesto sta per riempirsi l'agente riassume la parte vecchia del lavoro e prosegue, le risposte tagliate vengono continuate, e una risposta che dice di aver letto un file mai aperto, o che ne indovina le funzioni dal nome, torna indietro una volta perché il file venga letto davvero; se insiste, porta un avviso. PDF (`export_pdf`) e Word (`export_docx`) si scrivono a pezzi, con il nome richiesto. Le modifiche ai file del progetto procedono senza domande, con una copia dell'originale sempre ripristinabile (`restore_file`); eliminazioni dei tuoi file, credenziali, shell e git distruttivo mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta). I test riparati registrano automaticamente pattern **Error → Fix** in Sistema D+.
 - **Model Auto-Tune (`autotune.py`):** testa combinazioni reali di GPU layers, KV-cache (`q8_0`/`q4_0`/`f16`), Flash Attention, context window e draft DFlash/speculativo direttamente sul proprio hardware, rileva lo spill VRAM→RAM e salva il profilo ottimale in SQLite (`model_autotune_profiles`).
 - **Headless Blender + Visual Review, Sculta 3D & Bob CLI (`blender_headless.py`, `sculta_engine.py`, `bob_engine.py`, `blender.rs`):** supporto Blender live/headless (`Scene.blend`, `wir_*`, preview PNG) affiancato dai motori pure-Rust **`Sculta 3D`** (`Sculta-Pipe` → `.glb` watertight + studio PNG 4-viste + lint `--critique` in ~15 ms a 0 VRAM) e **`Bob 3D`** (`bob_spec`, `bob_eval` tramite sidecar/WSL). Auto-rilevamento della build `llama.cpp` più recente (`v1.2.0+`).
 - **Skill del progetto:** Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
@@ -160,7 +159,7 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
   - **MapAnything** (`facebook/map-anything-apache`, Apache-2.0, CUDA + macOS MPS) con conversione verificata OpenCV → glTF Y-up → Blender Z-up (`det = +1`).
   - **Hunyuan3D-2.1** opzionale con esecuzione sequenziale **2-Stage** (`Shape PID A` → exit → `Paint --low-vram PID B` → exit) per restare entro 16 GiB VRAM.
   - **UniRig** (MIT, Python 3.11 + fallback `--use-sdpa`) + **fallback Auto-Rigging nativo Blender 5.3** (15 ossa umanoide bipede o prop articolato, skin weights normalizzati, export atomico `rigged.fbx` e animazioni NLA `TPose` / `Idle_Breath`).
-- **Memoria `Sistema D+`, Vision Critic & `Regia 3D`:** contesto di progetto persistito in `Sistema D+`, revisione visiva multi-vista con limite rigoroso di `2` passaggi (`MAX_CRITIC_PASSES = 2`), pannello destro dedicato **`Regia 3D`** ed export multi-formato (`.glb`, `.blend`, `.fbx`, `.step`, `.stl`).
+- **Memoria, Vision Critic & `Regia 3D`:** contesto del progetto 3D ricordato in automatico, revisione visiva multi-vista con limite rigoroso di `2` passaggi (`MAX_CRITIC_PASSES = 2`), pannello destro dedicato **`Regia 3D`** ed export multi-formato (`.glb`, `.blend`, `.fbx`, `.step`, `.stl`).
 
 ---
 
@@ -171,10 +170,10 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 | **Dipendenza LM Studio** | Presente per inferenza/catalogo | **Zero (rimossa al 100%)** — libreria e runtime gestiti nativamente |
 | **Runtime Locali** | Singolo backend | **`llama.cpp` + `Strata` + `qwen4_fast`** + multi-backend (`MLX`, `vLLM`, `Ollama`, `OpenAI-compatible`) |
 | **Benchmark & Arena** | Test separati e basici | **Monster Benchmark Suite unificata** (8 pilastri, 26 task con seed, **Blender 3D 3-viste**, **Three.js 60 FPS live**, UI Grounding, McNemar/Holm, Classifica automatica, export nativo HTML/MD/CSV/JSON) |
-| **Memoria Persistente** | Episodica base | **Sistema D+** (4 motori hot-swap, Cross-Session Project Scope, ONNX E5 + Jina Reranker 0 MB VRAM, Idle Reflection, Active Graphify) |
+| **Memoria Persistente** | Episodica base | **Automatica**: una per progetto, senza impostazioni, con mappa del codice e 0 MB di VRAM |
 | **Velocità `tok/s` Modelli Installati** | Stime statiche | **Solo misure reali** persistite in SQLite + `Misura installati` con auto-unload VRAM |
 | **Interfaccia & Visualizzazione** | Dashboard classica | **Terminale unificato + Backbone 3D live + Token Lab + Active Graphify + Pannelli contestuali activity-gated + Boot W3 Argmax** |
-| **Agentic Loop & Sicurezza** | Tool base | **Approval Gate interattivo**, confinamento workspace, Computer Use, Error→Fix in Sistema D+, Vault **DPAPI** |
+| **Agentic Loop & Sicurezza** | Tool base | **Approval Gate interattivo**, confinamento workspace, Computer Use, errori risolti ricordati nel progetto, Vault **DPAPI** |
 
 ---
 
@@ -183,7 +182,7 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 ### Prerequisiti
 - **Windows 10/11 x64** (o **macOS Apple Silicon** per sviluppo cross-platform)
 - **Node.js 20+** e **npm**
-- **Python 3.11+** (`fastapi`, `uvicorn`, `pydantic`, `pytest`; opzionali per neural D+: `onnxruntime`, `tokenizers`, `numpy`)
+- **Python 3.11+** (`fastapi`, `uvicorn`, `pydantic`, `pytest`; opzionali per la ricerca per significato: `onnxruntime`, `tokenizers`, `numpy`)
 - **Rust toolchain (`rustc` + `cargo`)** e **Visual Studio 2022 Build Tools (C++)** per compilare l'eseguibile nativo Tauri 2
 
 ### 1. Clona il repository
@@ -218,6 +217,20 @@ npm --prefix desktop run tauri dev
 npm --prefix desktop run tauri build -- --no-bundle
 ```
 
+### 4. Installer Windows completo (per PC senza Python né `llama-server`)
+
+```bash
+# Python 3.13 x64 con le librerie che viaggiano nel pacchetto
+python -m pip install -r installer/requirements.txt
+
+# --runtime: cartella di una build di llama.cpp per Windows x64 (con ggml-cuda.dll per le GPU NVIDIA)
+# --vulkan: facoltativo, la stessa build in versione Vulkan (llama-<build>-bin-win-vulkan-x64.zip), per le GPU AMD e Intel Arc
+# --embeddings: facoltativo, cartella di multilingual-e5-small per la ricerca per significato nella memoria
+python installer/build_windows.py --runtime <cartella> --vulkan <cartella> --embeddings <cartella>
+```
+
+Crea in `release/installer/` un unico `-setup.exe` che si installa senza diritti di amministratore. Dentro ci sono l'app, Python con le sue librerie, `llama-server` e le librerie Visual C++: su un altro PC resta da scaricare solo un modello, dalla pagina **Modelli**. Lo script non scarica nulla e si ferma se una libreria è diversa dalla versione prevista. Con Vulkan le schede dedicate AMD e Intel Arc vengono usate da sole; la grafica integrata nel processore no, perché è più lenta del processore stesso. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio.
+
 > **Scaricare la build pronta:** per Windows x64 puoi scaricare direttamente `KikkoderisoPrism.exe` dalla pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases) verificando lo `SHA256SUMS.txt`.
 
 ---
@@ -225,10 +238,10 @@ npm --prefix desktop run tauri build -- --no-bundle
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (388 test su 26 file: Sistema D+, Prism Core, Goldfish EGM, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
-python -m pytest memory_engine/tests/ prism_core/tests/ -v
+# Suite completa Python (547 test su 30 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
+python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v
 
-# Suite completa Frontend (59 test su 12 file: agent, pdf, memory, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
+# Suite completa Frontend (66 test su 12 file: agent, pdf, memory, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
 # Benchmark comparativo 65 turni (Sistemi A, B, C, D+)
@@ -252,8 +265,8 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 ## Documentazione Approfondita
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Architettura completa, sicurezza, igiene VRAM, UI e mappa integrale dei moduli.
-- [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Motore di memoria persistente multi-architettura (`A / B / C / D+`) e KV-Cache.
-- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **116 endpoint REST** loopback e dei **40 comandi Tauri IPC**.
+- [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Come funziona dentro la memoria automatica.
+- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **115 endpoint REST** loopback e dei **36 comandi Tauri IPC**.
 - [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
 - [`docs/RELEASE_v0.7.2.md`](docs/RELEASE_v0.7.2.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.7.2 e cronologia versioni.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.

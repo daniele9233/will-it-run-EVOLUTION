@@ -211,7 +211,6 @@ export function createMap(canvas:HTMLCanvasElement, atlas: Atlas) {
       if(!v.visible.has(i)||!v.visible.has(j))return;
       const routeEdge=route.has(i)&&route.has(j);
       const traversedEdge=!!mem?.traversedEdges.has(idx);
-      const supEdge=!!mem?.supersededEdges.has(idx);
       const active=i===focus||j===focus;
       if(!v.edges&&!routeEdge&&!traversedEdge)return;
       const a=positions[i]!,b=positions[j]!;
@@ -219,29 +218,14 @@ export function createMap(canvas:HTMLCanvasElement, atlas: Atlas) {
       const cross=u.group!==s.group;
       const strand=(cross?.082:.09)*Math.sin(idx*19);
       const k={x:(a.x+b.x)*.5+(a.y-b.y)*strand,y:(a.y+b.y)*.5+(b.x-a.x)*strand};
-      const tone=routeEdge?"#fff1c1":traversedEdge?"#63d297":supEdge?"#a65a62":active?colors[focus]!:colors[i]!;
+      const tone=routeEdge?"#fff1c1":traversedEdge?"#63d297":active?colors[focus]!:colors[i]!;
       const marked=onPath(i)||onPath(j);
       base.strokeStyle=tone;
-      base.globalAlpha=routeEdge?.96:traversedEdge?.88:supEdge?.24:!marked?.043:active?.58:v.hover>=0?.1:cross?.234:.235;
-      base.lineWidth=(routeEdge?2.3:traversedEdge?1.95:active?1.08:supEdge?.72:cross?.76:.78)*zoomFactor;
-      if(supEdge)base.setLineDash([4,4]);
+      base.globalAlpha=routeEdge?.96:traversedEdge?.88:!marked?.043:active?.58:v.hover>=0?.1:cross?.234:.235;
+      base.lineWidth=(routeEdge?2.3:traversedEdge?1.95:active?1.08:cross?.76:.78)*zoomFactor;
       base.beginPath();base.moveTo(a.x,a.y);base.quadraticCurveTo(k.x,k.y,b.x,b.y);base.stroke();
-      if(supEdge)base.setLineDash([]);
-      if(routeEdge || traversedEdge || (!supEdge && marked && (active||cross||idx%21===0))){
+      if(routeEdge || traversedEdge || (marked && (active||cross||idx%21===0))){
         pulsePaths.push({a,b,k,ink:tone,delay:(idx*.618)%1,rate:(routeEdge||traversedEdge?.48:.12)+(idx%13)/90});
-      }
-      if(mem && (traversedEdge || active) && v.labels){
-        const rel=mem.edgeLabels.get(idx);
-        if(rel){
-          base.save();
-          base.globalCompositeOperation="source-over";
-          base.globalAlpha=traversedEdge?.92:.7;
-          base.font="10px Consolas, monospace";
-          base.fillStyle=traversedEdge?"#63d297":supEdge?"#c47c83":"#c9c5bc";
-          base.textAlign="center";base.textBaseline="middle";
-          base.fillText(rel,k.x,k.y-5);
-          base.restore();
-        }
       }
     });
     for(const id of v.visible) {
@@ -251,22 +235,18 @@ export function createMap(canvas:HTMLCanvasElement, atlas: Atlas) {
       const match=v.matches?.has(id);
       const isAnchor=!!mem?.anchors.has(id);
       const isRetrieved=!!mem?.retrieved.has(id);
-      const isSup=!!mem?.superseded.has(id);
       const key=id===focus||id===v.selected||route.has(id)||isAnchor||(!manyMatches&&match);
-      const lit=!isSup && onPath(id)&&(v.hover<0||direct.has(id)||key||isRetrieved);
+      const lit=onPath(id)&&(v.hover<0||direct.has(id)||key||isRetrieved);
       const r=(isAnchor?5.2:isRetrieved?3.8:key?4.7:hub?3.5:node.level===1?2.35:match?1.95:node.level===2?1.52:1.04)*zoomFactor;
       const halo=r*(isAnchor?9.5:isRetrieved?7.2:key?8:hub?7:4);
-      base.globalAlpha=isSup?.12:isAnchor?.96:isRetrieved?.82:key?.93:lit?hub?.75:match?.59:.43:.1;
+      base.globalAlpha=isAnchor?.96:isRetrieved?.82:key?.93:lit?hub?.75:match?.59:.43:.1;
       base.drawImage(stamps[node.group]!,p.x-halo,p.y-halo,halo*2,halo*2);
-      base.globalAlpha=isSup?.36:key||isRetrieved?1:lit?.94:.28;
-      pin(base,p,r,isAnchor?"#ffd166":isRetrieved?"#63d297":isSup?"#8c5258":colors[id]!);
-      if(hub||key||node.level===1||isRetrieved)pin(base,p,r*.56,isSup?"#382225":"#f7f4e3");
+      base.globalAlpha=key||isRetrieved?1:lit?.94:.28;
+      pin(base,p,r,isAnchor?"#ffd166":isRetrieved?"#63d297":colors[id]!);
+      if(hub||key||node.level===1||isRetrieved)pin(base,p,r*.56,"#f7f4e3");
       if(isAnchor){
         base.strokeStyle="#fff1c1";base.lineWidth=1.5;base.globalAlpha=.95;
         base.beginPath();base.arc(p.x,p.y,r+4.5,0,tau);base.stroke();
-      } else if(isSup){
-        base.strokeStyle="#c47c83";base.lineWidth=1;base.globalAlpha=.65;
-        base.setLineDash([2,2]);base.beginPath();base.arc(p.x,p.y,r+3,0,tau);base.stroke();base.setLineDash([]);
       }
     }
     base.globalCompositeOperation="source-over";base.globalAlpha=1;
@@ -280,13 +260,12 @@ export function createMap(canvas:HTMLCanvasElement, atlas: Atlas) {
       const a=positions[id]!,node=atlas.nodes[id]!;
       const isAnchor = !!mem?.anchors.has(id);
       const isRetrieved = !!mem?.retrieved.has(id);
-      const isSup = !!mem?.superseded.has(id);
       const important=id===v.hover||id===v.selected||route.has(id)||isAnchor;
       if(!important&&(!v.labels||!onPath(id)||(!compactGraph&&!isRetrieved&&node.level>(zoom>3?2:zoom>1.6?1:0))))continue;
       if(!important&&w<520&&node.level===0&&id%2)continue;
       const fs=cap(w/93,11,16);
       base.font=(important?"bold ":"")+fs+'px Consolas, monospace';
-      const text=isSup?`${node.label} ×`:node.label;
+      const text=node.label;
       const width=base.measureText(text).width+16;
       if(a.x<0||a.x>w||a.y<0||a.y>h)continue;
       const x=cap(a.x-width/2,4,Math.max(4,w-width-4));
@@ -298,7 +277,7 @@ export function createMap(canvas:HTMLCanvasElement, atlas: Atlas) {
       boxes.push({x,y,width,height:fs+10,id});
       base.beginPath();base.roundRect(x,y,width,fs+10,5);
       base.fillStyle=isAnchor?"#ffd166":important?colors[id]!:"#0e0e0ee8";base.fill();
-      base.fillStyle=isAnchor||important?"#10110f":isRetrieved?"#63d297":isSup?"#c47c83":colors[id]!;
+      base.fillStyle=isAnchor||important?"#10110f":isRetrieved?"#63d297":colors[id]!;
       base.textBaseline="middle";base.fillText(text,x+8,y+fs/2+5);
     }
   }

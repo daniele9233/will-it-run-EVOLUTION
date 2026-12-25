@@ -2,7 +2,7 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate:** **116 endpoint HTTP** (`13` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0 + `1` Goldfish EGM) e **40 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **115 endpoint HTTP** (`13` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **36 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -14,23 +14,23 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 | :--- | :--- | :---: | :--- |
 | `GET` | `/health` | No | Stato readiness sidecar, versioni engine, stato modelli ONNX |
 | `GET` | `/v1/memory/sessions` | Bearer | Elenco sessioni/progetti presenti nello store SQLite |
+| `GET` | `/v1/memory/projects` | Bearer | Che cosa Prism ricorda di ogni progetto (`projects`: nome, chat, obiettivo, frasi ricordate) e chat già lette o dimenticate (`known_chats`) |
+| `DELETE` | `/v1/memory/projects/{scope_id}` | Bearer | Elimina per sempre la memoria di un progetto (`{"forgotten": true}`) |
 | `GET` | `/v1/memory/overview` | Bearer | Panoramica cross-sessione (`sessions`, `recent_turns`, `memories`, `task_states`, `latest_graph`) con flush automatico delle scritture pendenti |
 | `POST` | `/v1/memory/llm_runtime` | Bearer | Registra endpoint/stato `llm_busy` del runtime locale per Idle Reflection |
 | `POST` | `/v1/memory/reflect` | Bearer | Trigger esplicito (o idle) della riflessione asincrona sul turno corrente |
 | `POST` | `/v1/memory/ingest` | Bearer | Ingestione turno (`turn_id`, `role`, `content`, `scope_id`, `metadata`) |
 | `POST` | `/v1/memory/retrieve` | Bearer | Retrieval memoria entro `token_budget` con metadata spiegabili e `GraphActivationEvent` |
 | `POST` | `/v1/memory/assemble` | Bearer | Assemblaggio prompt KV-Cache-safe (Block 0..3 + Window-Echo Dedup) |
-| `POST` | `/v1/memory/hot_swap` | Bearer | Cambio a caldo tra `system_a`, `system_b`, `system_c`, `hybrid_bc` con backfill |
 | `POST` | `/v1/memory/consolidate` | Bearer | Consolidamento manuale (dedup, superseding, WAL checkpoint) |
 | `GET` | `/v1/memory/inspect` | Bearer | Ispezione completa `ACTIVE_TASK_STATE`, conteggi e metriche per UI `Memoria` |
-| `GET` | `/v1/memory/graph` | Bearer | Snapshot nodi/archi del grafo Graphify (incluso stato `active` / `superseded`) |
-| `POST` | `/v1/memory/graph/mutate` | Bearer | Mutazione bidirezionale del grafo dalla UI (aggiungi/modifica/depreca nodi o archi) |
+| `GET` | `/v1/memory/graph` | Bearer | Grafo del progetto: ricordi e, se il progetto è una cartella, file del codice con i loro collegamenti (`entity_type: "Code"`, `area` = cartella) |
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 & EGM (103 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (102 rotte)
 
-Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte), [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte) e [`prism_core/egm.py`](../prism_core/egm.py) (`1` rotta):
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
 
 ### Hardware & Benchmark Reali
 | Metodo | Endpoint | Descrizione |
@@ -146,14 +146,6 @@ Montato su `/v1/computer/*` da [`prism_core/routes.py`](../prism_core/routes.py)
 | `GET` | `/v1/computer/artifact` | Restituisce screenshot PNG / overlay Set-of-Mark (`?path=...`) tramite `core_binary` |
 | `GET` | `/v1/computer/audit` | Restituisce il registro audit redatto (`audit.jsonl`, zero password/segreti) |
 
-### Elephant-Goldfish Model (EGM · `prism_core/egm.py` · 1 rotta + modalità agente · Apache-2.0)
-
-Ispirato a `google/elephant-goldfish-model` (Apache-2.0). Integrato in `POST /v1/agent/turn` tramite `enable_egm: true` e `egm_passes: 1|2` (**0 MB VRAM extra**: riusa il modello già caricato con una fase *Elephant Spec* + revisione stateless *Goldfish* a memoria zero).
-
-| Metodo | Endpoint | Descrizione |
-| :--- | :--- | :--- |
-| `POST` | `/v1/egm/drift` | Esegue l'audit deterministico doc-vs-codice sul workspace (allineamento versioni, rotte duplicate, endpoint/IPC non documentati) |
-
 ### Bob 3D CLI (Tool Agentici · v0.6.0)
 
 [`prism_core/bob_engine.py`](../prism_core/bob_engine.py) è esposto attraverso il registry tool del sidecar (`/v1/tools/execute` e `/v1/agent/turn`) con i due tool `bob_spec` (rischio basso) e `bob_eval` (rischio medio, genera `scene.glb` e preview PNG nel workspace via binario nativo o WSL su Windows).
@@ -247,4 +239,4 @@ Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs
 | **Toolkit Progetto** | `project_snapshot`, `project_workspace`, `project_read`, `project_write`, `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
 | **GitHub CLI** | `github_login`, `github_cancel_login`, `github_repositories` |
 | **Blender MCP Live** | `blender_scene`, `blender_execute` |
-| **Memory Engine & Core Proxy** | `memory_status`, `memory_ingest`, `memory_retrieve`, `memory_hot_swap`, `memory_consolidate`, `memory_inspect`, `memory_graph_state`, `memory_graph_mutate`, `memory_reflect`, `core_request`, `core_binary` |
+| **Memory Engine & Core Proxy** | `memory_status`, `memory_ingest`, `memory_retrieve`, `memory_graph_state`, `memory_reflect`, `core_request`, `core_binary` |

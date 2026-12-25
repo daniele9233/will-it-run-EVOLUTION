@@ -187,6 +187,8 @@ class MemoryEngine:
         self._write_errors: list[str] = []
         self._write_reports: list[IngestReport] = []
         self._worker_lock = threading.Lock()
+        self._write_guard = threading.RLock()
+        self._forgotten = False
         self._worker_thread: threading.Thread | None = None
 
     @property
@@ -227,12 +229,43 @@ class MemoryEngine:
         enqueue_reflection: bool = True,
     ) -> IngestReport:
         """Synchronous Write-Path ingestion (persists raw turn + updates active system)."""
+        with self._write_guard:
+            if self._forgotten:
+                raise RuntimeError("project_memory_deleted")
+            return self._ingest(
+                turn_id, role, content, metadata,
+                sync_all_engines=sync_all_engines, origin_session_id=origin_session_id, enqueue_reflection=enqueue_reflection,
+            )
+
+    def forget(self) -> bool:
+        """Delete this project's memory. Whatever was still being written or thought about is discarded."""
+        self.flush_writes()
+        with self._write_guard:
+            self._forgotten = True
+            deleted = self.storage.forget_scope(self.scope_id)
+        self.shutdown()
+        return deleted
+
+    def _ingest(
+        self,
+        turn_id: int,
+        role: Role,
+        content: str,
+        metadata: dict[str, Any] | None,
+        *,
+        sync_all_engines: bool,
+        origin_session_id: str | None,
+        enqueue_reflection: bool,
+    ) -> IngestReport:
         origin = origin_session_id or self.chat_session_id
         global_turn_id = (
             self.storage.resolve_global_turn_id(self.scope_id, origin, turn_id)
             if self.is_project_scoped
             else turn_id
         )
+        if any(turn.role == role and turn.content == content for turn in self.storage.fetch_raw_turn(self.scope_id, global_turn_id)):
+            # The app saves a message as soon as it is written and again with the answer.
+            return IngestReport(session_id=self.scope_id, turn_id=global_turn_id, role=role, engine_id=self.active_engine_id)
         tok_count = self.counter.count(content)
         self.storage.save_raw_turn(
             self.scope_id,
@@ -269,6 +302,12 @@ class MemoryEngine:
 
     def apply_reflection_extraction(self, turn_id: int, role: str, ext: ExtractionResult) -> dict[str, int]:
         """Merge verified implicit facts/triples from Idle LLM Reflection into Task Anchor + B + C."""
+        with self._write_guard:
+            if self._forgotten:
+                return {"facts_added": 0, "triples_added": 0, "conflicts_resolved": 0}
+            return self._apply_reflection(turn_id, role, ext)
+
+    def _apply_reflection(self, turn_id: int, role: str, ext: ExtractionResult) -> dict[str, int]:
         _, _, _ = self.task_manager.apply_extraction(self.scope_id, turn_id, ext, role=role)
         facts_added = 0
         triples_added = 0
@@ -395,21 +434,23 @@ class MemoryEngine:
         self._last_bundle = bundle
         if bundle.graph_activation is not None:
             self._last_graph_event = bundle.graph_activation
-        self.storage.record_trace(
-            session_id=self.session_id,
-            turn_id=turn_ref,
-            engine_name=self.active_engine_id,
-            query_text=query[:300],
-            tokens_used=bundle.tokens_used,
-            latency_ms=bundle.latency_ms,
-            payload={
-                "retrieved_count": len(bundle.retrieved_items),
-                "temporal_mode": bundle.temporal_mode,
-                "state_epoch": bundle.state_epoch,
-                "graph_anchors": bundle.graph_activation.anchor_node_ids if bundle.graph_activation else [],
-                "graph_retrieved": bundle.graph_activation.retrieved_node_ids if bundle.graph_activation else [],
-            },
-        )
+        with self._write_guard:
+            if not self._forgotten:
+                self.storage.record_trace(
+                    session_id=self.session_id,
+                    turn_id=turn_ref,
+                    engine_name=self.active_engine_id,
+                    query_text=query[:300],
+                    tokens_used=bundle.tokens_used,
+                    latency_ms=bundle.latency_ms,
+                    payload={
+                        "retrieved_count": len(bundle.retrieved_items),
+                        "temporal_mode": bundle.temporal_mode,
+                        "state_epoch": bundle.state_epoch,
+                        "graph_anchors": bundle.graph_activation.anchor_node_ids if bundle.graph_activation else [],
+                        "graph_retrieved": bundle.graph_activation.retrieved_node_ids if bundle.graph_activation else [],
+                    },
+                )
         return bundle
 
     def assemble_prompt(

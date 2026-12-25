@@ -300,7 +300,7 @@ class HybridBCMemorySystem(BaseMemorySystem):
                 push_b(limit=7 if is_compound_query else 6)
 
         retrieved_text, retrieved_tokens, kept_idx = self.budget_manager.pack_lines(
-            "[HYBRID_BC_MEMORY]",
+            "[HYBRID_BC_MEMORY] T1, T2… è l'ordine nel tempo: se due ricordi si contraddicono, vale quello con il numero T più alto.",
             merged_lines,
             retrieved_cap,
             footer="[/HYBRID_BC_MEMORY]",

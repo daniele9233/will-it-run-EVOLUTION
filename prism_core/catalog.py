@@ -95,7 +95,7 @@ _SEED_MODELS: tuple[dict[str, Any], ...] = (
         "quant": "Q4_K_M",
     },
     {
-        "repo": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+        "repo": "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
         "name": "Qwen2.5 Coder 14B Instruct",
         "params_b": 14.7,
         "active_params_b": 14.7,
@@ -157,7 +157,7 @@ _SEED_MODELS: tuple[dict[str, Any], ...] = (
         "quant": "IQ3_M",
     },
     {
-        "repo": "bartowski/deepseek-ai_DeepSeek-R1-Distill-Qwen-14B-GGUF",
+        "repo": "bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF",
         "name": "DeepSeek R1 Distill Qwen 14B",
         "params_b": 14.8,
         "active_params_b": 14.8,
@@ -178,7 +178,7 @@ _SEED_MODELS: tuple[dict[str, Any], ...] = (
         "quant": "IQ4_XS",
     },
     {
-        "repo": "bartowski/microsoft_phi-4-GGUF",
+        "repo": "bartowski/phi-4-GGUF",
         "name": "Phi-4 14B",
         "params_b": 14.7,
         "active_params_b": 14.7,
@@ -189,7 +189,7 @@ _SEED_MODELS: tuple[dict[str, Any], ...] = (
         "quant": "Q4_K_M",
     },
     {
-        "repo": "Qwen/Qwen2.5-VL-7B-Instruct-GGUF",
+        "repo": "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
         "name": "Qwen2.5 VL 7B Vision",
         "params_b": 7.6,
         "active_params_b": 7.6,
@@ -197,7 +197,7 @@ _SEED_MODELS: tuple[dict[str, Any], ...] = (
         "vision": True,
         "tool_use": True,
         "max_context": 32768,
-        "quant": "Q6_K",
+        "quant": "Q4_K_M",
     },
     {
         "repo": "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",
@@ -222,7 +222,7 @@ _SEED_MODELS: tuple[dict[str, Any], ...] = (
         "quant": "Q6_K",
     },
     {
-        "repo": "bartowski/Qwen3-8B-abliterated-GGUF",
+        "repo": "bartowski/mlabonne_Qwen3-8B-abliterated-GGUF",
         "name": "Qwen3 8B Abliterated (Uncensored)",
         "params_b": 8.2,
         "active_params_b": 8.2,
@@ -576,7 +576,8 @@ class CatalogService:
             path = str(entry.get("path") or "")
             if not path.lower().endswith(".gguf") or _AUX_GGUF_RE.search(path):
                 continue
-            if re.search(r"-0000[2-9]-of-\d+\.gguf$", path.lower()):
+            # Prism downloads one file: the first part alone would never start.
+            if re.search(r"-\d{5}-of-\d{5}\.gguf$", path.lower()):
                 continue
             size_b = int((entry.get("lfs") or {}).get("size") or entry.get("size") or 0)
             if size_b <= 0:

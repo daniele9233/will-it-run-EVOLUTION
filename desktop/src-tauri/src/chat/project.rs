@@ -735,7 +735,7 @@ pub struct ScriptResult {
 }
 
 #[tauri::command]
-pub async fn project_run_python(source: Source, code: String) -> Result<ScriptResult, String> {
+pub async fn project_run_python(app: tauri::AppHandle, source: Source, code: String) -> Result<ScriptResult, String> {
     if code.trim().is_empty() || code.len() > 80_000 {
         return Err("invalid_project_file".into());
     }
@@ -743,7 +743,7 @@ pub async fn project_run_python(source: Source, code: String) -> Result<ScriptRe
         return Err("invalid_directory".into());
     };
     let root = folder(&location)?;
-    let python_bin = if cfg!(windows) { "python" } else { "python3" };
+    let python_bin = crate::bundle::python(&app).unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
     let mut cmd = tokio::process::Command::new(python_bin);
     cmd.arg("-c").arg(&code)
         .current_dir(&root)
