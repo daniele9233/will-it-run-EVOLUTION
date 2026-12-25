@@ -15,14 +15,14 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 2. **Livello Host Nativo (`desktop/src-tauri/src/`) — Rust + Tauri 2**
    - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server`, `Strata`, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
    - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
-   - Espone **36 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
+   - Espone **41 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **115 endpoint HTTP** (`114` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **126 endpoint HTTP** (`125` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
    - Ospita sia la memoria automatica dei progetti (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Unified Monster Benchmark Suite v2.0**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **mappa del codice** (`code_map.py`), Tools con Sculta, Bob, **Blender MCP portabile** e **Computer Use 2.0 sempre attivo**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
 
 ---
 
-## Percorsi aggiunti dopo la v0.7.2 (nel codice, non ancora in una release)
+## Percorsi aggiunti nella v0.8.0
 
 | Flusso | Componenti |
 | --- | --- |
@@ -32,11 +32,29 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 | Grafo del progetto | `GET /v1/memory/graph` unisce i ricordi (id positivi) e i file del codice (id negativi); un file nominato in chat resta un nodo solo. `memory.ts` (`graphEventToAtlas`), `GraphLab.tsx`. |
 | Cambi di idea | `extractor.py` riconosce le scelte nuove dette con parole proprie; `task_state.py` (`keep_settled`) impedisce al modello di annullare una scelta della persona; `types.py` (`ActiveTaskState.up_to_date`) aggiorna le regole che nominavano la scelta vecchia; `system_d_hybrid_bc.py` numera i ricordi (T1, T2…) perché valga il più recente. |
 | Lavori lunghi | `agent.py` (`_make_room`, continuazione delle risposte tagliate) e `file_claims.py`: dettagli nella tabella della sezione 2. |
+| Lavori che sopravvivono alla chiusura | `agent_runs.py` (`RunStore`, tabella nello stesso SQLite) salva la conversazione dell'agente a ogni passo; `agent.py` (`_continue_run`) riprende. Un'azione interrotta a metà viene controllata, non ripetuta. In chat: `lib/chat-turns.ts` e `ChatMessage.tsx`. |
+| Prima il piano | `agent.py` (`_LOOKS`, `_PLAN`): il motore rifiuta ogni strumento che cambia qualcosa, qualunque cosa chieda il modello. Gli strumenti offerti restano gli stessi, quindi la KV-cache resta valida. |
+| Differenze e annulla | `changes.py`: contenuto dei file prima e dopo ogni risposta, accanto a `file_copies.py`. `Watch` confronta il progetto prima e dopo un comando (fino a 3.000 file e 40 MB). Interfaccia: `AnswerWork.tsx`. |
+| Controllo finale | `agent.py` (`_left_to_do`), una volta per richiesta: elenco aperto, test falliti, codice non provato, confronto con la richiesta. |
+| Comandi in sottofondo | `background.py`; su Windows il Job Object di `guard.rs` li chiude anche se Prism viene chiuso di forza. |
+| Guardia sul modello | `watchdog.py`: `loop_start` trova un testo che si ripete (parole 600 caratteri, codice 6.000), `Pulse` misura il silenzio e chiede a `/slots`, ogni 4 secondi, se llama-server sta lavorando (60 s mentre scrive, 300 s mentre legge), `going_round` conta errori e versioni di file che tornano. Un modello congelato porta `model_stuck`: `chat.ts` lo scarica, lo riaccende e usa `continue_run`. |
+| Guardia nella chat semplice | `pulse.rs` legge la risposta e misura il silenzio; `repetition.ts` applica le stesse regole di `watchdog.py` (casi comuni in `repetition-cases.json`) e `rescue.ts` decide se tagliare, ripartire o fermarsi. |
+| Riga di attività | `activity.ts` traduce lo stato in parole; `WorkingLine.tsx` esiste solo mentre Prism lavora, quindi a riposo non c'è nessuna animazione. |
+| Collegamento col modello | `model_link.py`: interruzione immediata, nuovi tentativi, errori spiegati. Se il server si chiude, la risposta porta `model_lost` e `chat.ts` lo riavvia e continua con `continue_run`. |
+| Archivi al sicuro | `memory_engine/safe_db.py` (controllo e copia di SQLite all'avvio), `src-tauri/src/history.rs` e `lib/chat-store.ts` (un file per chat). |
+| Codifica dei testi | `file_search.py` (`decoded`, `encoded`) e `attachments.rs` (`text_of`): UTF-8, UTF-16 e Windows-1252, conservate quando si salva. |
+| Messaggi durante il lavoro | `POST /v1/agent/message/{progress_id}`; ciò che arriva durante l'ultima risposta torna come `unread` e diventa il messaggio seguente. |
+| Documenti da leggere | `document_reader.py`: PDF, Word, Excel e PowerPoint a pagine per `read_file` e `grep`. |
+| Fogli Excel | `xlsx_export.py` scrive il file, `sheet_formulas.py` calcola le formule prima di salvare. |
+| Strumenti esterni | `mcp_client.py`: client MCP su stdin/stdout e HTTP; chiavi cifrate come quelle cloud. Interfaccia: `ExternalTools.tsx`. |
+| Avvisi di sistema | `src-tauri/src/notify.rs` (Windows, macOS, Linux). |
 | Documenti Word e PDF | `documents.py`, `markdown_blocks.py`, `docx_export.py`, `pdf_export.py`: strumenti `export_docx` ed `export_pdf`. |
 | Browser | `computer_use.py`: lettore di pagina con riferimenti stabili, shadow DOM, suggerimenti, date, finestre e risultati in ritardo. Si accende da solo quando la richiesta lo chiede. |
 | Video di anteprima 3D | `studio3d_previs.py`, dentro il GPU Lease di `studio3d.py`: `.mp4`, sequenze RGB / profondità / normali, traiettoria e storyboard. Richiede FFmpeg (`PATH`, cartelle comuni o `PRISM_FFMPEG`). |
 | Installer Windows | `installer/build_windows.py`, `installer/tauri.windows.json`, `src-tauri/src/bundle.rs`: motore, Python e `llama-server` viaggiano nel pacchetto e hanno la precedenza sulle copie esterne. L'exe sciolto usa invece il codice Python del repository in cui si trova. |
 | Goldfish EGM | Rimosso: rotte `/v1/egm/*`, pannello e pulsante non esistono più. |
+
+I risultati delle prove e i limiti noti sono nelle [note della v0.8.0](RELEASE_v0.8.0.md).
 
 ## Percorsi aggiunti nella v0.7.2
 
@@ -145,7 +163,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 ```text
 will-it-run-EVOLUTION/
 ├── README.md                              # Panoramica completa, metriche e quickstart
-├── CHANGELOG.md                           # Cronologia release (v0.5.1–v0.7.2) e novità in lavorazione
+├── CHANGELOG.md                           # Cronologia release (v0.5.1–v0.8.0)
 ├── AGENTS.md                              # Invarianti architetturali e regole del progetto
 ├── STUDIO3D_SKILL.md                      # Specifica tecnica e invarianti Studio 3D (Milestone 1–4)
 ├── CHAT_ARCHITECTURE.md                   # Come la chat trova modelli e runtime e prepara il contesto
@@ -156,7 +174,8 @@ will-it-run-EVOLUTION/
 │   ├── prism-v0.6.0.svg                   # Copertina release v0.6.0
 │   ├── prism-v0.7.0.svg                   # Copertina release v0.7.0
 │   ├── prism-v0.7.1.svg                   # Copertina release v0.7.1
-│   └── prism-v0.7.2.svg                   # Copertina release v0.7.2
+│   ├── prism-v0.7.2.svg                   # Copertina release v0.7.2
+│   └── prism-v0.8.0.svg                   # Copertina release v0.8.0
 ├── benchmark_memory.py                    # Benchmark della memoria su 65 turni (4 motori a confronto)
 ├── benchmark_ultra_long.py                # Stress-test contesti ultra-lunghi (Blender + Codebase)
 ├── stress_suite_d_plus.py                 # 6 prove estreme della memoria (fino a 157K token)
@@ -165,17 +184,19 @@ will-it-run-EVOLUTION/
 ├── docs/
 │   ├── ARCHITECTURE.md                    # Questo documento
 │   ├── MEMORY_ENGINE.md                   # La memoria automatica da dentro: motori a confronto e KV-Cache
-│   ├── API_REFERENCE.md                   # Riferimento completo 115 rotte HTTP + 36 comandi IPC
+│   ├── API_REFERENCE.md                   # Riferimento completo 126 rotte HTTP + 41 comandi IPC
 │   ├── RELEASE_v0.5.1.md                  # Note di rilascio v0.5.1 (Muse Glimmer, Chat, CAD3D)
 │   ├── RELEASE_v0.6.0.md                  # Note di rilascio v0.6.0 (Studio 3D M1–M4, Auto-Tune, Bob)
 │   ├── RELEASE_v0.7.0.md                  # Note di rilascio v0.7.0 (Computer Use 2.0 Nativo + Build Windows)
 │   ├── RELEASE_v0.7.1.md                  # Note di rilascio v0.7.1 (Goldfish EGM, poi rimosso; benchmark v2.0)
-│   └── RELEASE_v0.7.2.md                  # Note di rilascio v0.7.2 (strumenti sempre attivi, Qwen4 Vision, pannelli)
+│   ├── RELEASE_v0.7.2.md                  # Note di rilascio v0.7.2 (strumenti sempre attivi, Qwen4 Vision, pannelli)
+│   └── RELEASE_v0.8.0.md                  # Note di rilascio v0.8.0 (affidabilità, piano e annulla, installer Windows)
 ├── examples/cad3d/                        # Piano di esempio per la facciata architettonica
-├── installer/                             # Installer Windows: build_windows.py, tauri.windows.json, versioni delle librerie (requirements.txt), 11 test
+├── installer/                             # Installer Windows: build_windows.py, tauri.windows.json, versioni delle librerie (requirements.txt), 12 test
 ├── memory_engine/                         # Memoria automatica dei progetti (un motore in uso, tre per confronto)
 │   ├── types.py                           # Modelli Pydantic v2 (ActiveTaskState, Bundle, GraphEvent)
 │   ├── storage.py                         # SQLite WAL + FTS5 + Vector BLOBs + Grafo bi-temporale
+│   ├── safe_db.py                         # Controllo e copia degli archivi SQLite all'avvio, riparazione
 │   ├── token_budget.py                    # TokenCounter, BudgetManager, KV-Cache PromptAssembler
 │   ├── embeddings.py                      # Embedder locale deterministico + intent temporale IT/EN
 │   ├── neural.py                          # E5-small INT8 ONNX + Jina Reranker v2 INT8 (0 MB VRAM)
@@ -189,7 +210,7 @@ will-it-run-EVOLUTION/
 │   │   ├── system_b_hybrid.py             # Sistema B: Hybrid RAG BM25F + Dense RRF + ACT-R
 │   │   ├── system_c_graph.py              # Sistema C: Active Graphify (PPR + Multi-Hop)
 │   │   └── system_d_hybrid_bc.py          # hybrid_bc, il motore in uso ("Sistema D+"): B+C + Neural Reranker
-│   └── tests/                             # 116 test unitari e d'integrazione (5 file)
+│   └── tests/                             # 125 test unitari e d'integrazione (6 file)
 ├── prism_core/                            # Sottosistema All-in-One Hardware/Modelli/Agent/Studio 3D/Cloud
 │   ├── paths.py                           # Risoluzione cross-platform directory dati/modelli/cache
 │   ├── hardware.py                        # Telemetria reale GPU/CPU/RAM/NVMe + spill_probe
@@ -199,8 +220,18 @@ will-it-run-EVOLUTION/
 │   ├── autotune.py                        # Model Auto-Tune (GPU layers, KV-cache, FA, DFlash, anti-spill)
 │   ├── downloads.py                       # Download Manager resumable + Disk-Safety Gate (15 GiB)
 │   ├── gateway.py                         # Smart VRAM Gateway (OLS VRAM(ctx) + anti-spill)
-│   ├── tools.py                           # 37 strumenti dell'agente e loro livello di rischio (file, documenti, codice, 3D, browser, desktop)
+│   ├── tools.py                           # 40 strumenti dell'agente e loro livello di rischio (file, documenti, codice, 3D, browser, desktop)
 │   ├── agent.py & agent_stream.py         # Agentic Loop multi-step + Approval Gate + streaming stato
+│   ├── agent_runs.py                      # Lavori non finiti salvati a ogni passo
+│   ├── watchdog.py                        # Ripetizioni, giri a vuoto e modello bloccato
+│   ├── model_link.py                      # Collegamento col modello: interruzione immediata, nuovi tentativi, errori spiegati
+│   ├── background.py                      # Comandi che restano accesi (server, compilazioni lunghe)
+│   ├── changes.py                         # File cambiati da ogni risposta: differenze, annulla e rimetti
+│   ├── code_check.py                      # Errori di sintassi trovati appena un file viene scritto
+│   ├── tool_args.py                       # Argomenti degli strumenti scritti male dal modello, corretti prima dell'uso
+│   ├── mcp_client.py                      # Strumenti esterni (MCP) su processo locale o HTTP
+│   ├── document_reader.py                 # Lettura di PDF, Word, Excel e PowerPoint
+│   ├── xlsx_export.py & sheet_formulas.py # Fogli Excel con tabelle, grafici e formule calcolate
 │   ├── file_claims.py                     # File dichiarati letti, o descritti a intuito, ma mai aperti: il modello torna a leggerli
 │   ├── documents.py & docx_export.py      # Documenti a pezzi, nome richiesto, Word OOXML nativo (markdown_blocks.py: lettore Markdown comune al PDF)
 │   ├── blender_headless.py                # Blender headless Scene.blend + helper wir_* + render PNG
@@ -232,10 +263,10 @@ will-it-run-EVOLUTION/
 │   ├── computer_use.py                    # Computer Use 2.0 Nativo (11 rotte /v1/computer/*, CDP, UIA/AX, Focus Lock, Kill-Switch)
 │   ├── computer_use_som.py                # Codec PNG & Set-of-Mark pure-Python (0 PIL, 0 MB VRAM)
 │   ├── code_map.py                        # Mappa del codice: file, funzioni e chi le usa (find_code + grafo)
-│   ├── routes.py                          # Router FastAPI (63 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 102)
-│   └── tests/                             # 420 test unitari ed E2E (24 file, inclusi mappa del codice, Computer Use 2.0 e Studio 3D)
+│   ├── routes.py                          # Router FastAPI (74 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 113)
+│   └── tests/                             # 661 test unitari ed E2E (36 file, inclusi agente, mappa del codice, Computer Use 2.0 e Studio 3D)
 └── desktop/                               # App Desktop Tauri 2 + React 19
-    ├── package.json & pack.mjs            # Dipendenze (v0.7.2) e bundler offline
+    ├── package.json & pack.mjs            # Dipendenze (v0.8.0) e bundler offline
     ├── src/
     │   ├── App.tsx & main.tsx             # Root app, routing 15 sezioni, drag&drop universale, zoom
     │   ├── components/
@@ -245,6 +276,10 @@ will-it-run-EVOLUTION/
     │   │   ├── Prism.tsx & TokenLab.tsx   # Backbone 3D Three.js + Dentro un LLM
     │   │   ├── GraphLab.tsx               # Grafo del progetto su Canvas 2D (codice + memoria)
     │   │   ├── LocalChat.tsx              # Chat locale/cloud ridimensionabile, workspace, allegati, 128K
+    │   │   ├── ChatMessage.tsx            # Un messaggio: modifica, rifai, allegati, avviso di ripartenza
+    │   │   ├── AnswerWork.tsx             # File cambiati, annulla, parti del lavoro e comandi accesi
+    │   │   ├── WorkingLine.tsx            # Riga di attività: che cosa fa, da quanto, a che velocità
+    │   │   ├── ExternalTools.tsx          # Strumenti esterni (MCP) in Impostazioni
     │   │   ├── ChatSidebar.tsx            # Sidebar Progetti stile Claude Code (colori, tag, ricerca)
     │   │   ├── ChatProject.tsx            # Toolkit cartella, PDF, Python 1-clic, Blender, PC Use
     │   │   ├── Studio3DWorkspace.tsx      # Sezione dedicata Studio 3D (controlli minimali, skill, runtime, rig, critic)
@@ -259,14 +294,17 @@ will-it-run-EVOLUTION/
     │   │   ├── Media.tsx & Scope.tsx      # Allegati visivi e segnale dei token
     │   │   ├── PixelLogo.tsx              # Logo e disegni a punti
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
-    │   ├── lib/                           # Client IPC, chat, allegati (chat-attachments, media), computerUse, studio3d, cad3d, bench, decoder, backbone, flow, atlas, constellation, nav, i18n + 66 test Vitest (12 file)
-    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 566 stringhe)
+    │   ├── lib/                           # Client IPC, chat, allegati (chat-attachments, media), computerUse, studio3d, cad3d, bench, decoder, backbone, flow, atlas, constellation, nav, i18n, turni e file delle chat (chat-turns, chat-store), attività (activity), ripetizioni (repetition, rescue), errori (errors) + 197 test Vitest (18 file)
+    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 667 stringhe)
     └── src-tauri/
-        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.7.2)
+        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.8.0)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
         └── src/
-            ├── main.rs                    # Entrypoint Tauri + registrazione 36 comandi IPC + shutdown
+            ├── main.rs                    # Entrypoint Tauri + registrazione 41 comandi IPC + shutdown
+            ├── notify.rs                  # Avviso di sistema quando un lavoro finisce o aspetta
+            ├── history.rs                 # Una chat per file, con copia di riserva
+            ├── guard.rs                   # Una sola copia di Prism e nessun programma lasciato acceso
             ├── bundle.rs                  # Engine e Python inclusi nell'installer (assenti in sviluppo)
             ├── memory.rs                  # Supervisor sidecar Python (start_lock) + proxy core_request & core_binary
-            └── chat/                      # Runtime, catalogo/draft, allegati (attachments.rs), PDF, Python, GitHub, Blender, PC Use
+            └── chat/                      # Runtime, catalogo/draft, allegati (attachments.rs), silenzio del modello (pulse.rs), PDF, Python, GitHub, Blender, PC Use
 ```

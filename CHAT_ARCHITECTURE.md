@@ -15,7 +15,20 @@ Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato
 1. **Chat semplice.** Senza cartella di progetto Prism invia i messaggi direttamente al runtime (`chat_send`).
 2. **Agente.** Con una cartella di progetto, un modello cloud, Blender o una richiesta che riguarda il browser o il computer, il turno passa a `prism_core/agent.py` (`/v1/agent/turn`), che può leggere e scrivere file, usare la mappa del codice, creare documenti e navigare. Le azioni che non si possono annullare chiedono conferma.
 
+Se in una chat senza cartella si chiede di creare un file, Prism crea una cartella privata per quella chat e passa all'agente.
+
 In entrambi i casi il messaggio della persona viene salvato subito nella memoria del progetto.
+
+## Se il modello si ripete o si blocca
+
+| Caso | Chat semplice | Agente |
+| --- | --- | --- |
+| Testo che si ripete | `lib/repetition.ts` e `lib/rescue.ts`: taglia e fa ripartire, al massimo due volte | `watchdog.py`, stesse regole (casi comuni in `repetition-cases.json`) |
+| Errori o versioni di file che tornano | non serve | `watchdog.py` (`going_round`): prima avvisa il modello, poi ferma il lavoro |
+| Silenzio | `chat/pulse.rs` chiede a `llama-server` (`/slots`) se sta lavorando | `watchdog.py` (`Pulse`), stessa domanda |
+| Motore congelato | dopo 60 s mentre scrive, 300 s mentre legge, viene chiuso e riacceso | lo stesso; il lavoro riprende dall'ultimo passo (`continue_run`) |
+
+Il tempo in cui il computer è in sospensione non conta. `lib/activity.ts` traduce lo stato in parole e `WorkingLine.tsx` lo mostra sopra la casella del messaggio: esiste solo mentre Prism lavora, quindi a riposo non c'è nessuna animazione.
 
 ## Dove cerca i modelli
 
@@ -29,11 +42,11 @@ Un modello che ha bisogno di un altro motore si collega da **Runtime del modello
 
 ## Contesto
 
-- Finestra da `8K` a `128K`, `128K` come partenza. `llama-server` sceglie quanti livelli mettere sulla scheda grafica (`--fit on`) e usa la KV-cache `q8_0`. Con un server esterno il limite è 32K.
+- Finestra da `8K` a `128K`, `128K` come partenza. `llama-server` sceglie quanti livelli mettere sulla scheda grafica (`--fit on`) e usa la KV-cache `q8_0`. Con un server esterno il limite è 32K. Se il modello non sta tutto sulla scheda grafica la velocità scende: un 27B su 16 GiB ha misurato circa 11 token al secondo a 128K e 45 a 32K.
 - Risposte fino a 8192 token; 4096 con un server esterno.
 - Ordine fisso del prompt: istruzioni, memoria stabile del progetto, conversazione, e in coda ciò che cambia a ogni turno (allegati, ricordi ritrovati). Così il runtime riusa la parte già letta.
 - Quando la conversazione supera la finestra, la parte vecchia esce e resta nella memoria del progetto. Nell'agente la parte vecchia viene riassunta e il lavoro prosegue.
-- Le immagini usano il proiettore `mmproj`, caricato solo quando serve. I video diventano tre fotogrammi, senza audio.
+- Le immagini usano il proiettore `mmproj`, caricato solo quando serve. I video diventano fino a otto fotogrammi, senza audio.
 
 ## Velocità mostrata
 
@@ -47,6 +60,6 @@ L'anteprima HTML serve a guardare l'interfaccia: modelli, GitHub, Blender e memo
 
 ## Distribuzione
 
-- **Windows x64: fatto.** `installer/build_windows.py` crea un unico `-setup.exe` con app, Python, librerie e `llama-server` (NVIDIA, processore e, se indicata, la build Vulkan per AMD e Intel Arc). L'installer non è ancora firmato né pubblicato.
+- **Windows x64: fatto.** `installer/build_windows.py` crea un unico `-setup.exe` con app, Python, librerie e `llama-server` (NVIDIA, processore e, se indicata, la build Vulkan per AMD e Intel Arc). È pubblicato nelle [Releases](https://github.com/daniele9233/will-it-run-EVOLUTION/releases) dalla v0.8.0; non è ancora firmato.
 - **macOS Apple Silicon: da fare.** Il codice è predisposto, ma mancano runtime Metal, pacchetto, firma e una prova su un Mac.
 - **Da fare per entrambi:** verifica automatica a ogni modifica con un modello piccolo e aggiornamento separato di app e runtime.

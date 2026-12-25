@@ -35,18 +35,12 @@ Compile the optimized `KikkoderisoPrism.exe` (`D:\Kikkoderiso-Preview\.build\tar
 cmd /c D:\Kikkoderiso-Preview\.build\build-chat.cmd
 ```
 
-## 4. Safe Windows Release Deploy & Desktop Launch
-> **Critical:** Never launch `KikkoderisoPrism.exe` directly via PowerShell `Start-Process` inside tool commands — the tool's Job Object terminates direct child processes on command exit. Always detach via `explorer.exe`.
+## 4. Trying a Loose Exe
+> **Critical:** never launch the app directly via PowerShell `Start-Process` inside tool commands — the tool's Job Object terminates direct child processes on command exit. Detach via `explorer.exe`.
 
-1. Stop existing `KikkoderisoPrism` and any lingering `llama-server` processes.
-2. Copy `D:\Kikkoderiso-Preview\.build\target\release\KikkoderisoPrism.exe` to:
-   - `D:\Kikkoderiso-Preview\release\chat-revision\KikkoderisoPrism.exe`
-   - `D:\Kikkoderiso-Preview\release\sistema-d-plus\KikkoderisoPrism.exe`
-3. Verify identical `SHA-256` hashes across source and both release targets.
-4. Launch `explorer.exe "D:\Kikkoderiso-Preview\release\chat-revision\KikkoderisoPrism.exe"`.
-5. Wait ~3 seconds and verify:
-   - `Get-Process -Name KikkoderisoPrism` shows an active PID & `MainWindowTitle`.
-   - `Get-Process -Name llama-server` count is `0` (no orphaned servers).
+1. Copy the built exe to a new folder under `release/` and check that the `SHA-256` hashes match.
+2. To leave the owner's data alone set `PRISM_DATA_DIR`, `PRISM_MEMORY_DB` and `WEBVIEW2_USER_DATA_FOLDER` to folders of your own. Chats that create files still use the real `workspaces/` folder: remove only what the test created.
+3. Stop only the processes you started. After closing, `llama-server` must not be running.
 
 ## 5. Complete Windows Installer
 The loose `KikkoderisoPrism.exe` runs the Python code of the repository it sits in; it is not enough on another PC. For a PC with nothing installed build the installer, which carries its own engine, Python and `llama-server`:
@@ -57,4 +51,11 @@ python installer/build_windows.py --runtime <llama.cpp folder> --vulkan <llama.c
 
 - The script downloads nothing. The result is one `-setup.exe` in `release/installer/`.
 - An installed Prism ignores the repository: any change to Python, TypeScript or Rust needs a new installer.
+- Desktop and Start menu shortcuts open the installed Prism, not the exe files in `release/`.
+
+## 6. Releasing a Version
+1. Set the version in `desktop/package.json`, `desktop/package-lock.json`, `desktop/src-tauri/tauri.conf.json`, `Cargo.toml` and `Cargo.lock`.
+2. Update `CHANGELOG.md`, `README.md`, `PRISM_HANDOFF.md`, `docs/` and add `docs/RELEASE_v<version>.md` (also in `.gitignore`) and its cover in `assets/`. `installer/tests/` fails while versions differ.
+3. Run every check in section 1 and the Rust tests, build the installer and install it once before publishing.
+4. Tag `v<version>` and attach the installer and `SHA256SUMS.txt` to the GitHub release.
 - Publishing a release or a tag needs the owner's explicit approval.

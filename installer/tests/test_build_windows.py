@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -143,3 +145,17 @@ def test_only_a_folder_made_by_the_build_is_emptied(tmp_path):
     with pytest.raises(SystemExit, match="documents"):
         build.empty_stage(other.parent)
     assert other.is_file()
+
+
+def test_program_and_documents_carry_the_same_version():
+    def text(path: str) -> str:
+        return (build.ROOT / path).read_text(encoding="utf-8")
+
+    version = json.loads(text("desktop/src-tauri/tauri.conf.json"))["version"]
+    lock = json.loads(text("desktop/package-lock.json"))
+    assert {json.loads(text("desktop/package.json"))["version"], lock["version"], lock["packages"][""]["version"]} == {version}
+    assert re.search(r'^version = "(.+?)"', text("desktop/src-tauri/Cargo.toml"), re.M)[1] == version
+    assert re.search(r'name = "kikkoderiso-prism"\nversion = "(.+?)"', text("desktop/src-tauri/Cargo.lock"))[1] == version
+    assert re.search(r"^## v([\d.]+)", text("CHANGELOG.md"), re.M)[1] == version
+    assert f"Release-v{version}-" in text("README.md") and f"releases/tag/v{version})" in text("README.md")
+    assert (build.ROOT / "docs" / f"RELEASE_v{version}.md").is_file()

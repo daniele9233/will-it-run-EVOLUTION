@@ -2,7 +2,7 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate:** **115 endpoint HTTP** (`13` Memory Engine + `63` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **36 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **126 endpoint HTTP** (`13` Memory Engine + `74` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **41 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -12,7 +12,7 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 | Metodo | Endpoint | Auth | Descrizione |
 | :--- | :--- | :---: | :--- |
-| `GET` | `/health` | No | Stato readiness sidecar, versioni engine, stato modelli ONNX |
+| `GET` | `/health` | No | Stato readiness sidecar, versioni engine, stato modelli ONNX; `repairs` elenca gli archivi riparati all'avvio, `core_error` dice perché `prism_core` non è partito |
 | `GET` | `/v1/memory/sessions` | Bearer | Elenco sessioni/progetti presenti nello store SQLite |
 | `GET` | `/v1/memory/projects` | Bearer | Che cosa Prism ricorda di ogni progetto (`projects`: nome, chat, obiettivo, frasi ricordate) e chat già lette o dimenticate (`known_chats`) |
 | `DELETE` | `/v1/memory/projects/{scope_id}` | Bearer | Elimina per sempre la memoria di un progetto (`{"forgotten": true}`) |
@@ -28,11 +28,12 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (102 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (113 rotte)
 
-Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`74` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
 
 ### Hardware & Benchmark Reali
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/hardware/profile` | Profilo hardware completo (GPU, VRAM, CPU, RAM, volumi disco, piattaforma) |
@@ -43,6 +44,7 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`pr
 | `POST` | `/v1/benchmarks/run` | Esegue un benchmark reale su runtime locale e registra i risultati |
 
 ### Model Auto-Tune (6 rotte · v0.6.0)
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/autotune/profiles` | Elenca tutti i profili runtime ottimali salvati in SQLite (`model_autotune_profiles`) |
@@ -53,6 +55,7 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`pr
 | `POST` | `/v1/autotune/commit` | Seleziona il candidato vincente tra le prove e salva il profilo in SQLite + benchmark reali |
 
 ### Modelli, Fit Engine & Hugging Face Explorer
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `POST` | `/v1/models/fit` | Calcola verdetto compatibilità (`EXCELLENT` / `GOOD` / `TIGHT` / `TOO_LARGE`), VRAM stimata e fit MoE |
@@ -61,14 +64,16 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`pr
 | `GET` | `/v1/models/qwen4_fast` | Rileva disponibilità e percorso del runtime locale `qwen4_fast` |
 
 ### Download Manager & Disk-Safety Gate
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/downloads` | Elenco download attivi, in pausa, completati o falliti con velocità e progresso |
 | `POST` | `/v1/downloads/plan` | Verifica preventiva spazio disco contro il **Disk-Safety Gate (15 GiB minimi liberi)** |
-| `POST` | `/v1/downloads` | Avvia un nuovo download resumable verificato nella libreria locale di Prism |
+| `POST` | `/v1/downloads` | Avvia un nuovo download resumable verificato nella libreria locale di Prism; con `vision` (il file `mmproj` indicato da `/v1/models/files`) mette in coda anche quello, se nella cartella non c'è già. Risponde con `downloads`, `download` (il primo) e `plan` |
 | `POST` | `/v1/downloads/{download_id}/action` | Azioni sul job (`pause`, `resume`, `cancel`, `retry`) |
 
 ### Smart VRAM Gateway & Anti-Spill
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/gateway/profiles` | Profili OLS appresi `VRAM(ctx)` per tutti i modelli misurati |
@@ -77,28 +82,43 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`pr
 | `POST` | `/v1/gateway/spill` | Valuta lo spill VRAM→RAM (policy *two-strike*) e restituisce azione di mitigazione |
 
 ### Tools & Agentic Loop (con Approval Gate)
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/tools/schemas` | Schema JSON dei tool dell'agente e relativo livello di rischio (elenco qui sotto) |
 | `POST` | `/v1/tools/execute` | Esecuzione diretta di un singolo tool confinato al workspace |
-| `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi con `status: "approval_required"` per tool rischiosi) |
-| `POST` | `/v1/agent/resume` | Riprende un turno sospeso dopo decisione utente (`approved: true/false`) |
-| `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata |
-| `POST` | `/v1/agent/cancel/{progress_id}` | Interrompe il turno attivo prima del successivo passo agente |
+| `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi con `status: "approval_required"` per tool rischiosi). Con `continue_run` riprende un lavoro non finito; `decision` (`approved`, `approved_session`, `denied`) e `comment` rispondono alla sua richiesta di conferma. Con `plan: true` guarda soltanto e risponde con un piano. La risposta porta anche `todo`, `changes`, `changes_id`, `loops` (ripetizioni tagliate), `model_lost` (il motore si è chiuso) e `model_stuck` (il motore è congelato) |
+| `POST` | `/v1/agent/resume` | Riprende un turno sospeso dopo decisione utente; l'interfaccia usa `/v1/agent/turn` con `continue_run` |
+| `POST` | `/v1/agent/message/{progress_id}` | Consegna un messaggio all'agente mentre lavora: lo legge al passo successivo |
+| `GET` | `/v1/agent/unfinished?session_id=` | Lavori non finiti di una chat (fermati, interrotti o in attesa di conferma) |
+| `DELETE` | `/v1/agent/unfinished?session_id=` | Scarta i lavori non finiti di una chat |
+| `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata; che cosa sta facendo (`stage`, `target`, `read`), secondi di silenzio (`quiet`) e ripetizioni tagliate (`loops`) |
+| `POST` | `/v1/agent/cancel/{progress_id}` | Interrompe il turno attivo; ciò che è stato fatto resta salvato e si può riprendere |
+| `GET` | `/v1/agent/changes/{change_id}?session_id=` | File cambiati da una risposta, con le differenze riga per riga |
+| `POST` | `/v1/agent/changes/{change_id}` | Annulla quelle modifiche, o le rimette (`back: true`); `skipped` elenca i file cambiati dopo, lasciati stare |
+| `GET` | `/v1/agent/background?session_id=` | Comandi ancora accesi in una chat |
+| `DELETE` | `/v1/agent/background/{task_id}?session_id=` | Ferma un comando acceso |
+| `GET` | `/v1/mcp/servers` | Strumenti esterni collegati e loro stato (`?connect=true` li avvia) |
+| `POST` | `/v1/mcp/servers` | Aggiunge uno strumento esterno da comando, indirizzo o JSON |
+| `POST` | `/v1/mcp/servers/{name}` | Accende o spegne uno strumento, o la richiesta di conferma (`enabled`, `ask`) |
+| `DELETE` | `/v1/mcp/servers/{name}` | Rimuove uno strumento esterno e le sue chiavi |
 
-**Strumenti dell'agente (37).** I primi quattro gruppi sono sempre disponibili quando c'è una cartella di progetto; gli altri si accendono da soli quando la richiesta li riguarda.
+**Strumenti dell'agente (40).** I primi quattro gruppi sono sempre disponibili quando c'è una cartella di progetto; gli altri si accendono da soli quando la richiesta li riguarda.
 
 | Gruppo | Strumenti |
 | :--- | :--- |
 | File | `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_file`, `restore_file` |
 | Codice | `find_code` (mappa del codice), `grep`, `run_python`, `run_tests`, `git`, `powershell` |
-| Documenti | `export_pdf`, `export_docx` |
+| Lavoro | `todo` (parti del lavoro), `background_task` (legge o ferma un comando avviato con `powershell` e `background: true`) |
+| Documenti | `export_pdf`, `export_docx`, `export_xlsx`; `read_file` e `grep` aprono anche PDF, Word, Excel e PowerPoint |
+| Strumenti esterni | `mcp__<server>__<strumento>`; se sono molti, `find_tool` li cerca e `use_tool` li usa |
 | Memoria | `memory_recall`, `memory_remember` |
 | 3D | `blender_scene_info`, `blender_execute`, `bob_spec`, `bob_eval`, `sculta_spec`, `sculta_eval`, `photoreal_3d_build` |
 | Browser | `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_scroll`, `browser_extract`, `browser_screenshot` |
 | Desktop | `desktop_list_windows`, `desktop_snapshot`, `desktop_focus_window`, `desktop_click`, `desktop_type`, `desktop_hotkey`, `desktop_screenshot` |
 
 ### Blender MCP Universale & Headless + Visual Review
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/blender/status` | Discovery cross-platform Blender locale, stato bridge live MCP (`127.0.0.1:9876`), versione e `Scene.blend` |
@@ -107,6 +127,7 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`63` rotte), [`pr
 | `POST` | `/v1/blender/open` | Apre `Scene.blend` nella GUI nativa di Blender iniettando automaticamente il bridge MCP loopback di Prism |
 
 ### Sculta 3D Engine (Pure-Rust · 4 rotte)
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/sculta/status` | Rileva binario `sculta`, versione e percorso `.glb` / preview corrente |
@@ -200,13 +221,17 @@ Il sidecar cerca FreeCAD e il kit nelle risorse e nei tool locali di Prism, oppu
 nelle installazioni rilevate. Impostare `PRISM_FREECAD_BIN`, `PRISM_BLENDER`
 o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
 
-- **Skill del progetto:** Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
+### Skill del progetto (2 rotte)
+
+Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `POST` | `/v1/skills/workspace` | Scopre file `SKILL.md` e istruzioni locali dentro la cartella progetto |
 | `POST` | `/v1/skills/import` | Importa guide da un repo GitHub pubblico nel workspace indicato |
 
 ### Cloud DPAPI Vault
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/cloud/status` | Stato configurazione provider cloud (senza mai esporre le chiavi in chiaro) |
@@ -216,6 +241,7 @@ o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
 | `POST` | `/v1/cloud/chat` | Inoltra una richiesta chat al provider cloud configurato (`0 VRAM`) |
 
 ### Unified Monster Benchmark Suite (18 rotte)
+
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
 | `GET` | `/v1/bench/overview` | Elenco pilastri, pacchetti, 32 task progressivi con seed, stato motori (Blender, Three.js, Chrome CDP, Node, GPU) e modelli cloud |
@@ -239,17 +265,18 @@ o `PRISM_CINEMATIC_KIT` per usare le rispettive copie locali.
 
 ---
 
-## 3. Comandi IPC Rust / Tauri (36 comandi)
+## 3. Comandi IPC Rust / Tauri (41 comandi)
 
 Registrati in [`desktop/src-tauri/src/main.rs`](../desktop/src-tauri/src/main.rs):
 
 | Gruppo | Comandi |
 | :--- | :--- |
-| **App UI** | `app_set_zoom`, `app_take_bench_autorun` |
+| **App UI** | `app_set_zoom`, `app_take_bench_autorun`, `app_notify` (avviso di sistema, solo se la finestra non è in primo piano) |
 | **Chat & Runtime Locale** | `chat_catalog`, `chat_list_drafts`, `chat_send`, `chat_stop`, `chat_unload`, `chat_runtime_status`, `chat_ensure_runtime`, `chat_set_idle_unload`, `chat_summarize`, `chat_external_models` |
+| **Cronologia chat** | `chats_load`, `chats_save`, `chats_keep_old` (mette da parte il vecchio archivio illeggibile) |
 | **Allegati Universali** | `chat_extract_attachment` (PDF, DOCX, XLSX, PPTX, ODT, EPUB, ZIP, RTF, testo, binari) |
 | **Computer Use Locale & 2.0** | `computer_execute` (`open_app`, `open_url`, `search_web`, `open_path`, `run_command`), `computer_list_windows`, `computer_cursor_pos` |
-| **Toolkit Progetto** | `project_snapshot`, `project_workspace`, `project_read`, `project_write`, `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
+| **Toolkit Progetto** | `project_snapshot`, `project_workspace`, `project_read`, `project_write`, `project_attach` (copia un allegato in `allegati/`), `project_export_pdf`, `project_open_file`, `project_reveal_in_explorer`, `project_run_python` |
 | **GitHub CLI** | `github_login`, `github_cancel_login`, `github_repositories` |
 | **Blender MCP Live** | `blender_scene`, `blender_execute` |
 | **Memory Engine & Core Proxy** | `memory_status`, `memory_ingest`, `memory_retrieve`, `memory_graph_state`, `memory_reflect`, `core_request`, `core_binary` |

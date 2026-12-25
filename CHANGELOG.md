@@ -1,23 +1,78 @@
 # Changelog
 
-## In lavorazione
+## v0.8.0 · 25 dicembre 2026
+
+Prism diventa più affidabile: si accorge quando il modello si blocca, mostra sempre che sta lavorando, chiede il permesso solo quando serve e permette di annullare. È anche la prima versione con un installer completo per Windows.
+
+### Affidabilità
+
+- **Se il modello si ripete o si blocca se ne accorge Prism (`watchdog.py`, `repetition.ts`, `rescue.ts`, `pulse.rs`).** Vale per ogni prompt, con e senza strumenti.
+  - Un testo, un ragionamento o un file che ripete sempre la stessa cosa viene tagliato e il modello riparte da lì, al massimo due volte; poi Prism si ferma e lo dice. Un testo ripetitivo ma giusto (una scacchiera, una tabella) non viene toccato.
+  - Lo stesso errore che torna quattro volte, o un file rimesso tre volte com'era, porta un avviso al modello: cambia strada. Al doppio il lavoro si ferma, con il motivo.
+  - Un modello muto viene interrogato ogni quattro secondi: se sta lavorando si aspetta, se è congelato Prism lo chiude, lo riaccende e riprende dall'ultimo passo, dopo circa un minuto. Il tempo in cui il computer è in sospensione non conta.
+- **Si vede sempre che Prism lavora (`WorkingLine.tsx`, `activity.ts`).** Sopra la casella del messaggio una riga dice che cosa sta facendo (carica, legge con la percentuale, ragiona, scrive, quale file o comando), da quanto tempo, a che passo e a che velocità. Se il modello tace lo dice. Dalle altre pagine si vede un segnale accanto a **Chat**; anche lo Studio 3D mostra movimento e tempo.
+- **Le risposte più lunghe di cinque minuti non vengono più interrotte** nella chat semplice: il limite ora riguarda il silenzio, non la durata.
+- **Controllo prima di dire «fatto» (`agent.py`).** Se ci sono parti ancora aperte, test falliti o codice mai provato, il modello deve finire il lavoro. Dopo una modifica rilegge la richiesta e la confronta con i file.
+- **Se il motore del modello si chiude a metà lavoro** Prism lo riavvia e continua dall'ultimo passo, una volta sola.
+- **«Ferma» risponde subito anche se il modello tace (`model_link.py`)**, e un modello che ripete la stessa azione viene fermato dopo sei volte invece di cento. Un collegamento caduto viene ritentato da solo.
+- **I lavori lunghi sopravvivono alla chiusura (`agent_runs.py`).** Prism salva ogni passo dell'agente: dopo un arresto, un errore o la chiusura dell'app la chat mostra **Riprendi** e il lavoro continua da dove era, senza rifare ciò che è già fatto. Anche una richiesta di conferma aspetta il riavvio. I lavori non finiti si conservano 30 giorni e non contengono chiavi né indirizzi.
+- **Lavori lunghi senza perdere il filo (`agent.py`).** Quando il contesto sta per riempirsi l'agente riassume la parte vecchia e continua, tenendo parola per parola la richiesta. Le risposte tagliate vengono continuate invece di passare per finite; se non si riesce, Prism lo dice e «continua» riprende da lì. I turni lunghi non vengono più interrotti.
+- **Le chat vecchie non spariscono più (`history.rs`, `chat-store.ts`).** Ogni chat è un file: niente limite di 80, una chat rovinata non trascina le altre e due finestre non si cancellano il lavoro a vicenda.
+- **Archivi rovinati riparati (`safe_db.py`).** Prism riparte dall'ultima copia buona e lo dice, invece di non aprirsi.
+- **Prism si apre una volta sola e non lascia programmi accesi (`guard.rs`)**, nemmeno se viene chiuso di forza: la scheda video resta libera.
+- **Disco pieno senza danni:** il file originale resta intero.
+- **Errori in italiano semplice (`errors.ts`).**
+
+### Lavorare con l'agente
+
+- **Prima il piano.** Con **Prima il piano** acceso Prism guarda tutto senza cambiare nulla e propone i passi; parte solo con **Esegui il piano**. Le scritture sono bloccate dal motore, non affidate al modello.
+- **Che cosa è cambiato, e annulla (`changes.py`).** Sotto ogni risposta si vedono i file creati, modificati o eliminati, riga per riga, anche quelli toccati da un comando. **Annulla le modifiche** li riporta com'erano e **Rimetti** torna indietro; un file cambiato dopo non viene toccato. Il modello viene avvisato.
+- **Elenco delle parti del lavoro.** Nei lavori con più passi l'agente tiene un elenco (`todo`), visibile in chat mentre lavora.
+- **Comandi che restano accesi (`background.py`).** Un server o una compilazione lunga girano in sottofondo; la chat li mostra con **Ferma** e si chiudono con Prism.
+- **Errori di sintassi trovati subito (`code_check.py`)**, appena un file viene scritto. `edit_file` tollera gli spazi in fondo alle righe e, se il testo non c'è, mostra il punto più simile.
+- **Meno conferme, più rimedi (`file_copies.py`).** Le modifiche ai file del progetto procedono da sole perché prima se ne salva una copia ripristinabile. Una sola conferma per sito in ogni richiesta; eliminazioni, credenziali, PowerShell e azioni critiche chiedono sempre.
+- **Niente file letti per finta (`file_claims.py`).** Se la risposta dice di aver letto un file mai aperto, il modello viene rimandato a leggerlo; se insiste, la risposta porta un avviso.
+- **Niente funzioni indovinate dal nome dei file (`file_claims.py`).** Se la risposta descrive codice che nessuno ha aperto, Prism mette davanti al modello ciò che quei file definiscono davvero e fa riscrivere la risposta.
+- **Mappa del codice (`prism_core/code_map.py`).** Prism conosce file, funzioni e chi le usa; l'agente la interroga con `find_code` e il **Grafo** mostra il progetto vero invece di dati dimostrativi. Su 12 domande su Prism, con Qwen4-35B-A3B, ragionamento spento e un limite di 25 passi: 11 risposte giuste con la mappa, 6 senza, nello stesso tempo e leggendo il 36% di testo in meno (una sola prova per domanda).
+
+### Chat
+
+- **Si può scrivere mentre Prism lavora.** L'agente legge il messaggio al passo successivo; nella chat semplice il messaggio aspetta la fine della risposta. A una richiesta di conferma si risponde anche a parole ("sì", "no, usa un altro nome").
+- **Fermare, modificare, rifare.** **Ferma risposta** o Esc fermano subito, anche durante il caricamento, e il modello resta in memoria. Ogni messaggio si può modificare e rimandare; una risposta si può rifare. **Invio** manda il messaggio, **Maiusc+Invio** va a capo.
+- **Immagini, video, documenti e testo trascinati o incollati nella chat**, anche mentre Prism lavora, con la miniatura nel messaggio. Se serve lavorarci, gli allegati vengono copiati nella cartella `allegati/` del progetto. Dei video si guardano fino a otto fotogrammi.
+- **File in chat senza scegliere una cartella.** "Scrivi un file di appunti", "vorrei un documento Word", "salvala in un file" bastano: la chat si crea una cartella sua. Domande come "come si scrive un documento Word?" e "fammi il riassunto del documento" restano risposte normali. Nella barra laterale queste chat stanno in **Generale** invece che sotto un codice illeggibile. Funziona anche con un server esterno collegato: il suo indirizzo con `/v1` finale faceva fallire l'agente con errore 404.
+- **Avviso di Windows** quando un lavoro finisce, si ferma per un errore o aspetta una conferma, solo se la finestra di Prism non è in primo piano (`notify.rs`; macOS e Linux usano il loro sistema di avvisi).
+- **Una chat nuova parte pulita.** Non eredita più la cartella privata della chat precedente.
+
+### Documenti, strumenti e browser
+
+- **Documenti Word e PDF nativi (`documents.py`, `docx_export.py`, `pdf_export.py`).** Copertina, indice cliccabile, numeri di pagina e tabelle intere. Un documento lungo si scrive a pezzi (`append`) e conserva il nome richiesto.
+- **Fogli Excel veri (`xlsx_export.py`, `sheet_formulas.py`).** `export_xlsx` crea file con più fogli, tabelle filtrabili, formati, grafici e formule; prima di salvare le formule vengono calcolate e gli errori tornano al modello.
+- **PDF, Word, Excel e PowerPoint del progetto (`document_reader.py`).** L'agente li apre con `read_file`, a pagine se sono lunghi, e ci cerca dentro con `grep`; prima li rifiutava come file binari.
+- **File di Excel e di programmi vecchi.** I testi Windows-1252 si leggono e si modificano senza perdere gli accenti. La ricerca legge anche i file grandi e dice quali non ha potuto aprire.
+- **Strumenti esterni (`mcp_client.py`).** In **Impostazioni › Strumenti esterni** si collegano programmi e servizi che parlano MCP (per esempio GitHub, Notion, un database): l'agente li usa in chat e chiede prima di agire. Le chiavi restano cifrate sul PC.
+- **Browser affidabile (`computer_use.py`).** Parte da frasi normali come "vai sul browser e cerca". Riferimenti stabili ai controlli, moduli con suggerimenti, calendari, finestre di dialogo, avvisi dei cookie e risultati in ritardo.
+
+### Memoria
 
 - **Una sola memoria, automatica.** Niente più scelta del motore, budget, strategia o note da gestire: Prism ricorda da solo le cose importanti di ogni progetto e le usa quando servono. La pagina **Memoria** elenca con parole normali che cosa ricorda e ha un solo comando, **Elimina memoria**, che cancella davvero quel progetto (anche dal disco) e lascia le chat. Tolti gli endpoint e i comandi per cambiare motore o modificare il grafo a mano.
-- **Mappa del codice (`prism_core/code_map.py`).** Prism conosce file, funzioni e chi le usa; l'agente la interroga con `find_code` e il **Grafo** mostra il progetto vero invece di dati dimostrativi. Su 12 domande su Prism, con Qwen4-35B-A3B, ragionamento spento e un limite di 25 passi: 11 risposte giuste con la mappa, 6 senza, nello stesso tempo e leggendo il 36% di testo in meno (una sola prova per domanda).
-- **Niente funzioni indovinate dal nome dei file (`file_claims.py`).** Se la risposta descrive codice che nessuno ha aperto, Prism mette davanti al modello ciò che quei file definiscono davvero e fa riscrivere la risposta.
-- **Memoria più pulita.** Un messaggio salvato due volte resta uno solo, le spiegazioni del modello non riempiono più il grafo di pezzi di frase, e date, preferenze e scelte dette in modo normale ("la consegna è il 15 gennaio") compaiono fra le cose ricordate. Al riavvio la chat ritrova subito la memoria del suo progetto.
 - **Si può cambiare idea con parole proprie.** "Abbiamo deciso di passare da PostgreSQL a MySQL", "meglio MySQL invece di PostgreSQL" o "porta aggiornata a 8443" sostituiscono davvero la scelta vecchia, anche dentro le regole già salvate. Per date e importi il modello sa quale frase è la più recente. Domande, ipotesi e frasi come "non usare MySQL" non cambiano nulla, e il modello non può annullare una scelta della persona.
+- **Memoria più pulita.** Un messaggio salvato due volte resta uno solo, le spiegazioni del modello non riempiono più il grafo di pezzi di frase, e date, preferenze e scelte dette in modo normale ("la consegna è il 15 gennaio") compaiono fra le cose ricordate. Al riavvio la chat ritrova subito la memoria del suo progetto.
 - **Rimosso Goldfish EGM**, con le rotte `/v1/egm/*` e il suo pannello.
-- **Installer Windows** per utente (`installer/build_windows.py`), con Python, librerie e `llama-server` per NVIDIA, AMD, Intel Arc e solo processore già dentro: su un altro PC resta da scaricare solo un modello.
-- **Lavori lunghi senza perdere il filo (`agent.py`).** Quando il contesto sta per riempirsi l'agente riassume la parte vecchia e continua, tenendo parola per parola la richiesta. Le risposte tagliate vengono continuate invece di passare per finite; se non si riesce, Prism lo dice e «continua» riprende da lì. I turni lunghi non vengono più interrotti.
-- **Documenti Word e PDF nativi (`documents.py`, `docx_export.py`, `pdf_export.py`).** Copertina, indice cliccabile, numeri di pagina e tabelle intere. Un documento lungo si scrive a pezzi (`append`) e conserva il nome richiesto.
-- **Niente file letti per finta (`file_claims.py`).** Se la risposta dice di aver letto un file mai aperto, il modello viene rimandato a leggerlo; se insiste, la risposta porta un avviso.
-- **Meno conferme, più rimedi (`file_copies.py`).** Le modifiche ai file del progetto procedono da sole perché prima se ne salva una copia ripristinabile. Una sola conferma per sito in ogni richiesta; eliminazioni, credenziali, PowerShell e azioni critiche chiedono sempre.
-- **Browser affidabile (`computer_use.py`).** Parte da frasi normali come "vai sul browser e cerca". Riferimenti stabili ai controlli, moduli con suggerimenti, calendari, finestre di dialogo, avvisi dei cookie e risultati in ritardo.
-- **Studio 3D.** Video di anteprima con camera animata, storyboard e controllo delle collisioni (`studio3d_previs.py`); correzione automatica degli script scritti per versioni vecchie di Blender; la parte visiva del modello si carica anche per le immagini del progetto.
-- **Correzioni alla documentazione.** Comandi IPC (36, non 40), prove del benchmark (32, non 26), nomi veri degli strumenti dell'agente, misure della memoria rifatte, spiegato che cosa serve all'exe pubblicato.
 
-Verifiche: 547 test Python, 66 Vitest e 13 Rust superati; TypeScript ed ESLint senza errori.
+### Modelli, Studio 3D e installazione
+
+- **I modelli che vedono arrivano già in grado di vedere.** Insieme al modello Prism scarica il suo file della visione (`mmproj`), nella stessa cartella e contando tutti e due nella riserva di spazio. Le altre quantizzazioni dello stesso modello riusano quel file; chi aveva già il modello preme di nuovo **Scarica** e riceve solo la parte che manca. Il file viene riconosciuto anche con i nomi usati da bartowski, Unsloth e ggml-org, e due file di visione nella stessa cartella non spengono più la visione. I file `mtp-*` e `dspark-*`, che accelerano un modello ma non sono un modello, non compaiono più nell'elenco.
+- **Studio 3D.** Video di anteprima con camera animata, storyboard e controllo delle collisioni (`studio3d_previs.py`); correzione automatica degli script scritti per versioni vecchie di Blender; la parte visiva del modello si carica anche per le immagini del progetto.
+- **Installer Windows** per utente (`installer/build_windows.py`), con Python, librerie e `llama-server` per NVIDIA, AMD, Intel Arc e solo processore già dentro: su un altro PC resta da scaricare solo un modello.
+
+### Documentazione
+
+- Conteggi ricalcolati dal codice: 126 rotte HTTP, 41 comandi IPC, 40 strumenti dell'agente, 32 prove del benchmark. Misure della memoria rifatte. Un test ora controlla che programma e documenti portino la stessa versione.
+
+Verifiche: 798 test Python, 197 Vitest e 34 Rust superati; TypeScript ed ESLint senza errori; undici lavori veri su undici con Qwen3.8-27B.
+
+[Note di rilascio v0.8.0](docs/RELEASE_v0.8.0.md).
 
 ## v0.7.2 · 20 dicembre 2026
 

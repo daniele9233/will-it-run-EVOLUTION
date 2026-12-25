@@ -6,32 +6,36 @@
 [![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#architettura-ad-alto-livello)
 [![Memory](https://img.shields.io/badge/Memory-automatica%2C%20locale-111111?style=flat-square)](#2-memoria-automatica-dei-progetti)
 [![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
-[![Version](https://img.shields.io/badge/Release-v0.7.2-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.7.2)
+[![Version](https://img.shields.io/badge/Release-v0.8.0-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.8.0)
 
 ---
 
-## Novità dopo la 0.7.2
+## Versione 0.8.0
 
-Già nel codice di `main`, non ancora in una release:
+![Prism v0.8.0](assets/prism-v0.8.0.svg)
 
-- **Una sola memoria, automatica:** Prism ricorda da solo obiettivi, regole e decisioni di ogni progetto, capisce quando cambi idea e si può cancellare progetto per progetto ([come funziona](docs/MEMORY_ENGINE.md)).
-- **Mappa del codice:** file, funzioni e chi le usa, sempre aggiornati. L'agente trova il punto giusto senza leggere tutto, e il **Grafo** mostra il progetto vero.
-- **Lavori lunghi senza perdere il filo:** quando il contesto si riempie l'agente riassume la parte vecchia e prosegue; le risposte tagliate vengono continuate.
-- **Documenti Word e PDF nativi**, scritti a pezzi, con copertina, indice e numeri di pagina.
-- **Browser più affidabile:** moduli con suggerimenti, calendari, finestre sovrapposte e risultati che arrivano in ritardo; una sola conferma per sito in ogni richiesta.
-- **Studio 3D:** video di anteprima con camera animata, storyboard e controllo delle collisioni.
+- **Si accorge dei blocchi:** se il modello si ripete, gira a vuoto o si congela, Prism lo ferma, lo fa ripartire e continua da dove era.
+- **Si vede sempre che lavora:** una riga dice che cosa sta facendo, da quanto tempo e a che velocità.
+- **Prima il piano, poi il lavoro:** Prism guarda, propone e parte solo quando approvi. Sotto ogni risposta vedi che cosa ha cambiato riga per riga e puoi annullarlo.
+- **Lavori lunghi senza perdere il filo:** ogni passo viene salvato, un lavoro interrotto si riprende anche dopo aver chiuso l'app, e quando il contesto si riempie l'agente riassume la parte vecchia e prosegue.
+- **Controlla prima di dire «fatto»**, non perde le chat vecchie e ripara gli archivi rovinati.
+- **Server e comandi lunghi in sottofondo**, visibili in chat e fermabili con un clic.
+- **Documenti:** legge PDF, Word, Excel e PowerPoint; crea Word e PDF con copertina e indice, e fogli Excel con grafici e formule già calcolate.
+- **Strumenti esterni:** da **Impostazioni** si collegano programmi e servizi che parlano MCP.
+- **Una sola memoria, automatica:** ricorda obiettivi, regole e decisioni di ogni progetto, capisce quando cambi idea e si può cancellare progetto per progetto ([come funziona](docs/MEMORY_ENGINE.md)).
+- **Mappa del codice:** file, funzioni e chi le usa, sempre aggiornati. Il **Grafo** mostra il progetto vero.
+- **Browser più affidabile e Studio 3D con video di anteprima**, storyboard e controllo delle collisioni.
 - **Installer Windows completo:** su un altro PC resta da scaricare solo un modello.
-- **Rimosso Goldfish EGM.**
 
-L'elenco completo è nel [changelog](CHANGELOG.md).
+Tutti i dettagli sono nelle [note della v0.8.0](docs/RELEASE_v0.8.0.md) e nel [changelog](CHANGELOG.md).
 
-## Versione 0.7.2
+### Versioni precedenti
 
-La release rende **Computer Use 2.0** e **Blender MCP** sempre attivi e portabili su qualsiasi PC (zero toggle in Chat, discovery cross-platform e bridge loopback `127.0.0.1:9876` incorporato), ripristina il supporto completo a **Qwen4 Vision** con `--mmproj` on-demand e fallback portabile per `qwen4_fast`, introduce **pannelli e cronologia chat ridimensionabili**, garantisce la **persistenza immediata Chat → Memoria (`GET /v1/memory/overview`)** e risolve i troncamenti JSON sui documenti enterprise lunghi (verificata dal vivo su GPU sui 4 modelli locali installati allora). Consulta le [note della v0.7.2](docs/RELEASE_v0.7.2.md) e il [changelog](CHANGELOG.md).
-
-### Versioni precedenti (0.7.1 / 0.7.0 / 0.6.0 / 0.5.1)
-
-La v0.7.1 ha introdotto Goldfish EGM (ora rimosso), Audit Drift e Monster Benchmark Suite v2.0.0 ([note v0.7.1](docs/RELEASE_v0.7.1.md)); la v0.7.0 Computer Use 2.0 Nativo ([note v0.7.0](docs/RELEASE_v0.7.0.md)); la v0.6.0 Studio 3D (M1–M4) e Auto-Tune ([note v0.6.0](docs/RELEASE_v0.6.0.md)); la v0.5.1 Muse Glimmer 1.5 30B e CAD3D ([note v0.5.1](docs/RELEASE_v0.5.1.md)).
+- **0.7.2:** Computer Use e Blender sempre attivi, Qwen4 Vision, pannelli ridimensionabili ([note](docs/RELEASE_v0.7.2.md)).
+- **0.7.1:** Monster Benchmark Suite v2.0.0 e Goldfish EGM, poi rimosso ([note](docs/RELEASE_v0.7.1.md)).
+- **0.7.0:** Computer Use 2.0 ([note](docs/RELEASE_v0.7.0.md)).
+- **0.6.0:** Studio 3D e Auto-Tune ([note](docs/RELEASE_v0.6.0.md)).
+- **0.5.1:** Muse Glimmer 1.5 30B e CAD3D ([note](docs/RELEASE_v0.5.1.md)).
 
 ## Cos'è il progetto
 
@@ -56,15 +60,15 @@ flowchart TB
         CoreUI["Pannelli Core\nHardware (Silicon Scan) · Modelli (Tensor Bench + Auto-Tune) · Benchmark (Radar 8 Pilastri)\nDownload (Flusso Dati) · Memoria (Sinapsi)"]
     end
 
-    subgraph Rust["Host Nativo · Tauri 2 + Rust (36 Comandi IPC)"]
+    subgraph Rust["Host Nativo · Tauri 2 + Rust (41 Comandi IPC)"]
         Runtime["ChatEngine & Runtime Manager\nllama-server · Strata · qwen4_fast · Draft DFlash · Watchdog Auto-Unload VRAM"]
         NativeTools["Toolkit Nativo\nPDF 1.4 multipagina · Drag&Drop Universale · Python 1-clic · Computer Use 2.0 (UIA/AX) · GitHub CLI · Blender MCP"]
         Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
     end
 
-    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (115 Endpoint HTTP)"]
+    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (126 Endpoint HTTP)"]
         Mem["memory_engine/ · Memoria automatica unica (13 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection · Overview"]
-        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite v2.0 (8 Pilastri / 32 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Mappa del codice\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
+        Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Monster Benchmark Suite v2.0 (8 Pilastri / 32 Task)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Mappa del codice · Guardia sul modello\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
     end
 
     UI <-->|"Tauri IPC"| Rust
@@ -75,7 +79,7 @@ flowchart TB
 Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Topologia completa a 3 livelli, sicurezza, igiene VRAM, cross-platform e mappa integrale dei file.
 - **[`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md)** — Come funziona dentro la memoria automatica: architettura, confronto misurato fra i motori, ricerca per significato a 0 MB di VRAM.
-- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **115 endpoint HTTP** del sidecar e dei **36 comandi IPC Rust/Tauri**.
+- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **126 endpoint HTTP** del sidecar e dei **41 comandi IPC Rust/Tauri**.
 - **[`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md)** — Specifica tecnica, invarianti VRAM/coordinate e contratti di **Studio 3D**.
 
 ---
@@ -90,7 +94,9 @@ Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **Chat Locale Avanzata:**
   - Sidebar **Progetti** ridimensionabile (splitter verticale trascinabile + finestra flottante **Cronologia chat** ridimensionabile ed espandibile) con titoli su 2 righe, anteprime, colori personalizzabili (8 tinte), ricerca full-text, filtri `#tag` e archiviazione.
   - Barra **Finestra di Contesto** (`8K / 16K / 32K / 64K / 128K`, default `128K` con `--fit on`, KV-cache `q8_0`, output `8192` token e visione `--mmproj` on-demand) con segmentazione `Prompt di sistema / Cronologia / File allegati`. Quando la chat supera la finestra, le parti vecchie escono da sole e restano nella memoria del progetto.
-  - **Drag-and-Drop Universale:** accetta immagini, video (estrazione fotogrammi), codice e documenti (`PDF`, `DOCX`, `XLSX`, `PPTX`, `ODT`, `EPUB`, `ZIP`, `RTF`, binari) estratti lato Rust fino a 50 MiB / 8 allegati per turno.
+  - **Riga di attività:** mentre Prism lavora si vede che cosa sta facendo, da quanto tempo, a che passo e a che velocità; se il modello tace, lo dice. Dalle altre pagine un segnale accanto a **Chat** dice che il lavoro continua.
+  - **Fermare, scrivere, riprendere:** Esc ferma la risposta; si può scrivere mentre Prism lavora, modificare un messaggio già inviato e riprendere un lavoro interrotto anche dopo aver chiuso l'app. Un avviso di Windows dice quando un lavoro finisce o aspetta una conferma.
+  - **Drag-and-Drop Universale:** accetta anche mentre Prism lavora immagini (pure incollate), video (fino a 8 fotogrammi), codice e documenti (`PDF`, `DOCX`, `XLSX`, `PPTX`, `ODT`, `EPUB`, `ZIP`, `RTF`, binari) estratti lato Rust fino a 50 MiB / 8 allegati per turno.
   - **Toolkit Cartella Progetto:** inventario live della cartella, salvataggio multi-file (`SAVE_FILE`), generatore **PDF 1.4 multipagina A4 nativo in Rust**, apertura file, **Mostra in Explorer**, esecuzione **script Python 1-clic** con auto-correzione errori.
   - **Computer Use 2.0 & Blender MCP sempre attivi (0 MB VRAM · Zero Docker):** attivazione automatica per intento senza toggle manuali in Chat (policy di sicurezza, domini consentiti, Focus Lock e Kill-Switch in **Impostazioni**), Browser CDP isolato pure-Python (moduli con suggerimenti e calendari, una sola conferma per sito in ogni richiesta), Desktop Accessibility Tree (Windows UIA / macOS AX), Set-of-Mark, bridge loopback Blender MCP zero-setup (`127.0.0.1:9876`) portabile su qualsiasi PC con fallback headless.
   - **Integrazione GitHub (`gh` CLI):** device flow OAuth via browser, elenco repository pubblici e privati e ispezione file senza mai esporre token al frontend.
@@ -138,7 +144,10 @@ Implementato in [`prism_core/`](prism_core/) e montato sul sidecar unico:
 - **Fit Engine & Hugging Face Model Explorer (`fit.py`, `catalog.py`):** calcolo compatibilità VRAM/MoE (`EXCELLENT` / `GOOD` / `TIGHT` / `TOO_LARGE`), ricerca live su Hugging Face con lista file `.gguf`, benchmark reali su modelli installati (`Misura installati`) con cleanup VRAM obbligatorio in `finally`.
 - **Download Manager Resumable + Disk-Safety Gate (`downloads.py`):** download HTTP chunked con `Range` resume, pausa/riprendi/annulla e **blocco obbligatorio di sicurezza disco** (riserva minima **15 GiB** liberi sul volume target).
 - **Smart VRAM Gateway & Anti-Spill (`gateway.py`):** apprende la retta empirica `VRAM(ctx) = intercept + slope · ctx` via regressione OLS per ogni modello, monitora lo spill GPU→RAM Windows tramite `spill_probe` e applica protezione automatica two-strike per impedire crolli di velocità.
-- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con tool confinati al workspace (`list_dir`, `read_file`, `write_file`, `edit_file`, `delete_file`, `restore_file`, `find_code`, `grep`, `run_python`, `run_tests`, `git`, `powershell`, `memory_recall`, `memory_remember`). Quando il contesto sta per riempirsi l'agente riassume la parte vecchia del lavoro e prosegue, le risposte tagliate vengono continuate, e una risposta che dice di aver letto un file mai aperto, o che ne indovina le funzioni dal nome, torna indietro una volta perché il file venga letto davvero; se insiste, porta un avviso. PDF (`export_pdf`) e Word (`export_docx`) si scrivono a pezzi, con il nome richiesto. Le modifiche ai file del progetto procedono senza domande, con una copia dell'originale sempre ripristinabile (`restore_file`); eliminazioni dei tuoi file, credenziali, shell e git distruttivo mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta). I test riparati vengono ricordati nel progetto come coppia **errore → soluzione**.
+- **Agentic Tool Loop con Approval Gate (`agent.py`, `tools.py`):** con un workspace selezionato in Chat, il modello esegue cicli multi-step autonomi con 40 strumenti confinati al workspace: file, codice, documenti, comandi, memoria, 3D, browser e desktop ([elenco](docs/API_REFERENCE.md#tools--agentic-loop-con-approval-gate)). Quando il contesto sta per riempirsi l'agente riassume la parte vecchia del lavoro e prosegue, le risposte tagliate vengono continuate, e una risposta che dice di aver letto un file mai aperto, o che ne indovina le funzioni dal nome, torna indietro una volta perché il file venga letto davvero; se insiste, porta un avviso. L'agente legge anche PDF, Word, Excel e PowerPoint del progetto. PDF (`export_pdf`) e Word (`export_docx`) si scrivono a pezzi, con il nome richiesto; i fogli Excel (`export_xlsx`) hanno tabelle, grafici e formule già calcolate. Da **Impostazioni › Strumenti esterni** si collegano altri programmi e servizi tramite MCP. Le modifiche ai file del progetto procedono senza domande, con una copia dell'originale sempre ripristinabile (`restore_file`); eliminazioni dei tuoi file, credenziali, shell e git distruttivo mettono in pausa l'agente con **Approval Gate** esplicito (Approva / Rifiuta). I test riparati vengono ricordati nel progetto come coppia **errore → soluzione**.
+- **Piano, differenze e annulla (`agent.py`, `changes.py`):** con **Prima il piano** il motore rifiuta ogni strumento che cambia qualcosa finché il piano non è approvato. Ogni risposta elenca i file cambiati, riga per riga, e si può annullare. Prima di dire «fatto» l'agente controlla parti aperte, test falliti e codice mai provato.
+- **Guardia sul modello (`watchdog.py`, `model_link.py`, `pulse.rs`):** riconosce testi che si ripetono, errori e versioni di file che tornano, e un motore congelato. Interviene da sola: taglia, avvisa il modello, lo riaccende, oppure ferma il lavoro e spiega perché.
+- **Comandi in sottofondo (`background.py`):** server e compilazioni lunghe restano accesi, si vedono in chat e si chiudono con Prism.
 - **Model Auto-Tune (`autotune.py`):** testa combinazioni reali di GPU layers, KV-cache (`q8_0`/`q4_0`/`f16`), Flash Attention, context window e draft DFlash/speculativo direttamente sul proprio hardware, rileva lo spill VRAM→RAM e salva il profilo ottimale in SQLite (`model_autotune_profiles`).
 - **Headless Blender + Visual Review, Sculta 3D & Bob CLI (`blender_headless.py`, `sculta_engine.py`, `bob_engine.py`, `blender.rs`):** supporto Blender live/headless (`Scene.blend`, `wir_*`, preview PNG) affiancato dai motori pure-Rust **`Sculta 3D`** (`Sculta-Pipe` → `.glb` watertight + studio PNG 4-viste + lint `--critique` in ~15 ms a 0 VRAM) e **`Bob 3D`** (`bob_spec`, `bob_eval` tramite sidecar/WSL). Auto-rilevamento della build `llama.cpp` più recente (`v1.2.0+`).
 - **Skill del progetto:** Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub indicato in chat.
@@ -195,11 +204,19 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 | **Memoria Persistente** | Episodica base | **Automatica**: una per progetto, senza impostazioni, con mappa del codice e 0 MB di VRAM |
 | **Velocità `tok/s` Modelli Installati** | Stime statiche | **Solo misure reali** persistite in SQLite + `Misura installati` con auto-unload VRAM |
 | **Interfaccia & Visualizzazione** | Dashboard classica | **Terminale unificato + Backbone 3D live + Token Lab + Grafo del progetto + Pannelli contestuali activity-gated + Boot W3 Argmax** |
-| **Agentic Loop & Sicurezza** | Tool base | **Approval Gate interattivo**, confinamento workspace, Computer Use, errori risolti ricordati nel progetto, Vault **DPAPI** |
+| **Agentic Loop & Sicurezza** | Tool base | **Approval Gate interattivo**, piano prima del lavoro, modifiche annullabili, recupero dai blocchi, confinamento workspace, Computer Use, errori risolti ricordati nel progetto, Vault **DPAPI** |
 
 ---
 
-## Installazione Rapida & Build da Sorgenti
+## Installazione
+
+### Windows, pronta all'uso
+
+Dalla pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/latest) scarica `KikkoderisoPrism_0.8.0_x64-setup.exe`, aprilo e poi scarica un modello dalla pagina **Modelli**. Non servono diritti di amministratore, Python o altri programmi. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio. `SHA256SUMS.txt` serve a controllare il file scaricato.
+
+Chat, memoria, chiavi e modelli stanno fuori dalla cartella del programma: aggiornare o disinstallare non li tocca, a meno che nel programma di disinstallazione non si scelga di eliminarli.
+
+## Build da Sorgenti
 
 ### Prerequisiti
 - **Windows 10/11 x64** (o **macOS Apple Silicon** per sviluppo cross-platform)
@@ -216,7 +233,9 @@ cd will-it-run-EVOLUTION
 ### 2. Installa le dipendenze frontend & Python
 ```bash
 npm --prefix desktop install
-pip install fastapi uvicorn pydantic pytest
+pip install fastapi uvicorn pydantic pytest httpx
+# Leggere PDF, Word, Excel e PowerPoint, e creare fogli Excel:
+pip install pypdf openpyxl python-docx python-pptx lxml xlsxwriter
 # Opzionale per embedding/reranker neurale ONNX locale (0 MB GPU VRAM):
 pip install onnxruntime tokenizers numpy
 ```
@@ -239,7 +258,7 @@ npm --prefix desktop run tauri dev
 npm --prefix desktop run tauri build -- --no-bundle
 ```
 
-### 4. Installer Windows completo (per PC senza Python né `llama-server`)
+### 4. Creare l'installer Windows completo (per PC senza Python né `llama-server`)
 
 ```bash
 # Python 3.13 x64 con le librerie che viaggiano nel pacchetto
@@ -253,20 +272,20 @@ python installer/build_windows.py --runtime <cartella> --vulkan <cartella> --emb
 
 Crea in `release/installer/` un unico `-setup.exe` che si installa senza diritti di amministratore. Dentro ci sono l'app, Python con le sue librerie, `llama-server` e le librerie Visual C++: su un altro PC resta da scaricare solo un modello, dalla pagina **Modelli**. Lo script non scarica nulla e si ferma se una libreria è diversa dalla versione prevista. Con Vulkan le schede dedicate AMD e Intel Arc vengono usate da sole; la grafica integrata nel processore no, perché è più lenta del processore stesso. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio.
 
-> **Che cosa c'è nelle Releases:** la pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases) contiene per ora `KikkoderisoPrism.exe` v0.7.2 con il suo `SHA256SUMS.txt`. È solo l'app: per funzionare ha bisogno di una copia di questo repository, di Python con le librerie indicate sopra e di `llama-server`. Va messo dentro la cartella del repository (o si indica la cartella con `PRISM_MEMORY_ROOT`). Per un PC senza nulla di installato serve l'installer completo, che oggi si crea con il comando qui sopra.
+> **Exe sciolto o installer?** `KikkoderisoPrism.exe`, creato da `tauri build --no-bundle`, è solo l'app: esegue il Python del repository in cui si trova (o in `PRISM_MEMORY_ROOT`) e ha bisogno delle librerie indicate sopra e di `llama-server`. Serve a chi sviluppa. Le release fino alla 0.7.2 contenevano solo questo; dalla 0.8.0 contengono l'installer completo.
 
 ---
 
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (547 test su 30 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
+# Suite completa Python (798 test su 43 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v
 
-# Suite completa Frontend (66 test su 12 file: agent, pdf, memory, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
+# Suite completa Frontend (197 test su 18 file: agente, chat, attività, ripetizioni, errori, pdf, memoria, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
-# Test nativi Rust (13 test: strumenti di Visual Studio e Rust richiesti)
+# Test nativi Rust (34 test: strumenti di Visual Studio e Rust richiesti)
 cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 # Benchmark della memoria su 65 turni: il motore di Prism (hybrid_bc) contro i tre più semplici
@@ -291,9 +310,9 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Architettura completa, sicurezza, igiene VRAM, UI e mappa integrale dei moduli.
 - [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Come funziona dentro la memoria automatica.
-- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **115 endpoint REST** loopback e dei **36 comandi Tauri IPC**.
+- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **126 endpoint REST** loopback e dei **41 comandi Tauri IPC**.
 - [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
-- [`docs/RELEASE_v0.7.2.md`](docs/RELEASE_v0.7.2.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.7.2 e cronologia, comprese le novità non ancora rilasciate.
+- [`docs/RELEASE_v0.8.0.md`](docs/RELEASE_v0.8.0.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.8.0 e cronologia di tutte le versioni.
 - [`CHAT_ARCHITECTURE.md`](CHAT_ARCHITECTURE.md) — Come la chat trova modelli e runtime e prepara il contesto.
 - [`PRISM_HANDOFF.md`](PRISM_HANDOFF.md) — Stato del progetto, verifiche dal vivo e limiti noti.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.

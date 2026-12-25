@@ -126,7 +126,7 @@ Misure del 25 dicembre 2026, 65 turni, massimo 1024 token (`benchmark_memory.py`
 ## 5. Riprodurre Benchmark e Torture Suite
 
 ```bash
-# Test unitari & integrazione memoria (116 test su 5 file)
+# Test unitari & integrazione memoria (125 test su 6 file)
 python -m pytest memory_engine/tests/ -v
 
 # Benchmark comparativo 65 turni (4 motori)
