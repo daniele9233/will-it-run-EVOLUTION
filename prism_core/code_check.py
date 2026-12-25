@@ -23,7 +23,7 @@ def _javascript(text: str, module: bool | None) -> tuple[int, str] | None:
     if not node or not text.strip():
         return None
     found = None
-    with tempfile.TemporaryDirectory(prefix="prism-check-") as folder:
+    with tempfile.TemporaryDirectory(prefix="prism-check-", ignore_cleanup_errors=True) as folder:
         for suffix in ((".cjs", ".mjs") if module is None else (".mjs",) if module else (".cjs",)):
             path = Path(folder) / f"script{suffix}"
             path.write_text(text, encoding="utf-8", newline="")

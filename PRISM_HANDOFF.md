@@ -32,7 +32,7 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 
 ### Verifiche del 25 dicembre
 
-- 798 test Python, 197 Vitest e 34 Rust superati; TypeScript ed ESLint senza errori.
+- 802 test Python, 197 Vitest e 35 Rust superati; TypeScript ed ESLint senza errori.
 - **Blocchi, nell'app vera con Qwen3.8-27B:** motore congelato a metà risposta, riacceso dopo circa un minuto e risposta completata; testo ripetuto tagliato e ripreso; quattro testi ripetitivi ma giusti lasciati interi. Nessun istante di lavoro senza la riga di attività. In Studio 3D è stata provata solo la riga, senza costruire una scena.
 - **Lavori veri con Qwen3.8-27B IQ3_S, controllati sui file prodotti e non sulle parole** (test rotti, rinomina in tutto il progetto, sito in sette richieste, server da lasciare acceso, CSV, file lungo, foto da ordinare, errore nascosto in 3.000 righe, funzione nuova, domanda): 8 riusciti prima, 10 dopo, più uno in modalità piano. Una prova per lavoro. I controlli finali costano circa un terzo di tempo in più (da 279 a 375 secondi per i dieci lavori). Rifatti dopo la guardia sul modello: 11 su 11, 381 secondi per gli stessi dieci.
 - **Lavori lunghi e documenti, con Qwen3.8-27B sulla scheda video:** da un PDF, un Word e un Excel ha creato in 15 secondi il foglio delle scadenze con il totale in formula. Ha letto un messaggio arrivato a metà lavoro, si è fermato liberando la scheda video in 0,1 secondi e, dopo un riavvio, ha finito senza rifare il file già scritto. Una sola prova.

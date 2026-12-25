@@ -279,13 +279,13 @@ Crea in `release/installer/` un unico `-setup.exe` che si installa senza diritti
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (798 test su 43 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
+# Suite completa Python (802 test su 43 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v
 
 # Suite completa Frontend (197 test su 18 file: agente, chat, attività, ripetizioni, errori, pdf, memoria, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
-# Test nativi Rust (34 test: strumenti di Visual Studio e Rust richiesti)
+# Test nativi Rust (35 test: strumenti di Visual Studio e Rust richiesti)
 cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 # Benchmark della memoria su 65 turni: il motore di Prism (hybrid_bc) contro i tre più semplici

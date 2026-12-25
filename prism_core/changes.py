@@ -126,13 +126,15 @@ class Watch:
         before = self.seen
         self.look()
         full = len(before) >= MAX_WATCHED or len(self.seen) >= MAX_WATCHED
+        changed: list[tuple[Path, bytes | None]] = []
         for path, (mark, data) in before.items():
             now = self.seen.get(path)
             if data is not None and (now is None and not path.exists() or now is not None and now[0] != mark and now[1] != data):
+                changed.append((path, data))
+        changed += [(path, None) for path in self.seen.keys() - before.keys() if not full]
+        for path, data in changed:
+            with contextlib.suppress(OSError):  # the command has run: what cannot be kept cannot be undone, nothing else is lost
                 keep(session_id, change_id, self.root, path, data, known=True)
-        for path in self.seen.keys() - before.keys():
-            if not full:
-                keep(session_id, change_id, self.root, path, None, known=True)
 
 
 def _counts(before: bytes | None, after: bytes | None) -> tuple[int, int, list[str]]:
@@ -159,11 +161,16 @@ def close(session_id: str, change_id: str) -> list[dict[str, Any]]:
             after = _now(root / rel)
         except OSError:
             continue
-        entry["after"] = _blob(folder, after)
+        entry["after"] = "" if after is None else hashlib.sha256(after).hexdigest()  # enough to undo
+        with contextlib.suppress(OSError):  # the copy only shows the difference and puts the change back
+            _blob(folder, after)
         if entry["after"] != entry["before"]:
             added, removed, _ = _counts(_data(folder, entry["before"]), after)
             found.append({"path": rel, "kind": _kind(entry), "added": added, "removed": removed})
-    _store(folder, index)
+    try:
+        _store(folder, index)
+    except OSError:
+        return []  # nothing to show or to undo, but the answer stays
     return found
 
 
@@ -178,7 +185,10 @@ def listing(session_id: str, change_id: str) -> dict[str, Any]:
     for rel, entry in sorted(index["files"].items()):
         if entry.get("after", entry["before"]) == entry["before"]:
             continue
-        added, removed, lines = _counts(_data(folder, entry["before"]), _data(folder, entry["after"]))
+        try:
+            added, removed, lines = _counts(_data(folder, entry["before"]), _data(folder, entry["after"]))
+        except OSError:
+            added, removed, lines = 0, 0, []
         diff = "\n".join(lines[:MAX_DIFF_LINES]) + (f"\n… {len(lines) - MAX_DIFF_LINES}" if len(lines) > MAX_DIFF_LINES else "")
         files.append({"path": rel, "kind": _kind(entry), "added": added, "removed": removed, "diff": diff})
     return {"undone": index["undone"], "files": files}

@@ -74,7 +74,7 @@ L'elenco completo è nel [changelog](../CHANGELOG.md).
 
 ## Verifiche
 
-- **Test automatici:** 798 Python, 197 dell'interfaccia e 34 Rust superati; TypeScript ed ESLint senza errori.
+- **Test automatici:** 802 Python, 197 dell'interfaccia e 35 Rust superati; TypeScript ed ESLint senza errori.
 - **Undici lavori veri con Qwen3.8-27B IQ3_S su RTX 4080 SUPER**, controllati sui file prodotti: 11 riusciti, 37 controlli su 37, 436 secondi in tutto. Una prova per lavoro.
 - **Blocchi, nell'app vera:** motore congelato a metà risposta, riacceso da solo dopo circa un minuto e risposta completata; testo che si ripeteva, tagliato e ripreso.
 - **Testi ripetitivi ma giusti** (scacchiera, 120 righe CSV, matrice, 60 righe SQL): quattro su quattro interi, nessun taglio.

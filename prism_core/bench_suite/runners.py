@@ -726,7 +726,7 @@ run_case("input_validation", _c5)
 print("__PYTEST_JSON__:" + json.dumps(out))
 """
 
-    with tempfile.TemporaryDirectory(prefix="prism_bench_py_") as td:
+    with tempfile.TemporaryDirectory(prefix="prism_bench_py_", ignore_cleanup_errors=True) as td:
         tdp = Path(td)
         code_f = tdp / "solution.py"
         har_f = tdp / "harness.py"
@@ -821,7 +821,7 @@ runCase('remove_missing_throws', () => {
 
 console.log('__JSTEST_JSON__:' + JSON.stringify(out));
 """
-    with tempfile.TemporaryDirectory(prefix="prism_bench_js_") as td:
+    with tempfile.TemporaryDirectory(prefix="prism_bench_js_", ignore_cleanup_errors=True) as td:
         tdp = Path(td)
         sol_f = tdp / "solution.cjs"
         har_f = tdp / "harness.cjs"

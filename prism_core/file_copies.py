@@ -5,6 +5,7 @@ They are what lets Prism work on project files without asking first: every chang
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -81,11 +82,12 @@ def _written(folder: Path) -> str:
 
 def wrote(session_id: str, path: Path) -> None:
     """Remember what Prism wrote, to tell its own text from what the person writes later."""
-    if path.stat().st_size > MAX_COPY_BYTES:
-        return
-    folder = _folder(session_id, path)
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "info.json").write_text(json.dumps({"path": str(path), "written": _digest(path.read_bytes())}), encoding="utf-8")
+    with contextlib.suppress(OSError):  # the file is already written: without this note one more copy is kept, nothing else
+        if path.stat().st_size > MAX_COPY_BYTES:
+            return
+        folder = _folder(session_id, path)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "info.json").write_text(json.dumps({"path": str(path), "written": _digest(path.read_bytes())}), encoding="utf-8")
 
 
 def restore(session_id: str, path: Path) -> str:

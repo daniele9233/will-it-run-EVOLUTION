@@ -20,7 +20,7 @@ Prism diventa più affidabile: si accorge quando il modello si blocca, mostra se
 - **Le chat vecchie non spariscono più (`history.rs`, `chat-store.ts`).** Ogni chat è un file: niente limite di 80, una chat rovinata non trascina le altre e due finestre non si cancellano il lavoro a vicenda.
 - **Archivi rovinati riparati (`safe_db.py`).** Prism riparte dall'ultima copia buona e lo dice, invece di non aprirsi.
 - **Prism si apre una volta sola e non lascia programmi accesi (`guard.rs`)**, nemmeno se viene chiuso di forza: la scheda video resta libera.
-- **Disco pieno senza danni:** il file originale resta intero.
+- **Disco pieno senza danni:** il file originale resta intero. Se non si riesce a salvare la copia per l'annulla quando il lavoro è già fatto, la risposta non va più persa.
 - **Errori in italiano semplice (`errors.ts`).**
 
 ### Lavorare con l'agente
@@ -70,7 +70,7 @@ Prism diventa più affidabile: si accorge quando il modello si blocca, mostra se
 
 - Conteggi ricalcolati dal codice: 126 rotte HTTP, 41 comandi IPC, 40 strumenti dell'agente, 32 prove del benchmark. Misure della memoria rifatte. Un test ora controlla che programma e documenti portino la stessa versione.
 
-Verifiche: 798 test Python, 197 Vitest e 34 Rust superati; TypeScript ed ESLint senza errori; undici lavori veri su undici con Qwen3.8-27B.
+Verifiche: 802 test Python, 197 Vitest e 35 Rust superati; TypeScript ed ESLint senza errori; undici lavori veri su undici con Qwen3.8-27B.
 
 [Note di rilascio v0.8.0](docs/RELEASE_v0.8.0.md).
 

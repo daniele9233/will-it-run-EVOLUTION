@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    ffi::OsString,
     fs::{self, File, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io::Write,
@@ -11,7 +12,8 @@ use std::{
 
 use tauri::{AppHandle, Manager};
 
-const NAME: &str = "com.kikkoderiso.prism";
+/// Without dots: `with_extension` would take what follows the last one for an extension and drop it.
+const NAME: &str = "kikkoderiso-prism";
 
 /// The place of this copy of Prism: another one waits for it to end.
 pub struct OnlyOne {
@@ -21,8 +23,12 @@ pub struct OnlyOne {
 
 /// Two copies with different data may live together: it is how Prism is tried out.
 fn place() -> PathBuf {
+    place_for(env::var_os("PRISM_DATA_DIR"))
+}
+
+fn place_for(data: Option<OsString>) -> PathBuf {
     let mut hash = DefaultHasher::new();
-    env::var_os("PRISM_DATA_DIR").hash(&mut hash);
+    data.hash(&mut hash);
     env::var_os("USER").hash(&mut hash);
     env::temp_dir().join(format!("{NAME}-{:x}", hash.finish()))
 }
@@ -112,6 +118,14 @@ mod tests {
         drop(first);
         assert!(OnlyOne::claim_at(&place).is_some());
         for end in ["lock", "port"] { let _ = fs::remove_file(place.with_extension(end)); }
+    }
+
+    #[test]
+    fn copies_with_different_data_do_not_share_a_lock() {
+        let lock = |data: &str| place_for(Some(data.into())).with_extension("lock");
+        assert_ne!(lock("prova-a"), lock("prova-b"));
+        assert_eq!(lock("prova-a"), lock("prova-a"));
+        assert_ne!(place_for(None).with_extension("lock"), lock("prova-a"));
     }
 
     /// The test starts itself again as "Prism", which starts a program and is then killed.

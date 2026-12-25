@@ -264,7 +264,7 @@ will-it-run-EVOLUTION/
 │   ├── computer_use_som.py                # Codec PNG & Set-of-Mark pure-Python (0 PIL, 0 MB VRAM)
 │   ├── code_map.py                        # Mappa del codice: file, funzioni e chi le usa (find_code + grafo)
 │   ├── routes.py                          # Router FastAPI (74 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 113)
-│   └── tests/                             # 661 test unitari ed E2E (36 file, inclusi agente, mappa del codice, Computer Use 2.0 e Studio 3D)
+│   └── tests/                             # 665 test unitari ed E2E (36 file, inclusi agente, mappa del codice, Computer Use 2.0 e Studio 3D)
 └── desktop/                               # App Desktop Tauri 2 + React 19
     ├── package.json & pack.mjs            # Dipendenze (v0.8.0) e bundler offline
     ├── src/

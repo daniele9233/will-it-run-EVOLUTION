@@ -153,7 +153,7 @@ def run_web_cdp_benchmark(
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    with tempfile.TemporaryDirectory(prefix="prism_bench_cdp_") as td:
+    with tempfile.TemporaryDirectory(prefix="prism_bench_cdp_", ignore_cleanup_errors=True) as td:
         browser = BrowserCdpController(profile_dir=Path(td) / "prof", artifacts_dir=attempt_dir)
         try:
             browser.start(headless=True, timeout_s=min(20.0, timeout_s))
