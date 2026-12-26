@@ -1,14 +1,16 @@
 # Prism — passaggio di consegne
 
-Aggiornato il 25 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
+Aggiornato il 26 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
 
-## Stato al 25 dicembre 2026
+## Stato al 26 dicembre 2026
 
-Su `main` c'è lavoro non ancora pubblicato: finestra di contesto automatica e MTP (sezione «In lavorazione» del [changelog](CHANGELOG.md)). Versione pubblicata: **v0.8.0** ([note](docs/RELEASE_v0.8.0.md), [changelog](CHANGELOG.md)). È la prima con l'installer completo per Windows.
+Versione attuale: **v0.9.0** ([note](docs/RELEASE_v0.9.0.md), [changelog](CHANGELOG.md)), nel ramo `fase-1-agente`: finestra di contesto automatica, MTP e le prime due fasi dell'agente. Su GitHub è pubblicata la v0.8.0. L'obiettivo è portare l'agente al livello di Claude Code e opencode.
 
 | Area | Che cosa c'è adesso |
 | --- | --- |
 | Memoria | Una sola, automatica, per progetto. Capisce i cambi di idea detti con parole proprie; una frase del modello non sostituisce mai una scelta della persona. Unico comando: **Elimina memoria**. |
+| Agente in ogni chat | Con un modello locale gli strumenti ci sono sempre, web e app compresi (`web.py`, `open_on_pc.py`). Il lavoro resta noto da un messaggio all'altro (`follow_up.py`, `agent_history`), gli output lunghi si possono riaprire (`long_output.py`) e le regole del progetto comprendono `CLAUDE.md` e le sottocartelle (`rules.py`). |
+| Permessi e domande | Un sì può valere per sempre per un solo comando, cartella o strumento, in un solo progetto (`permissions.py`, elenco in **Impostazioni**). I file fuori dal progetto si raggiungono con il consenso (`outside.py`). Il modello può fare domande a scelta (`asking.py`) e apre le guide dalla descrizione (`workspace_skills.py`). |
 | Codice | Mappa di file, funzioni e usi (`code_map.py`), usata dall'agente con `find_code` e mostrata nel **Grafo**. |
 | Lavori lunghi | Riassunto della parte vecchia quando il contesto si riempie, risposte tagliate continuate, copie dei file prima di ogni modifica. Il lavoro sopravvive alla chiusura di Prism e riprende da dove era (`agent_runs.py`); un avviso di sistema dice quando finisce o aspetta (`notify.rs`). |
 | Chat | Si può scrivere mentre Prism lavora, fermare, modificare un messaggio, rifare una risposta; immagini, video, documenti e testo si trascinano o si incollano. Invio manda, Maiusc+Invio va a capo (`lib/chat-turns.ts`, `ChatMessage.tsx`). |
@@ -32,8 +34,11 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 
 ### Verifiche del 25 dicembre
 
-- 803 test Python, 202 Vitest e 44 Rust superati; TypeScript ed ESLint senza errori.
-- **Finestra automatica e MTP, in un exe di prova con dati separati (non ancora nell'installer):** Qwen3.8-27B parte con 58K e scrive a 80–88 token al secondo (con la v0.8.0: 128K e 11); l'agente crea un testo e un Excel in 15 secondi, caricamento compreso, e poi li modifica; un'immagine viene letta senza ricaricare il modello. Qwen4-35B parte con 98K a circa 98. Con poca memoria sulla scheda (simulata) MTP si spegne da solo e la finestra scende a 16K. Muse Glimmer è stato misurato solo col motore, non nell'app. Una o due prove per caso.
+- 988 test Python, 213 Vitest e 44 Rust superati; TypeScript ed ESLint senza errori.
+- **Agente, fase 2, con Qwen3.8-27B:** sette lavori su sette in 60 secondi, tre richieste di permesso in tutto, nessuna domanda inutile, guida giusta aperta senza nominarla (una prova). In un exe di prova con dati separati: scheda del permesso, «Sempre» per una cartella e per un comando, rifiuto rispettato, domanda con una e con più risposte, risposta scritta a mano, «Decidi tu», elenco nelle Impostazioni e cestino.
+- **Agente, fase 1, con Qwen3.8-27B:** lo stesso lavoro in sette messaggi è passato da 72 a 56 secondi e da 16.082 a 10.634 token letti, rispettando `CLAUDE.md` che prima era ignorato (una prova prima, due dopo). In un exe di prova con dati separati: saluto, ricerca con richiesta di consenso, domanda sulla pagina già letta (20 token da leggere), file salvato, calcolatrice aperta, chiusura e riapertura con la pagina ancora nota.
+- **La finestra vera ha trovato quattro difetti che i test non vedevano, corretti:** `answerId` non veniva salvato con la chat, quindi il lavoro si dimenticava al riavvio (`savedMessages`); i ragionamenti tolti dalla storia facevano rileggere le pagine web; un ricordo che nominava un PDF ne faceva creare uno; `PRISM_DATA_DIR` non spostava la memoria né le cartelle delle chat, quindi una copia di prova scriveva fra i dati veri.
+- **Finestra automatica e MTP, in un exe di prova con dati separati:** Qwen3.8-27B parte con 58K e scrive a 80–88 token al secondo (con la v0.8.0: 128K e 11); l'agente crea un testo e un Excel in 15 secondi, caricamento compreso, e poi li modifica; un'immagine viene letta senza ricaricare il modello. Qwen4-35B parte con 98K a circa 98. Con poca memoria sulla scheda (simulata) MTP si spegne da solo e la finestra scende a 16K. Muse Glimmer è stato misurato solo col motore, non nell'app. Una o due prove per caso.
 - **Blocchi, nell'app vera con Qwen3.8-27B:** motore congelato a metà risposta, riacceso dopo circa un minuto e risposta completata; testo ripetuto tagliato e ripreso; quattro testi ripetitivi ma giusti lasciati interi. Nessun istante di lavoro senza la riga di attività. In Studio 3D è stata provata solo la riga, senza costruire una scena.
 - **Versione installata:** l'installer 0.8.0 è stato installato e provato su questo PC con dati separati e con una copia dei dati della 0.7.2 (4 chat e 10 messaggi, identici). I test Python passano anche con il Python e le librerie incluse; due prove su PDF vengono saltate perché `fitz` serve solo ai test. Installandolo sono emersi due difetti invisibili dal repository, corretti: una copia per l'annulla che non si salvava faceva perdere la risposta, e il nome del file di blocco era uguale per dati diversi.
 - **Lavori veri con Qwen3.8-27B IQ3_S, controllati sui file prodotti e non sulle parole** (test rotti, rinomina in tutto il progetto, sito in sette richieste, server da lasciare acceso, CSV, file lungo, foto da ordinare, errore nascosto in 3.000 righe, funzione nuova, domanda): 8 riusciti prima, 10 dopo, più uno in modalità piano. Una prova per lavoro. I controlli finali costano circa un terzo di tempo in più (da 279 a 375 secondi per i dieci lavori). Rifatti dopo la guardia sul modello: 11 su 11, 381 secondi per gli stessi dieci.
@@ -47,6 +52,10 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 - `Qwen4-35B-A3B-ngram` a volte risponde sul codice senza aprire i file (2 volte su 4 nelle prove, con errori). Prism lo segnala con un avviso, ma non lo impedisce. Nei progetti è anche più lento: oltre 20 secondi per risposte brevi.
 - **Una finestra scelta a mano può ancora rallentare molto.** Qwen3.8-27B a 128K su 16 GiB non sta tutto sulla scheda (11 token al secondo con la v0.8.0). L'avviso sullo spill non è comparso in tre messaggi di prova. **Automatica** lo evita.
 - MTP si riconosce solo dal nome del file (`-mtp`), e la finestra automatica con una scheda AMD, Intel o un Mac non è mai stata provata.
+- **Alcuni siti rifiutano i programmi:** Wikipedia e Stack Overflow rispondono 403 a `web_fetch`. Prism lo dice e propone un'altra fonte, senza aggirare il blocco. Per Wikipedia servirebbe dichiarare un contatto (sito o email) nel programma: è una scelta di chi lo pubblica.
+- **Un permesso ricordato si fida del contenuto del progetto.** «Sempre: npm test …» esegue ciò che il progetto ha scritto in quel comando, anche se poi cambia. Un comando con variabili, blocchi o reindirizzamenti non si può ricordare e chiede ogni volta.
+- Lanciando 12 gruppi di test insieme, 2 volte su circa 140 Python si è interrotto alla chiusura (`0xc0000409`) con tutti i test già superati. Causa non trovata; non si ripete a comando.
+- `test_hot_swap_and_async_background_write_path` misura un tempo (meno di 50 ms) e può fallire quando il computer è carico; da solo passa.
 - L'installer non è firmato, quindi Windows avvisa al primo avvio.
 - `Strata` viene riconosciuto solo nelle cartelle `D:\Models` e `D:\Models-Runtime`. Altre ricerche (`qwen4_fast`, Sculta, Blender, modelli per la memoria, Three.js nel benchmark) tengono percorsi `D:\` come ultimo tentativo: da togliere per rispettare [`AGENTS.md`](AGENTS.md).
 - Dopo un riavvio Prism non può rileggere le immagini allegate prima, se non erano state copiate nel progetto. Modificare un messaggio non annulla i file già scritti: per quello c'è **Annulla le modifiche** sotto la risposta.
@@ -56,10 +65,11 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 
 ### Prossimi passi proposti
 
-1. Un installer nuovo con la finestra automatica e MTP.
-2. Provare l'installer su un PC senza nulla di installato.
-3. Firmare l'installer.
-4. Prima prova su un Mac.
+1. Pubblicare la v0.9.0 su GitHub: tag, installer e `SHA256SUMS.txt`.
+2. Agente, fase 3: aiutanti con un contesto separato, uno alla volta, e controllo degli errori dopo ogni modifica.
+3. Provare l'installer su un PC senza nulla di installato.
+4. Firmare l'installer.
+5. Prima prova su un Mac.
 
 ---
 

@@ -2,7 +2,7 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate:** **126 endpoint HTTP** (`13` Memory Engine + `74` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **41 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **130 endpoint HTTP** (`13` Memory Engine + `78` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **41 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -28,7 +28,7 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (113 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (117 rotte)
 
 Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`74` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
 
@@ -87,12 +87,16 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`74` rotte), [`pr
 | :--- | :--- | :--- |
 | `GET` | `/v1/tools/schemas` | Schema JSON dei tool dell'agente e relativo livello di rischio (elenco qui sotto) |
 | `POST` | `/v1/tools/execute` | Esecuzione diretta di un singolo tool confinato al workspace |
-| `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi con `status: "approval_required"` per tool rischiosi). Con `continue_run` riprende un lavoro non finito; `decision` (`approved`, `approved_session`, `denied`) e `comment` rispondono alla sua richiesta di conferma. Con `plan: true` guarda soltanto e risponde con un piano. La risposta porta anche `todo`, `changes`, `changes_id`, `loops` (ripetizioni tagliate), `model_lost` (il motore si è chiuso) e `model_stuck` (il motore è congelato) |
+| `GET` | `/v1/tools/web` | Se l'agente può cercare e leggere sul web senza chiedere (`allowed`) |
+| `POST` | `/v1/tools/web` | Cambia quel permesso (`{"allowed": true}`) |
+| `GET` | `/v1/tools/permissions` | Permessi dati per sempre: `id`, `project` (vuoto per le chat senza progetto), `kind` (`command`, `prefix`, `tool`, `open`, `read`, `write`) e `shown` |
+| `DELETE` | `/v1/tools/permissions/{rule_id}` | Toglie un permesso e restituisce l'elenco aggiornato |
+| `POST` | `/v1/agent/turn` | Avvia un turno dell'Agentic Loop (può fermarsi con `status: "approval_required"` per tool rischiosi). Con `continue_run` riprende un lavoro non finito; `decision` (`approved`, `approved_session`, `approved_always`, `denied`) e `comment` rispondono alla sua richiesta di conferma o alla sua domanda (`ask_user`). In `pending_approval`, `remember` dice che cosa coprirebbe `approved_always`; vuoto se va chiesto ogni volta. Con `plan: true` guarda soltanto e risponde con un piano. `follows` è il `run_id` della risposta che precede il messaggio: il lavoro fatto fin lì è ancora noto; `newer` dice quanti messaggi sono arrivati dopo. La risposta porta anche `ttft_ms`, `prefill_ms`, `todo`, `changes`, `changes_id`, `loops` (ripetizioni tagliate), `model_lost` (il motore si è chiuso) e `model_stuck` (il motore è congelato) |
 | `POST` | `/v1/agent/resume` | Riprende un turno sospeso dopo decisione utente; l'interfaccia usa `/v1/agent/turn` con `continue_run` |
 | `POST` | `/v1/agent/message/{progress_id}` | Consegna un messaggio all'agente mentre lavora: lo legge al passo successivo |
 | `GET` | `/v1/agent/unfinished?session_id=` | Lavori non finiti di una chat (fermati, interrotti o in attesa di conferma) |
-| `DELETE` | `/v1/agent/unfinished?session_id=` | Scarta i lavori non finiti di una chat |
-| `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata; che cosa sta facendo (`stage`, `target`, `read`), secondi di silenzio (`quiet`) e ripetizioni tagliate (`loops`) |
+| `DELETE` | `/v1/agent/unfinished?session_id=` | Scarta i lavori non finiti di una chat; con `forget=true` cancella anche quelli finiti e gli output salvati |
+| `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata; che cosa sta facendo (`stage`, `target`, `read`), secondi di silenzio (`quiet`) e ripetizioni tagliate (`loops`). Con `?since=N` anche gli ultimi token con le loro probabilità (`trace`, `traced`) |
 | `POST` | `/v1/agent/cancel/{progress_id}` | Interrompe il turno attivo; ciò che è stato fatto resta salvato e si può riprendere |
 | `GET` | `/v1/agent/changes/{change_id}?session_id=` | File cambiati da una risposta, con le differenze riga per riga |
 | `POST` | `/v1/agent/changes/{change_id}` | Annulla quelle modifiche, o le rimette (`back: true`); `skipped` elenca i file cambiati dopo, lasciati stare |
@@ -103,11 +107,13 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`74` rotte), [`pr
 | `POST` | `/v1/mcp/servers/{name}` | Accende o spegne uno strumento, o la richiesta di conferma (`enabled`, `ask`) |
 | `DELETE` | `/v1/mcp/servers/{name}` | Rimuove uno strumento esterno e le sue chiavi |
 
-**Strumenti dell'agente (40).** I primi quattro gruppi sono sempre disponibili quando c'è una cartella di progetto; gli altri si accendono da soli quando la richiesta li riguarda.
+**Strumenti dell'agente (45).** I primi sei gruppi e la memoria ci sono in ogni chat con un modello locale; gli altri si accendono da soli quando la richiesta li riguarda.
 
 | Gruppo | Strumenti |
 | :--- | :--- |
 | File | `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_file`, `restore_file` |
+| Persona e guide | `ask_user` (domanda con risposte da scegliere), `use_skill` (apre una guida `SKILL.md` del progetto) |
+| Web e PC | `web_search`, `web_fetch` (pagine, PDF, testo; solo indirizzi pubblici), `open_on_pc` (app, siti, cartelle, documenti) |
 | Codice | `find_code` (mappa del codice), `grep`, `run_python`, `run_tests`, `git`, `powershell` |
 | Lavoro | `todo` (parti del lavoro), `background_task` (legge o ferma un comando avviato con `powershell` e `background: true`) |
 | Documenti | `export_pdf`, `export_docx`, `export_xlsx`; `read_file` e `grep` aprono anche PDF, Word, Excel e PowerPoint |
@@ -227,7 +233,7 @@ Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub
 
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `POST` | `/v1/skills/workspace` | Scopre file `SKILL.md` e istruzioni locali dentro la cartella progetto |
+| `POST` | `/v1/skills/workspace` | Elenca le guide `SKILL.md` del progetto con la loro descrizione; `matched` indica quelle nominate nel messaggio |
 | `POST` | `/v1/skills/import` | Importa guide da un repo GitHub pubblico nel workspace indicato |
 
 ### Cloud DPAPI Vault

@@ -1,20 +1,57 @@
 # Changelog
 
-## In lavorazione
+## v0.9.0 · 26 dicembre 2026
+
+Ogni chat con un modello locale diventa un agente completo, con permessi che si ricordano e una finestra di contesto che si regola da sola.
+
+### Un agente più capace in ogni chat
+
+- **Gli strumenti ci sono sempre.** Con un modello locale non serve più scegliere una cartella: ogni chat può cercare sul web, aprire app e siti, scrivere file, usare comandi. I file finiscono in una cartella privata della chat, che compare solo quando contiene qualcosa. Serve una finestra di almeno 12K; sotto, la chat resta semplice.
+- **Prism ricorda il lavoro, non solo le parole (`follow_up.py`).** Al messaggio dopo il modello ha ancora davanti i file letti, i comandi e i risultati, anche dopo aver riaperto l'app. Se un file è cambiato nel frattempo lo sa. Cancellando la chat si cancella tutto.
+- **Ricerca e lettura sul web (`web.py`).** Senza account e senza browser: DuckDuckGo per cercare, pagine e PDF letti come testo. La prima volta Prism chiede il permesso, che si cambia da **Impostazioni**. Non raggiunge mai questo PC o la rete di casa, e dopo aver letto una pagina chiede conferma per gli indirizzi nuovi e per gli script che possono usare la rete.
+- **Apre app, siti, cartelle e documenti (`open_on_pc.py`).** Un programma indicato con il suo percorso chiede conferma.
+- **Gli output lunghi non si perdono (`long_output.py`).** Il modello vede l'inizio, la fine e gli errori della parte tolta; il testo intero resta 7 giorni e si può cercare.
+- **Legge anche `CLAUDE.md`**, quando manca `AGENTS.md`, e le regole scritte nelle sottocartelle (`rules.py`). Sa su quale sistema lavora, quali programmi ci sono e in quale ramo git si trova (`environment.py`).
+- **Corretto: un PDF, un Word o un Excel creato senza che nessuno lo chiedesse.** Succedeva quando i ricordi del progetto nominavano un documento. Ora conta solo ciò che scrive la persona.
+
+| Stesso lavoro in sette messaggi, Qwen3.8-27B a 32K | Prima | Ora |
+| --- | --- | --- |
+| Token letti dal modello | 16.082 | 10.634 |
+| Azioni con gli strumenti | 19 | 15 |
+| Tempo | 72 s | 56 s |
+| Regola scritta in `CLAUDE.md` | ignorata | rispettata |
+
+Una prova prima e due dopo (la seconda è in tabella; la prima 64 s). Il lavoro: leggere un file, una domanda sullo stesso file, una funzione nuova, test da sistemare, un errore nascosto in 4.000 righe, un file in una sottocartella con regole sue, un riassunto. Il primo messaggio di ogni chat legge circa 3.800 token in più per gli strumenti: 2 secondi, una volta sola.
+
+### Permessi che si ricordano, file fuori dal progetto, domande e guide
+
+- **Un sì può valere per sempre, e solo per quella cosa (`permissions.py`).** La richiesta di permesso ha un pulsante che dice che cosa verrà ricordato, per esempio **Sempre: npm test …**. Vale per quel progetto. Se nel comando si aggiunge qualcosa che lo cambia, Prism chiede di nuovo. Chi elimina o riscrive la storia di git chiede ogni volta; un'installazione si ricorda solo identica. L'elenco è in **Impostazioni › Permessi ricordati**, con il cestino per togliere ogni voce.
+- **File fuori dal progetto, con il tuo consenso (`outside.py`).** «Nei miei Documenti c'è…» ora funziona: Prism chiede per quella cartella, una volta per richiesta o per sempre. Se scrivi tu il percorso esatto, per leggerlo non chiede. Le modifiche si possono annullare come le altre. Chiavi, cartelle nascoste e dati dei programmi chiedono ogni volta; i dati di Prism e, in scrittura, le cartelle di sistema restano chiusi.
+- **Domande a scelta (`asking.py`).** Quando una decisione spetta a te il modello può mostrarti da due a cinque risposte, e quando serve ne scegli più di una; puoi scriverne un'altra o premere **Decidi tu**. Al massimo quattro domande per richiesta.
+- **Le guide del progetto si scelgono dalla descrizione (`workspace_skills.py`).** Il modello vede nome e descrizione di ogni `SKILL.md` e apre quella che serve. Prima contava quante parole del messaggio somigliavano al testo della guida.
+- **Corretto:** uno script Python, un comando di sola lettura o il comando dei test potevano raggiungere file fuori dal progetto senza chiedere. Ora chiedono lo stesso consenso.
+
+Con Qwen3.8-27B: sette lavori su sette in 60 secondi (test, un CSV in Documenti, un file scritto accanto, un prodotto aggiunto seguendo una guida mai nominata, una scelta, una domanda semplice), tre richieste in tutto e nessuna domanda inutile. Una sola prova.
+
+### Finestra di contesto e velocità
 
 - **Prism sceglie da solo la finestra di contesto (`chat/window.rs`).** È la nuova impostazione di partenza, **Automatica**: il motore prende la finestra più grande che lascia tutto il modello sulla scheda video, fino a 128K. Le misure fisse restano nel menu, e chi ne aveva già scelta una la ritrova. Dove il motore non sa regolarsi (nessuna scheda video) si parte da 16K.
 - **Accelerazione MTP quando conviene.** I modelli che la contengono (`-mtp` nel nome) partono con MTP. Se per farle posto una parte del modello finirebbe sul processore, Prism riparte subito senza e se lo ricorda finché la scheda non ha più spazio. Accanto al modello caricato compare **MTP**.
 - **La parte per le immagini lascia la scheda al modello.** Quando il modello riempie la scheda, resta nella memoria normale: la finestra passa da 31K a 58K (Qwen3.8-27B) e da 25K a 98K (Qwen4-35B). In cambio leggere un'immagine richiede 4–8 secondi invece di uno. Quella di Muse Glimmer è troppo pesante per il processore e resta sulla scheda.
 - **La barra della finestra dice il vero dopo un lavoro in più passi.** Sommava i token di tutti i passi; ora mostra quanto è pieno adesso (`context_tokens`).
 
-| Dentro l'app, RTX 4080 SUPER 16 GB | v0.8.0 | Ora |
+| Dentro l'app, RTX 4080 SUPER 16 GB | v0.8.0 | v0.9.0 |
 | --- | --- | --- |
 | Qwen3.8-27B, impostazione di partenza | 128K, 11 tok/s | 58K, 80–88 tok/s |
 | Qwen3.8-27B a 32K | 45 tok/s | 83 tok/s |
 | Qwen3.8-27B a 64K | 26 tok/s | 45 tok/s |
 | Qwen4-35B-A3B Q3_K_XXS, impostazione di partenza | non misurato | 98K, 97–99 tok/s |
 
-Verifiche: 803 test Python, 202 Vitest e 44 Rust superati; TypeScript ed ESLint senza errori. Risposte brevi, finestra quasi vuota, una o due prove per riga. Con 50.000 token veri nella finestra automatica del 27B (solo motore, una prova): letti in 30 secondi, 52 tok/s, 12 fatti su 12 ritrovati.
+Risposte brevi, finestra quasi vuota, una o due prove per riga. Con 50.000 token veri nella finestra automatica del 27B (solo motore, una prova): letti in 30 secondi, 52 tok/s, 12 fatti su 12 ritrovati.
+
+Verifiche: 988 test Python, 213 Vitest e 44 Rust superati; TypeScript ed ESLint senza errori. Provato anche nella finestra vera, con dati separati.
+
+[Note di rilascio v0.9.0](docs/RELEASE_v0.9.0.md).
 
 ## v0.8.0 · 25 dicembre 2026
 
