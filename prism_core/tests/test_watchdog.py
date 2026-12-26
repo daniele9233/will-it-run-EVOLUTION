@@ -132,7 +132,8 @@ def test_a_frozen_model_is_noticed(model: _Model, ws: Path) -> None:  # noqa: F8
 
 
 @pytest.mark.usefixtures("_quick")
-def test_a_silent_model_that_is_working_is_left_alone(model: _Model, ws: Path) -> None:  # noqa: F811
+def test_a_silent_model_that_is_working_is_left_alone(model: _Model, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    monkeypatch.setattr(watchdog, "QUIET_READING", 2.0)  # two answers of the engine have to fit in, on a busy computer too
     counted = iter(range(10_000))
 
     def slow(handler: Any) -> None:

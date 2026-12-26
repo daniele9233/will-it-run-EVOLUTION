@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import file_copies
+from . import file_copies, outside
 from .file_search import decoded, is_text, project_files
 
 MAX_WATCHED = 3_000
@@ -63,14 +63,12 @@ def _now(path: Path) -> bytes | None:
 def keep(session_id: str, change_id: str, workspace: Path, path: Path, data: bytes | None = None, *, known: bool = False) -> None:
     """Remember a file as it is before its first change. `known`: its content, or its absence, is in `data`."""
     folder, root = _folder(session_id, change_id), workspace.resolve()
-    if not path.is_relative_to(root):
-        return
     try:
         index = _load(folder)
     except KeyError:
         folder.mkdir(parents=True, exist_ok=True)
         index = {"workspace": str(root), "undone": False, "files": {}}
-    rel = path.relative_to(root).as_posix()
+    rel = outside.name_of(root, path)  # in full when it is outside the project
     if rel in index["files"] or (not known and path.is_file() and path.stat().st_size > file_copies.MAX_COPY_BYTES):
         return
     index["files"][rel] = {"before": _blob(folder, data if known else _now(path))}

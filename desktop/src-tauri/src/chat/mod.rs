@@ -1,6 +1,7 @@
 mod catalog;
 mod pulse;
 mod runtime;
+mod window;
 pub mod attachments;
 pub mod blender;
 pub mod computer;
@@ -10,6 +11,7 @@ pub mod project;
 pub(crate) use self::catalog::{configured_model_libraries, model_directory};
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{atomic::{AtomicU64, Ordering}, Mutex},
     time::{Duration, Instant as StdInstant},
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tokio::{sync::Notify, time::Instant};
 
-use self::runtime::{Endpoint, LaunchConfig, Runtime, DEFAULT_CTX_SIZE};
+use self::runtime::{Endpoint, LaunchConfig, Runtime};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +37,8 @@ pub struct TuneLaunchOverride {
 
 pub struct ChatEngine {
     server: Mutex<Option<Runtime>>,
+    /// Speed-ups that did not pay, by model and asked window, with the memory of the card that was free then.
+    slow_with_speed_up: Mutex<HashMap<(PathBuf, u32), f64>>,
     active: Mutex<Option<String>>,
     last_activity: Mutex<StdInstant>,
     idle_unload_secs: AtomicU64,
@@ -46,6 +50,7 @@ impl ChatEngine {
     pub fn new() -> Self {
         Self {
             server: Mutex::new(None),
+            slow_with_speed_up: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             last_activity: Mutex::new(StdInstant::now()),
             idle_unload_secs: AtomicU64::new(600),
@@ -178,6 +183,7 @@ impl ChatEngine {
                 spec_type,
                 spec_draft_n_max: ov.spec_draft_n_max.unwrap_or(4),
                 from_autotune: false,
+                vision_in_ram: false,
             }
             .sanitized()
         } else if let Some(prof) = autotune_prof {
@@ -198,26 +204,34 @@ impl ChatEngine {
                 spec_type: prof.spec_type,
                 spec_draft_n_max: prof.spec_draft_n_max,
                 from_autotune: true,
+                vision_in_ram: false,
             }
             .sanitized()
         } else {
-            let planned_ctx = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) {
-                let gw_ctx = app.state::<crate::memory::MemorySidecar>()
-                    .gateway_plan_ctx(&model_key, ctx_size, file_bytes)
-                    .await
-                    .unwrap_or(ctx_size);
-                // With `--fit on` (gpu_layers = auto), llama-server handles dynamic VRAM fitting via `--fit-ctx`.
-                // Never hard-cap below min(requested, 16384) or multi-step agentic/PDF turns will overflow n_ctx!
-                gw_ctx.max(ctx_size.min(16_384))
+            let on_llama = matches!(engine_kind, catalog::LocalEngine::LlamaCpp);
+            let most = if ctx_size == window::AUTO { window::MOST } else { ctx_size };
+            let planned_ctx = if on_llama {
+                let plan = app.state::<crate::memory::MemorySidecar>()
+                    .gateway_plan_ctx(&model_key, most, file_bytes)
+                    .await;
+                window::planned(ctx_size, plan)
             } else {
-                ctx_size
+                most
             };
-            let draft = if matches!(engine_kind, catalog::LocalEngine::LlamaCpp) && projector.is_none() {
-                catalog::dflash_draft(&model)
+            let free = catalog::nvidia_free_vram_mib();
+            let speeds_up = on_llama && self.speed_up_allowed(&model, ctx_size, free);
+            let draft = (on_llama && projector.is_none()).then(|| catalog::dflash_draft(&model)).flatten()
+                .filter(|_| speeds_up || ctx_size != window::AUTO);
+            let spec_type = if draft.is_some() {
+                "draft-dflash"
+            } else if speeds_up && window::has_mtp(&model) && (planned_ctx == window::AUTO || free.is_some()) {
+                "draft-mtp"
             } else {
-                None
-            };
-            let spec_type = if draft.is_some() { "draft-dflash".to_owned() } else { "none".to_owned() };
+                "none"
+            }.to_owned();
+            let vision_in_ram = projector.filter(|_| on_llama)
+                .and_then(|file| file.metadata().ok())
+                .is_some_and(|part| window::vision_in_ram(ctx_size, free, file_bytes.unwrap_or(0), part.len()));
             LaunchConfig {
                 gpu_layers: "auto".to_owned(),
                 kv_cache: "q8_0".to_owned(),
@@ -227,6 +241,7 @@ impl ChatEngine {
                 spec_type,
                 spec_draft_n_max: 4,
                 from_autotune: false,
+                vision_in_ram,
             }
             .sanitized()
         };
@@ -234,7 +249,7 @@ impl ChatEngine {
         let target_ctx = match engine_kind {
             catalog::LocalEngine::Qwen4Fast { .. } => resolved_launch.ctx_size.clamp(4096, 131_072),
             catalog::LocalEngine::Qwen4Strata { .. } => resolved_launch.ctx_size.clamp(8192, 131_072),
-            catalog::LocalEngine::LlamaCpp => resolved_launch.ctx_size.clamp(4096, 262_144),
+            catalog::LocalEngine::LlamaCpp => resolved_launch.ctx_size,
         };
         resolved_launch.ctx_size = target_ctx;
 
@@ -273,6 +288,8 @@ impl ChatEngine {
         }
         let mut fallbacks: std::collections::VecDeque<(PathBuf, PathBuf, Option<PathBuf>, LaunchConfig)> =
             std::collections::VecDeque::new();
+        // The model, while it is still to see whether its speed-up pays.
+        let mut speeding_up: Option<PathBuf> = None;
         let mut running = match engine_kind {
             catalog::LocalEngine::LlamaCpp => {
                 let executable = catalog::runtime_for_model(app, &model).ok_or("runtime_missing")?;
@@ -280,12 +297,20 @@ impl ChatEngine {
                     gpu_layers: "auto".to_owned(),
                     kv_cache: "q8_0".to_owned(),
                     flash_attn: "auto".to_owned(),
-                    ctx_size: target_ctx.min(16_384),
+                    ctx_size: if target_ctx == window::AUTO { window::LEAST } else { target_ctx.min(window::LEAST) },
                     draft_model: None,
                     spec_type: "none".to_owned(),
                     spec_draft_n_max: 4,
                     from_autotune: false,
+                    vision_in_ram: false,
                 };
+                let tried = resolved_launch.spec_type == "draft-mtp"
+                    || (resolved_launch.spec_type != "none" && target_ctx == window::AUTO);
+                if !is_trial && !resolved_launch.from_autotune && tried {
+                    let plain = LaunchConfig { draft_model: None, spec_type: "none".to_owned(), ..resolved_launch.clone() };
+                    fallbacks.push_back((executable.clone(), model.clone(), projector.map(Path::to_path_buf), plain));
+                    speeding_up = Some(model.clone());
+                }
                 if !is_trial && (resolved_launch.from_autotune || resolved_launch.spec_type != "none") {
                     fallbacks.push_back((
                         executable.clone(),
@@ -335,13 +360,16 @@ impl ChatEngine {
         let supports_logprobs = running.supports_logprobs;
         *self.server.lock().unwrap() = Some(running);
         let timeout_secs = if is_trial { 90 } else { 240 };
-        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let mut deadline = Instant::now() + Duration::from_secs(timeout_secs);
         while Instant::now() < deadline {
             {
                 let mut slot = self.server.lock().unwrap();
                 let server = slot.as_mut().ok_or("runtime_missing")?;
                 if let Some(exit) = server.child.try_wait().map_err(|e| e.to_string())? {
                     let stderr_tail = server.read_stderr_tail();
+                    if let Some(model) = speeding_up.take() {
+                        self.slow_with_speed_up.lock().unwrap().insert((model, ctx_size), f64::INFINITY);
+                    }
                     if let Some((executable, model, retry_projector, safe_cfg)) = fallbacks.pop_front() {
                         let mut retry = Runtime::spawn(&executable, model, retry_projector.as_deref(), safe_cfg)?;
                         retry.requested_ctx = ctx_size;
@@ -361,24 +389,39 @@ impl ChatEngine {
             let health = req.send().await;
             if health.is_ok_and(|response| response.status().is_success()) {
                 let actual = self.query_actual_ctx(&endpoint).await;
-                let (granted_ctx, child_pid) = {
+                if let Some(tried) = speeding_up.take() {
+                    if !window::speed_up_pays(&resolved_launch, actual, catalog::nvidia_free_vram_mib()) {
+                        // Part of the model went to the processor to make room: it is faster without the speed-up.
+                        self.slow_with_speed_up.lock().unwrap().insert((tried, ctx_size), vram_before.unwrap_or(f64::INFINITY));
+                        self.unload_runtime().await;
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        let (executable, model, projector, plain) = fallbacks.pop_front().ok_or("runtime_missing")?;
+                        let mut retry = Runtime::spawn(&executable, model, projector.as_deref(), plain)?;
+                        retry.requested_ctx = ctx_size;
+                        endpoint = retry.endpoint.clone();
+                        *self.server.lock().unwrap() = Some(retry);
+                        deadline = Instant::now() + Duration::from_secs(timeout_secs);
+                        continue;
+                    }
+                }
+                let (granted_ctx, child_pid, with_mtp) = {
                     let mut slot = self.server.lock().unwrap();
                     let Some(server) = slot.as_mut() else {
                         return Err("runtime_missing".into());
                     };
                     server.ready = true;
-                    if let Some(n) = actual {
-                        server.actual_ctx = Some(n);
-                    }
+                    let granted = window::granted(ctx_size, actual, server.ctx_size);
+                    server.actual_ctx = Some(granted);
                     self.touch();
-                    (server.actual_ctx.unwrap_or(target_ctx), server.child.id())
+                    (granted, server.child.id(), server.launch_config.spec_type == "draft-mtp")
                 };
-                if !is_trial {
+                // The planner learns the plain model: the speed-up takes more memory for the same window.
+                if !is_trial && !with_mtp {
                     if let (Some(before), Some(after)) = (vram_before, catalog::nvidia_free_vram_mib()) {
                         let delta = (before - after).max(0.0);
                         app.state::<crate::memory::MemorySidecar>().gateway_record_load_bg(
                             model_key,
-                            granted_ctx,
+                            actual.unwrap_or(granted_ctx),
                             delta,
                             child_pid,
                             file_bytes,
@@ -395,6 +438,12 @@ impl ChatEngine {
             let _ = rt.child.wait().await;
         }
         Err("runtime_timeout".into())
+    }
+
+    /// A speed-up that did not pay is tried again only when the card has clearly more room than then.
+    fn speed_up_allowed(&self, model: &Path, ctx_size: u32, free_mib: Option<f64>) -> bool {
+        self.slow_with_speed_up.lock().unwrap().get(&(model.to_path_buf(), ctx_size))
+            .is_none_or(|had| free_mib.is_some_and(|free| free > had + 1024.0))
     }
 
     async fn query_actual_ctx(&self, endpoint: &Endpoint) -> Option<u32> {
@@ -463,6 +512,8 @@ pub struct RuntimeStatus {
     idle_seconds: u64,
     idle_unload_minutes: u64,
     autotune_active: bool,
+    /// The model runs with its built-in acceleration (MTP).
+    mtp: bool,
     launch_summary: Option<String>,
 }
 
@@ -564,7 +615,7 @@ fn parse_token_event(event: &serde_json::Value, delta: Option<&str>, reasoning: 
 async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events: &Channel<Update>) -> Result<(), String> {
     let root = catalog::model_directory(app, Some(&request.directory))?;
     let is_external = request.external.is_some();
-    let requested_ctx = request.ctx_size.unwrap_or(DEFAULT_CTX_SIZE).clamp(4096, 262_144);
+    let requested_ctx = window::requested(request.ctx_size);
     let (model_path, projector) = if is_external {
         (None, None)
     } else {
@@ -581,7 +632,8 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
     let started = Instant::now();
     let mut metrics = Metrics {
         tokens: None, prompt_tokens: None, decode: None, prefill_ms: None,
-        prefill_progress: None, ttft_ms: None, elapsed_ms: 0.0, quiet_ms: 0.0, ctx_size: Some(requested_ctx),
+        prefill_progress: None, ttft_ms: None, elapsed_ms: 0.0, quiet_ms: 0.0,
+        ctx_size: (requested_ctx != window::AUTO).then_some(requested_ctx),
     };
     let mut load_tick = tokio::time::interval(Duration::from_millis(150));
     let (endpoint, model_id, actual_ctx, supports_logprobs) = if let Some(external) = request.external {
@@ -592,7 +644,9 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
             previous.kill_tree();
             let _ = previous.child.wait().await;
         }
-        (Endpoint { url, token: String::new() }, external.model, requested_ctx, false)
+        // The window of someone else's server is not known: the chat counts on 32K at most.
+        let window = if requested_ctx == window::AUTO { 32_768 } else { requested_ctx };
+        (Endpoint { url, token: String::new() }, external.model, window, false)
     } else {
         let model = model_path.unwrap();
         let projector = catalog::projector_for_turn(&model, projector, uses_vision);
@@ -1033,6 +1087,7 @@ pub fn chat_runtime_status(engine: State<'_, ChatEngine>) -> RuntimeStatus {
     let requested_ctx = slot.as_ref().map(|s| s.requested_ctx);
     let pid = slot.as_ref().and_then(|s| s.child.id());
     let autotune_active = slot.as_ref().is_some_and(|s| s.ready && s.launch_config.from_autotune);
+    let mtp = slot.as_ref().is_some_and(|s| s.ready && s.launch_config.spec_type == "draft-mtp");
     let launch_summary = slot.as_ref().filter(|s| s.ready).map(|s| s.launch_config.summary());
     let idle_seconds = engine.last_activity.lock().unwrap().elapsed().as_secs();
     let idle_unload_minutes = engine.idle_unload_secs.load(Ordering::Relaxed) / 60;
@@ -1046,6 +1101,7 @@ pub fn chat_runtime_status(engine: State<'_, ChatEngine>) -> RuntimeStatus {
         idle_seconds,
         idle_unload_minutes,
         autotune_active,
+        mtp,
         launch_summary,
     }
 }
@@ -1089,7 +1145,7 @@ async fn ensure_runtime_with_config(
     let root = catalog::model_directory(&app, directory.as_deref().filter(|s| !s.is_empty()).map(std::path::Path::new))?;
     let model_path = catalog::resolve_model(&root, &model)?;
     let projector = catalog::projector_for_turn(&model_path, catalog::projector(&model_path), uses_vision);
-    let requested = ctx_size.unwrap_or(DEFAULT_CTX_SIZE).clamp(4096, 262_144);
+    let requested = window::requested(ctx_size);
     let (endpoint, served_model, actual_ctx, _) = engine
         .start(&app, &root, &model, model_path, projector.as_deref(), requested, tune_config, None)
         .await?;

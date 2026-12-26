@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { TokenEvent } from "./chat";
 import { CoreError } from "./errors";
 
 export const nativeCore = isTauri();
@@ -471,10 +472,14 @@ export interface PendingApproval {
   reason: string;
   workspace: string;
   created_at: number;
-  decision: "pending" | "approved" | "approved_session" | "denied";
+  decision: "pending" | "approved" | "approved_session" | "approved_always" | "denied";
   comment: string;
   never_bypass?: boolean;
   once_per_target?: boolean;
+  /** What one yes is good for until the end of the request. "web": searching and reading the web. "read:…", "write:…": a folder outside the project. */
+  covers?: string;
+  /** What a yes for good would cover, in words. Empty when Prism has to ask every time. */
+  remember?: string;
   preview_data_url?: string | null;
 }
 
@@ -501,7 +506,11 @@ export interface AgentRunResponse {
   scene_path: string | null;
   prompt_tokens: number;
   completion_tokens: number;
+  /** Taken in the window at the end, while prompt_tokens adds up all the steps. */
+  context_tokens?: number;
   decode_tps: number | null;
+  ttft_ms?: number | null;
+  prefill_ms?: number | null;
   cost_usd: number;
   visual_review_passes: number;
   error: string | null;
@@ -1080,10 +1089,13 @@ export async function runAgentTurn(req: {
   trust_session?: boolean;
   progress_id?: string;
   continue_run?: string;
-  decision?: "approved" | "approved_session" | "denied";
+  decision?: "approved" | "approved_session" | "approved_always" | "denied";
   comment?: string;
   /** Look at everything, change nothing, answer with a plan. */
   plan?: boolean;
+  /** The answer this message comes after, and how many of the messages were said since: the work before it is still known. */
+  follows?: string;
+  newer?: number;
 }): Promise<AgentRunResponse> {
   return coreRequest<AgentRunResponse>("POST", "/v1/agent/turn", req);
 }
@@ -1103,10 +1115,14 @@ export type AgentProgress = {
   read?: number | null;
   quiet?: number | null;
   loops?: number;
+  /** The newest tokens, when asked for, and how many there have been. */
+  trace?: TokenEvent[];
+  traced?: number;
 };
 
-export function pollAgentProgress(id: string): Promise<AgentProgress | null> {
-  return coreRequest("GET", `/v1/agent/progress/${encodeURIComponent(id)}`);
+/** `since`: how many live tokens the page already has. Without it none are sent. */
+export function pollAgentProgress(id: string, since?: number): Promise<AgentProgress | null> {
+  return coreRequest("GET", `/v1/agent/progress/${encodeURIComponent(id)}${since === undefined ? "" : qs({ since })}`);
 }
 
 export function cancelAgentTurn(id: string): Promise<{ cancelled: boolean }> {
@@ -1124,8 +1140,9 @@ export async function findUnfinishedWork(sessionId: string): Promise<UnfinishedR
   return runs.find(run => run.state !== "running");
 }
 
-export async function discardAgentWork(sessionId: string): Promise<void> {
-  if (isTauri()) await coreRequest("DELETE", `/v1/agent/unfinished${qs({ session_id: sessionId })}`);
+/** Throw away the unfinished work of a chat. With `forget` also what was finished: the chat is gone. */
+export async function discardAgentWork(sessionId: string, forget = false): Promise<void> {
+  if (isTauri()) await coreRequest("DELETE", `/v1/agent/unfinished${qs({ session_id: sessionId, forget })}`);
 }
 
 export function answerChanges(sessionId: string, id: string): Promise<{ undone: boolean; files: ChangedFile[] }> {
@@ -1144,6 +1161,23 @@ export async function backgroundTasks(sessionId: string): Promise<BackgroundTask
 
 export async function stopBackgroundTask(sessionId: string, id: string): Promise<void> {
   await coreRequest("DELETE", `/v1/agent/background/${encodeURIComponent(id)}${qs({ session_id: sessionId })}`);
+}
+
+/** A permission the person gave for good. An empty project stands for the chats without one. */
+export interface GivenPermission { id: string; project: string; kind: "command" | "prefix" | "tool" | "open" | "read" | "write"; shown: string }
+
+/** The permissions given for good, after taking one back if asked. */
+export async function permissionsGiven(takeBack?: string): Promise<GivenPermission[]> {
+  if (!isTauri()) return [];
+  const path = "/v1/tools/permissions";
+  return (await coreRequest<{ permissions: GivenPermission[] }>(takeBack ? "DELETE" : "GET", takeBack ? `${path}/${encodeURIComponent(takeBack)}` : path)).permissions;
+}
+
+/** Whether the agent may search and read the web without asking each time. */
+export async function webAllowed(change?: boolean): Promise<boolean> {
+  if (!isTauri()) return false;
+  const answer = change === undefined ? coreRequest<{ allowed: boolean }>("GET", "/v1/tools/web") : coreRequest<{ allowed: boolean }>("POST", "/v1/tools/web", { allowed: change });
+  return (await answer).allowed;
 }
 
 export async function toolServers(connect = false): Promise<ToolServer[]> {

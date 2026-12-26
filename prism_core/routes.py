@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import background, blender_headless, cad3d, changes, computer_use, sculta_engine, studio3d
+from . import background, blender_headless, cad3d, changes, computer_use, permissions, sculta_engine, studio3d, web
 from .agent import AgentOrchestrator, AgentRunResponse
 from .agent_runs import RunStore
 from .autotune import (
@@ -41,7 +41,7 @@ from .hardware import HardwareService
 from .mcp_client import McpHub, parse_source
 from .paths import core_db_path, default_models_dir
 from .workspace_skills import discover_workspace_skills, import_github_skills
-from .tools import ApprovalManager, classify_tool, execute_workspace_tool, get_openai_tool_schemas
+from .tools import ApprovalManager, Decision, classify_tool, execute_workspace_tool, get_openai_tool_schemas
 
 
 class FitRequest(BaseModel):
@@ -96,6 +96,10 @@ class GatewaySpillReq(BaseModel):
     model_key: str
     ctx_size: int
     target_pid: int | None = None
+
+
+class WebConsentReq(BaseModel):
+    allowed: bool
 
 
 class ToolRunReq(BaseModel):
@@ -168,9 +172,12 @@ class AgentTurnReq(BaseModel):
     trust_session: bool = False
     progress_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     continue_run: str | None = None
-    decision: Literal["approved", "approved_session", "denied"] | None = None
+    decision: Decision | None = None
     comment: str = ""
     plan: bool = False  # look at everything, change nothing, answer with a plan
+    follows: str | None = None  # the run whose answer comes before this message
+    newer: int = Field(default=1, ge=1)  # how many of the messages were said since that answer
+    needs_vision: bool = False
 
 
 class AgentMessageReq(BaseModel):
@@ -184,7 +191,7 @@ class AgentUndoReq(BaseModel):
 
 class AgentResumeReq(BaseModel):
     run_id: str
-    decision: Literal["approved", "approved_session", "denied"]
+    decision: Decision
     comment: str = ""
 
 
@@ -586,6 +593,23 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             )
         }
 
+    @router.get("/v1/tools/web")
+    def web_consent() -> dict[str, bool]:
+        return {"allowed": web.allowed()}
+
+    @router.post("/v1/tools/web")
+    def web_change(req: WebConsentReq) -> dict[str, bool]:
+        web.allow(req.allowed)
+        return web_consent()
+
+    @router.get("/v1/tools/permissions")
+    def permissions_given() -> dict[str, Any]:
+        return {"permissions": permissions.listing()}
+
+    @router.delete("/v1/tools/permissions/{rule_id}")
+    def permissions_take_back(rule_id: str) -> dict[str, Any]:
+        return {"permissions": permissions.remove(rule_id)}
+
     @router.post("/v1/tools/execute")
     def tools_execute(req: ToolRunReq) -> dict[str, Any]:
         ws = Path(req.workspace)
@@ -608,7 +632,7 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
                 workspace=ws,
             )
             return {"status": "approval_required", "approval": pending.model_dump()}
-        res = execute_workspace_tool(req.tool, req.arguments, workspace=ws, approvals=services.approvals, session_id=req.session_id)
+        res = execute_workspace_tool(req.tool, req.arguments, workspace=ws, approvals=services.approvals, session_id=req.session_id, outside_ok=True)
         return {"status": "executed", "result": res.model_dump()}
 
     # --- 6. Agentic Multi-Step Turn + Approval Resume ---
@@ -639,6 +663,9 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
             decision=req.decision,
             comment=req.comment,
             plan=req.plan,
+            follows=req.follows,
+            newer=req.newer,
+            needs_vision=req.needs_vision,
         ))
 
     @router.post("/v1/agent/message/{progress_id}")
@@ -650,13 +677,14 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         return {"runs": services.agent.unfinished(session_id)}
 
     @router.delete("/v1/agent/unfinished")
-    def agent_discard(session_id: str) -> dict[str, Any]:
-        services.agent.discard_session(session_id)
+    def agent_discard(session_id: str, forget: bool = False) -> dict[str, Any]:
+        """Throw away the unfinished work of a chat; with `forget` everything about it, because the chat is gone."""
+        (services.agent.forget_session if forget else services.agent.discard_session)(session_id)
         return agent_unfinished(session_id)
 
     @router.get("/v1/agent/progress/{progress_id}")
-    def agent_progress(progress_id: str) -> dict[str, Any] | None:
-        return services.agent.progress(progress_id)
+    def agent_progress(progress_id: str, since: int | None = None) -> dict[str, Any] | None:
+        return services.agent.progress(progress_id, since)
 
     @router.post("/v1/agent/cancel/{progress_id}")
     def agent_cancel(progress_id: str) -> dict[str, bool]:

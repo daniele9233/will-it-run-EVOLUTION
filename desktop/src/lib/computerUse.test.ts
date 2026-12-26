@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { wantsBlenderTools, wantsComputerUseTools } from "./chat";
-import { approvalScope, formatFocusLockLabel, isSingleShotOnly, parseDomainList } from "./computerUse";
+import { formatFocusLockLabel, parseDomainList } from "./computerUse";
 
 describe("computerUse helpers", () => {
   it("normalizes and deduplicates domain allowlists", () => {
@@ -23,16 +23,6 @@ describe("computerUse helpers", () => {
         bbox: [0, 0, 800, 600],
       }),
     ).toBe("notepad · Blocco note - progetto.txt");
-  });
-
-  it("enforces single-shot approval UI when never_bypass is set", () => {
-    expect(isSingleShotOnly({ risk: "high", never_bypass: true })).toBe(true);
-    expect(isSingleShotOnly({ risk: "medium", never_bypass: false })).toBe(false);
-    expect(isSingleShotOnly(null)).toBe(false);
-    // a site approved once is covered for the rest of the request, but it never becomes trusted for the session
-    expect(approvalScope({ risk: "high", never_bypass: true, once_per_target: true })).toBe("RICHIESTA");
-    expect(approvalScope({ risk: "high", never_bypass: true })).toBe("SINGLE-SHOT");
-    expect(approvalScope({ risk: "medium", once_per_target: true })).toBe("");
   });
 
   it("routes always-active Computer Use and Blender tools automatically by intent", () => {

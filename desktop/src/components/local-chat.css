@@ -197,8 +197,15 @@
 .chat-approval-actions {display:flex;align-items:center;flex-wrap:wrap;gap:.5em}
 .chat-approval-actions button {display:inline-flex;align-items:center;gap:.3em;padding:.3em .65em;border:1px solid var(--line);border-radius:.24em;color:var(--second)}
 .chat-approval-actions .approve-once {color:var(--green);border-color:#90c96166;background:#90c96116}
+.chat-approval-actions .approve-always {color:var(--green);border-color:#90c96166}
 .chat-approval-actions .approve-session {color:var(--amber);border-color:#e3a85766;background:#e3a85716}
 .chat-approval-actions .deny {color:var(--pink);border-color:#e06c7566;background:#e06c7516}
+.chat-question {border-color:var(--green);background:#12160e}
+.chat-question-options {display:grid;gap:.4em}
+.chat-question-options button {display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:.15em;padding:.5em .7em;border:1px solid var(--line);border-radius:2px;background:#11100e;color:var(--second);text-align:left}
+.chat-question-options button:hover:not(:disabled),.chat-question-options button:focus-visible {border-color:var(--green);color:var(--ink)}
+.chat-question-options button[aria-pressed=true] {border-color:var(--green);background:#90c96138;color:#e5fad0}
+.chat-question-options small {color:var(--muted);line-height:1.4}
 .chat-approval-preview {max-width:340px;border:1px solid var(--pink);border-radius:.24em;overflow:hidden;background:#0d0c0b}
 .chat-approval-preview img {display:block;width:100%;height:auto}
 .cu-toggle-btn {display:inline-flex;align-items:center;gap:.38em;transition:border-color .16s,background .16s,color .16s,box-shadow .16s}

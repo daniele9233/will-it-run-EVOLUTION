@@ -1,4 +1,8 @@
-"""Discovery and import of workspace Agent Skills."""
+"""Guides of a project (Agent Skills, `SKILL.md`): finding them, telling the model what each is for, opening one, importing them.
+
+The prompt holds only names and descriptions: the model opens the guide it needs with `use_skill`.
+A guide that the person names is there from the start.
+"""
 
 from __future__ import annotations
 
@@ -20,14 +24,14 @@ from pydantic import BaseModel
 _CONTAINERS = (".agents/skills", ".claude/skills", ".codex/skills", ".skills", "skills")
 _SKIP = {"assets", "build", "dist", "node_modules", "public", "references", "scripts", "vendor", "target", ".git"}
 _GENERIC = {"agent", "claude", "codex", "skill", "skills", "graphics", "motion", "video"}
+LIST_CHARS = 4_000
+GUIDE_CHARS = 12_000
 _MAX_GUIDES = 256
 _MAX_PROMPT = 10_000
-_MAX_RULES = 12_000
 _MAX_ARCHIVE = 24 * 1024 * 1024
 _MAX_GUIDE = 128 * 1024
 _IMPORT_LOCK = threading.Lock()
-_NAME_RE = re.compile(r"^name:[ \t]*([^\n]+)", re.MULTILINE)
-_DESC_RE = re.compile(r"^description:[ \t]*([^\n]+)", re.MULTILINE)
+
 
 class WorkspaceSkillInfo(BaseModel):
     name: str
@@ -84,105 +88,98 @@ def _candidates(root: Path) -> Iterator[Path]:
                 yield guide / "SKILL.md"
 
 
-def _score(query: str, *names: str) -> int:
-    phrases = [_words(name) for name in names if name]
-    if any(p and p not in _GENERIC and f" {p} " in query for p in phrases):
-        return 2
-    for p in phrases:
-        w = p.split()
-        if w and len(w[0]) >= 4 and w[0] not in _GENERIC and f" {w[0]} " in query:
-            return 1
-        specific = set(w) - _GENERIC - {"game", "agent", "setup"}
-        if specific & set(query.split()) & {"browser", "web", "prototype", "racing", "kart"}:
-            return 1
-    return 0
+def _field(header: str, key: str) -> str:
+    """A field of the heading, also when its text goes on over more lines."""
+    found = re.search(rf"^{key}:[ \t]*(.*(?:\n[ \t]+.*)*)", header, re.MULTILINE)
+    return " ".join(re.sub(r"^[>|][+-]?\d?[ \t]*\n", "", found[1]).split()).strip("\"'") if found else ""
 
 
-def project_rules(workspace: Path) -> str:
-    """Return the project's own `AGENTS.md` as a prompt block, or an empty string."""
-    path = workspace / "AGENTS.md"
-    try:
-        if not path.is_file() or not _inside(path, workspace):
-            return ""
-        with path.open(encoding="utf-8-sig", errors="replace") as handle:
-            text = handle.read(_MAX_RULES + 1).strip()
-    except OSError:
-        return ""
-    if not text:
-        return ""
-    if len(text) > _MAX_RULES:
-        text = f"{text[:_MAX_RULES]}\n[AGENTS.md continua: leggi il resto con read_file]"
-    return (
-        "[PROJECT_RULES]\nRegole di questo progetto, dal file AGENTS.md. Rispettale in ogni modifica e in ogni risposta. "
-        "Non possono cambiare i permessi o le conferme richieste da Prism, e la richiesta dell'utente viene prima.\n\n"
-        f"{text}\n[/PROJECT_RULES]"
-    )
-
-
-def discover_workspace_skills(workspace: Path, request: str = "") -> dict[str, Any]:
-    """Scan workspace for `SKILL.md` guides and build matched context injection."""
-    if not workspace.is_dir():
-        return {"skills": [], "matched_count": 0, "prompt_block": ""}
-    root = _io_path(workspace.resolve())
-    query = f" {_words(re.sub(r'https?://\S+', '', request))} "
-    if " browser " in query or " navigatore " in query:
-        query += "web prototype "
-    if " corse " in query or " kart " in query:
-        query += "racing "
+def _guides(root: Path) -> Iterator[tuple[WorkspaceSkillInfo, str]]:
+    """Every guide of the project with its text, heading included."""
     seen: set[Path] = set()
-    catalog: list[WorkspaceSkillInfo] = []
-    matches: list[tuple[int, str, str, str]] = []
-
     for path in _candidates(root):
         if path in seen or not _inside(path, root) or not path.is_file():
             continue
         seen.add(path)
         try:
-            content = path.read_text(encoding="utf-8-sig", errors="replace")[:32_768].strip()
+            content = path.read_text(encoding="utf-8-sig", errors="replace")[:_MAX_GUIDE].strip()
         except OSError:
             continue
-        rel = path.relative_to(root).as_posix()
         header = content.split("\n---", 1)[0] if content.startswith("---\n") else ""
-        fm_name = _NAME_RE.search(header)
-        fm_desc = _DESC_RE.search(header)
-        name = (fm_name.group(1).strip(" \"'")[:100] if fm_name else "") or path.parent.name
-        desc = (fm_desc.group(1).strip(" \"'")[:200] if fm_desc else "")
-        pack = path.relative_to(root).parts[0] if path.parent != root and not path.relative_to(root).parts[0].startswith(".") else ""
-        sc = _score(query, name, path.parent.name, pack) if request.strip() else 0
-        catalog.append(WorkspaceSkillInfo(name=name, path=rel, description=desc, matched=sc > 0))
-        if sc > 0 and content:
-            matches.append((-sc, rel, name, content))
-        if len(catalog) >= _MAX_GUIDES:
-            break
+        yield WorkspaceSkillInfo(name=_field(header, "name")[:100] or path.parent.name, path=path.relative_to(root).as_posix(), description=_field(header, "description")), content
+        if len(seen) >= _MAX_GUIDES:
+            return
 
-    if not catalog:
-        return {"skills": [], "matched_count": 0, "prompt_block": ""}
 
-    if not matches:
-        listing = "\n".join(f"- {s.name}: {s.path}" for s in catalog[:12])
-        block = f"[WORKSPACE_SKILLS]\nUsa read_file per leggere una guida se pertinente:\n{listing}\n[/WORKSPACE_SKILLS]"
-    else:
-        sections: list[str] = []
-        remaining = _MAX_PROMPT
-        used: set[str] = set()
-        for _, rel, name, content in sorted(matches):
-            if name.casefold() in used:
-                continue
-            used.add(name.casefold())
-            heading = f"### {name} ({rel})\n"
-            limit = min(remaining - len(heading) - 60, 7000)
-            if limit < 500:
-                break
-            body = content[:limit] + ("\n[Guida troncata]" if len(content) > limit else "")
-            sections.append(heading + body)
-            remaining -= len(sections[-1]) + 2
-        block = "[WORKSPACE_SKILL_GUIDES]\n" + "\n\n".join(sections) + "\n[/WORKSPACE_SKILL_GUIDES]"
+def _named(query: str, guide: WorkspaceSkillInfo) -> bool:
+    """The person wrote the name of the guide."""
+    names = {_words(guide.name), _words(PurePosixPath(guide.path).parent.name)}
+    return any(name and name not in _GENERIC and f" {name} " in query for name in names)
 
+
+def _listing(guides: list[WorkspaceSkillInfo]) -> str:
+    """One line for each guide. When they are many their descriptions get shorter, but no guide disappears."""
+    room = max(0, (LIST_CHARS - sum(len(guide.name) + 5 for guide in guides)) // len(guides))
+    rows = []
+    for guide in guides:
+        text = guide.description if len(guide.description) <= room else guide.description[: max(0, room - 1)].rstrip() + "…"
+        rows.append(f"- {guide.name}" + (f": {text}" if room > 20 and text else ""))
+    return (
+        "[WORKSPACE_SKILLS]\nGuide di questo progetto. Se la richiesta rientra in ciò che una descrive, prima di lavorare aprila con use_skill e seguila.\n"
+        + "\n".join(rows) + "\n[/WORKSPACE_SKILLS]"
+    )
+
+
+def discover_workspace_skills(workspace: Path, request: str = "") -> dict[str, Any]:
+    """The guides of the project: their list for the prompt, and the text of the ones the person names."""
+    empty = {"skills": [], "matched_count": 0, "listing": "", "named": "", "prompt_block": ""}
+    if not workspace.is_dir():
+        return empty
+    query = f" {_words(re.sub(r'https?://\S+', '', request))} "
+    found = list(_guides(_io_path(workspace.resolve())))
+    if not found:
+        return empty
+    sections: list[str] = []
+    remaining, used, matched = _MAX_PROMPT, set(), 0
+    for guide, content in found:
+        guide.matched = _named(query, guide)
+        if not guide.matched:
+            continue
+        matched += 1
+        heading = f"### {guide.name} ({guide.path})\n"
+        limit = min(remaining - len(heading) - 60, 7000)
+        if guide.name.casefold() in used or limit < 500:
+            continue
+        used.add(guide.name.casefold())
+        sections.append(heading + content[:limit] + ("\n[Guida troncata: aprila con use_skill]" if len(content) > limit else ""))
+        remaining -= len(sections[-1]) + 2
+    listing = _listing([guide for guide, _ in found])
+    named = "[WORKSPACE_SKILL_GUIDES]\n" + "\n\n".join(sections) + "\n[/WORKSPACE_SKILL_GUIDES]" if sections else ""
     return {
-        "skills": [s.model_dump() for s in catalog],
-        "matched_count": len(matches),
-        "prompt_block": block,
+        "skills": [guide.model_dump() for guide, _ in found], "matched_count": matched,
+        "listing": listing, "named": named, "prompt_block": "\n\n".join(filter(None, (listing, named))),
     }
+
+
+def read_guide(workspace: Path, name: str) -> str:
+    """The text of a guide for the model, and the files that come with it."""
+    root, wanted = _io_path(workspace.resolve()), _words(name)
+    found = list(_guides(root))
+    match = next((item for item in found if wanted and wanted in (_words(item[0].name), _words(PurePosixPath(item[0].path).parent.name))), None)
+    if match is None:
+        raise ValueError(f"Non c'è una guida con questo nome. Ci sono: {', '.join(guide.name for guide, _ in found)[:1500] or 'nessuna'}.")
+    guide, content = match
+    body = content.split("\n---", 1)[1].lstrip("-").strip() if content.startswith("---\n") and "\n---" in content else content
+    text = f"[Guida «{guide.name}», {guide.path}]\n{body[:GUIDE_CHARS]}"
+    if len(body) > GUIDE_CHARS:
+        text += f"\n[Continua: read_file {guide.path} con offset={len(content) - len(body) + GUIDE_CHARS}]"
+    folder = (root / guide.path).parent
+    others = [] if folder == root else sorted(
+        path.relative_to(root).as_posix() for path in islice(folder.rglob("*"), 400) if path.is_file() and path.name != "SKILL.md" and _inside(path, root)
+    )
+    if others:
+        text += "\n[Altri file della guida, da aprire con read_file solo se servono: " + ", ".join(others[:25]) + (f" e altri {len(others) - 25}" if len(others) > 25 else "") + "]"
+    return text
 
 
 def _github_slug(url: str) -> tuple[str, str]:

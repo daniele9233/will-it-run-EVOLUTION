@@ -1,6 +1,6 @@
 """Safe Agentic Tool Executor with Risk Classification (LOW / MEDIUM / HIGH) & Approval Gates.
 
-Every file tool is strictly confined to the active project workspace; every tool call is
+File tools work in the active project, and outside it only where the person agreed (`outside.py`); every tool call is
 classified before execution so HIGH-risk actions (deleting the user's files, touching secrets,
 destructive PowerShell/git) pause for explicit human approval in Prism's UI. Ordinary project
 files are changed without asking because a copy is kept first (`file_copies.py`, `restore_file`).
@@ -24,11 +24,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, Field
 
-from . import background, cad3d, code_check, code_map, computer_use, document_reader, documents, file_copies, freecad_engine, pdf_export
+from . import background, cad3d, code_check, code_map, computer_use, document_reader, documents, file_copies, freecad_engine, long_output, open_on_pc, outside, pdf_export, permissions, web
 from .file_search import SKIPPED_DIRS, decoded, encoded, files_below, is_text, matches, project_files
 from .paths import redact_text
 
@@ -60,6 +60,8 @@ MAX_COMMAND_BYTES = 64 * 1024 * 1024
 DOCUMENT_SEARCH_S = 25.0
 
 RiskLevel = Literal["low", "medium", "high"]
+# "approved_always" is written down for this project (`permissions.py`), "approved_session" covers everything in this chat.
+Decision = Literal["approved", "approved_session", "approved_always", "denied"]
 
 _HIGH_PS_RE = re.compile(
     r"\b(?:Remove-Item|ri|rm|del|erase|rmdir|rd|Format-Volume|Clear-Disk|Stop-Process|kill|"
@@ -67,9 +69,6 @@ _HIGH_PS_RE = re.compile(
     r"netsh|icacls|takeown|sc\.exe|Set-ItemProperty|New-Service|Remove-Service)\b|"
     r"(?:curl|irm|iwr)[^|\n]+\|\s*(?:iex|powershell|pwsh|cmd)",
     re.IGNORECASE,
-)
-_LOW_PS_RE = re.compile(
-    r"(?i)^\s*(?:Get-ChildItem|Get-Content|Get-Item|Get-Location|Select-String|dir|ls|pwd|type|cat|where|echo|Write-Output)\b"
 )
 # Popen is as harmless as the other ways to start a program: what matters is what may be lost.
 _RISKY_PY_RE = re.compile(r"\b(?:rmtree|unlink|remove|os\.system|shutil\.move)\b")
@@ -92,6 +91,7 @@ class ToolClassification(BaseModel):
     never_bypass: bool = False
     hard_blocked: bool = False
     once_per_target: bool = False
+    covers: tuple[str, str] | None = None  # what one approval is good for until the end of the request, and its name
 
 
 class ToolExecutionResult(BaseModel):
@@ -117,10 +117,12 @@ class PendingApproval(BaseModel):
     reason: str
     workspace: str
     created_at: float
-    decision: Literal["pending", "approved", "approved_session", "denied"] = "pending"
+    decision: Literal["pending", "approved", "approved_session", "approved_always", "denied"] = "pending"
     comment: str = ""
     never_bypass: bool = False
     once_per_target: bool = False
+    covers: str = ""
+    remember: str = ""  # what a yes for good would cover, in words. Empty when it has to be asked every time
     preview_data_url: str | None = None
 
 
@@ -151,15 +153,6 @@ def _truncate(text: str, limit: int = MAX_OUTPUT) -> str:
     if len(clean) <= limit:
         return clean
     return clean[:limit] + f"\n... [troncato: altri {len(clean) - limit} caratteri]"
-
-
-def _truncate_middle(text: str, limit: int = MAX_OUTPUT) -> str:
-    """For what a command prints: its beginning and, above all, its end, where the errors are."""
-    clean = redact_text(text)
-    if len(clean) <= limit:
-        return clean
-    head, tail = clean[: limit // 4], clean[-(limit - limit // 4) :]
-    return f"{head}\n... [troncato: altri {len(clean) - limit} caratteri]\n{tail}"
 
 
 def _shell(command: str) -> list[str]:
@@ -221,7 +214,7 @@ _ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 
 def _run_command(
-    tool: str, risk: RiskLevel, command: list[str], workspace: Path, args: dict[str, Any], cancelled: Callable[[], bool],
+    tool: str, risk: RiskLevel, command: list[str], workspace: Path, args: dict[str, Any], cancelled: Callable[[], bool], session_id: str,
 ) -> ToolExecutionResult:
     """Run a command until it ends, runs out of time or is stopped by the person; never leaves its children behind.
 
@@ -270,7 +263,7 @@ def _run_command(
         ok=ok,
         tool=tool,
         risk=risk,
-        output=_truncate_middle(f"{heading}\n{combined}"),
+        output=long_output.shorten(session_id, f"{heading}\n{combined}", MAX_OUTPUT),
         exit_code=None if stopped else proc.returncode,
         test_passed=ok if tool == "run_tests" else None,
         duration_ms=round((time.perf_counter() - started) * 1000, 1),
@@ -279,10 +272,9 @@ def _run_command(
 
 def resolve_confined(workspace: Path, raw_path: str) -> Path:
     root = workspace.resolve()
-    rel = (raw_path or "").strip()
-    if not rel:
+    if not (raw_path or "").strip():
         return root
-    cand = (root / rel).resolve() if not Path(rel).is_absolute() else Path(rel).resolve()
+    cand = outside.target(root, raw_path)
     if cand == root or root in cand.parents:
         return cand
     raise ValueError(f"Percorso '{raw_path}' fuori dal workspace autorizzato ({root}).")
@@ -332,6 +324,30 @@ def _python_removals(code: str, workspace: Path | None) -> list[Path] | None:
     return files if len(files) == len(risky) else None
 
 
+_TALKING_MODULES = frozenset({
+    "socket", "ssl", "urllib", "urllib3", "requests", "httpx", "aiohttp", "http", "ftplib", "smtplib", "poplib", "imaplib", "xmlrpc", "asyncio", "webbrowser", "websocket",
+    "websockets", "subprocess", "multiprocessing", "ctypes", "importlib", "runpy", "pty", "winreg", "win32com", "pip",
+})
+_TALKING_NAMES = frozenset({"system", "popen", "startfile", "eval", "exec", "compile", "__import__", "__builtins__", "read_csv", "read_html", "read_json"})
+
+
+def python_talks(code: str) -> bool:
+    """True when a script could reach the network or start another program."""
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    for node in nodes:
+        if isinstance(node, ast.Import) and any(alias.name.split(".")[0] in _TALKING_MODULES for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and ((node.module or "").split(".")[0] in _TALKING_MODULES or any(alias.name in _TALKING_NAMES for alias in node.names)):
+            return True
+        name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+        if name in _TALKING_NAMES or name.startswith(("spawn", "exec")):
+            return True
+    return False
+
+
 def classify_tool(
     tool: str,
     arguments: dict[str, Any],
@@ -357,6 +373,14 @@ def classify_tool(
             once_per_target=dec.once_per_target,
         )
 
+    if t in outside.TOOLS and workspace is not None:
+        try:
+            found = outside.locate(workspace, str(args.get("path") or ""))
+        except (OSError, ValueError) as exc:
+            return ToolClassification(tool=t, risk="high", reason=str(exc), requires_approval=True, hard_blocked=True)
+        if found is not None:
+            return _classify_outside(t, found, trust_session)
+
     if t in ("list_dir", "read_file", "grep", "background_task", "find_code", "blender_scene_info", "memory_recall", "sculta_spec", "bob_spec"):
         return ToolClassification(tool=t, risk="low", reason="Lettura in sola consultazione.", requires_approval=False)
 
@@ -369,8 +393,31 @@ def classify_tool(
     if t == "photoreal_3d_build":
         return ToolClassification(tool=t, risk="low", reason="Generazione B-Rep con l'interfaccia geometrica di Prism Studio.", requires_approval=False)
 
+    if t == "ask_user":  # not a permission: nothing the person allowed before can answer in their place
+        return ToolClassification(tool=t, risk="low", reason=str(args.get("question") or ""), requires_approval=True, never_bypass=True)
+
+    if t == "use_skill":
+        return ToolClassification(tool=t, risk="low", reason="Lettura di una guida del progetto.", requires_approval=False)
+
     if t == "todo":
         return ToolClassification(tool=t, risk="low", reason="Elenco delle parti del lavoro.", requires_approval=False)
+
+    if t == "open_on_pc":
+        try:
+            kind, value = open_on_pc.what_is(str(args.get("target") or ""), workspace or Path())
+        except ValueError:
+            kind, value = "app", ""  # refused when it runs
+        return ToolClassification(
+            tool=t, risk="high" if kind == "program" else "low", requires_approval=kind == "program" and not trust_session,
+            reason=f"Avvio di un programma: {value}." if kind == "program" else "Apre un'app, un sito, una cartella o un documento.",
+        )
+
+    if t in web.TOOLS:
+        what = f"cercare sul web «{args.get('query', '')}»" if t == "web_search" else f"leggere la pagina {args.get('url', '')}"
+        return ToolClassification(
+            tool=t, risk="low", requires_approval=not web.allowed(), once_per_target=True, covers=(web.CONSENT, "il web"),
+            reason=f"Prism vuole {what[:300]}. Le parole cercate vanno a DuckDuckGo e gli indirizzi ai siti aperti: è l'unica cosa che esce da questo PC.",
+        )
 
     if t == "memory_remember":
         return ToolClassification(tool=t, risk="low", reason="Salvataggio di una nota nella memoria del progetto.", requires_approval=False)
@@ -403,21 +450,13 @@ def classify_tool(
         created = created_in_session or set()
         needs_ok = ""
         if workspace and raw:
-            try:
-                p = resolve_confined(workspace, raw)
-                if p.is_file() and str(p).lower() not in created:
-                    # Any other project file is copied first (file_copies), so the change can be undone.
-                    if _SENSITIVE_FILE_RE.search(p.relative_to(workspace.resolve()).as_posix()):
-                        needs_ok = "di un file con credenziali o interno a git"
-                    elif p.stat().st_size > file_copies.MAX_COPY_BYTES:
-                        needs_ok = "di un file troppo grande per salvarne una copia"
-            except ValueError:
-                return ToolClassification(
-                    tool=t,
-                    risk="high",
-                    reason=f"Tentativo di scrittura fuori dal workspace: {raw}",
-                    requires_approval=True,
-                )
+            p = resolve_confined(workspace, raw)
+            if p.is_file() and str(p).lower() not in created:
+                # Any other project file is copied first (file_copies), so the change can be undone.
+                if _SENSITIVE_FILE_RE.search(p.relative_to(workspace.resolve()).as_posix()):
+                    needs_ok = "di un file con credenziali o interno a git"
+                elif p.stat().st_size > file_copies.MAX_COPY_BYTES:
+                    needs_ok = "di un file troppo grande per salvarne una copia"
         if needs_ok:
             return ToolClassification(
                 tool=t,
@@ -441,17 +480,22 @@ def classify_tool(
                 reason="Script Python che può eliminare o spostare file non creati da Prism, o eseguire comandi di sistema.",
                 requires_approval=not trust_session,
             )
+        kind, folders = outside.in_python(str(args.get("code") or ""), workspace) if workspace else ("read", [])
+        if folders:
+            return _outside_consent(t, kind, folders, trust_session, "Uno script Python vuole")
         return ToolClassification(tool=t, risk="medium", reason="Esecuzione script Python nel workspace.", requires_approval=False)
 
     if t == "run_tests":
         cmd = str(args.get("command") or "")
-        if _HIGH_PS_RE.search(cmd) or any(tok in cmd for tok in (";", "|", "&&", "`")):
+        if cmd and not permissions.is_test(cmd):
             return ToolClassification(
                 tool=t,
                 risk="high",
-                reason=f"Comando test composto o potenzialmente rischioso: {cmd[:80]}",
+                reason=f"Comando che non sembra una suite di test: `{cmd[:90]}`.",
                 requires_approval=not trust_session,
             )
+        if folders := outside.in_command(cmd, workspace) if workspace else []:
+            return _outside_consent(t, "write", folders, trust_session, f"Il comando `{cmd[:120]}` vuole")
         return ToolClassification(tool=t, risk="medium", reason="Esecuzione suite test locale.", requires_approval=False)
 
     if t == "git":
@@ -481,7 +525,9 @@ def classify_tool(
                 reason=f"Comando PowerShell ad alto rischio: `{cmd[:90]}`.",
                 requires_approval=not trust_session,
             )
-        if _LOW_PS_RE.match(cmd) and not any(tok in cmd for tok in (";", "|", ">", ">>")):
+        if permissions.only_looks(cmd):
+            if folders := outside.in_command(cmd, workspace) if workspace else []:
+                return _outside_consent(t, "read", folders, trust_session, f"Il comando `{cmd[:120]}` vuole")
             return ToolClassification(tool=t, risk="low", reason=f"Comando PowerShell di lettura: `{cmd[:80]}`.", requires_approval=False)
         return ToolClassification(
             tool=t,
@@ -499,11 +545,33 @@ _TIMEOUT_SCHEMA = {
 }
 
 
+def _outside_consent(tool: str, kind: str, folders: list[Path], trusted: bool, who: str) -> ToolClassification:
+    """One question for all the folders that an action needs. Its answer is good for them and for what they contain."""
+    where = ", ".join(str(folder) for folder in folders)
+    return ToolClassification(
+        tool=tool, risk="medium", requires_approval=not trusted, once_per_target=True,
+        covers=("\n".join(f"{kind}:{folder}" for folder in folders), "questa cartella" if len(folders) == 1 else "queste cartelle"),
+        reason=f"{who} {'leggere' if kind == 'read' else 'leggere e scrivere'} fuori dal progetto: {where}.",
+    )
+
+
+def _classify_outside(tool: str, path: Path, trusted: bool) -> ToolClassification:
+    kind = outside.TOOLS[tool]
+    if why := outside.forbidden(path, kind):
+        return ToolClassification(tool=tool, risk="high", reason=f"{why} ({path})", requires_approval=True, hard_blocked=True)
+    if kind == "delete" or outside.delicate(path):
+        what = {"read": "Lettura", "write": "Modifica", "delete": "Eliminazione"}[kind]
+        reason = f"{what} fuori dal progetto: {path}." + (" Può contenere chiavi o impostazioni di altri programmi." if outside.delicate(path) else "")
+        return ToolClassification(tool=tool, risk="high", reason=reason, requires_approval=True, never_bypass=True)
+    return _outside_consent(tool, kind, [outside.folder_of(tool, path)], trusted, "Prism vuole")
+
+
 def get_openai_tool_schemas(
     *,
     include_blender: bool = False,
     include_memory: bool = True,
     include_computer_use: bool = False,
+    include_guides: bool = False,
 ) -> list[dict[str, Any]]:
     """Compact OpenAI-format tool definitions tailored for local 7B-35B models."""
     schemas: list[dict[str, Any]] = [
@@ -515,7 +583,7 @@ def get_openai_tool_schemas(
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Relative directory path (empty for workspace root)."},
+                        "path": {"type": "string", "description": "Relative directory path (empty for workspace root). For a folder outside the workspace its full path, or ~/Downloads, ~/Desktop, ~/Documents."},
                         "glob": {"type": "string", "description": "File name to look for in all subfolders, e.g. '*.xlsx'."},
                     },
                     "required": [],
@@ -526,11 +594,11 @@ def get_openai_tool_schemas(
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read a file inside the workspace: text, PDF, Word, Excel (cells and formulas), PowerPoint, OpenDocument, EPUB, RTF, or look at an image if you can see images. For a long file give the line to start from.",
+                "description": "Read a file: text, PDF, Word, Excel (cells and formulas), PowerPoint, OpenDocument, EPUB, RTF, or look at an image if you can see images. For a long file give the line to start from.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Relative path to the file."},
+                        "path": {"type": "string", "description": "Relative path to the file, or full path if it is outside the workspace (~/Downloads/x works)."},
                         "line": {"type": "integer", "description": "Line to start from, e.g. one given by find_code or grep."},
                         "offset": {"type": "integer", "description": "Character offset to continue reading."},
                         "page": {"type": "integer", "description": "Only for a scanned PDF: first page to look at."},
@@ -543,11 +611,11 @@ def get_openai_tool_schemas(
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Create or overwrite a text file inside the workspace. Parent folders are created automatically. To change part of an existing file use edit_file. Write files longer than about 300 lines in several calls: the first part, then the rest with append=true.",
+                "description": "Create or overwrite a text file. Parent folders are created automatically. To change part of an existing file use edit_file. Write files longer than about 300 lines in several calls: the first part, then the rest with append=true.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Relative file path (must include filename, not a directory)."},
+                        "path": {"type": "string", "description": "Relative file path (must include filename, not a directory), or full path if the user wants it outside the workspace (~/Desktop/x works)."},
                         "content": {"type": "string", "description": "Complete text content to write."},
                         "append": {"type": "boolean", "description": "Append instead of overwriting."},
                     },
@@ -737,6 +805,48 @@ def get_openai_tool_schemas(
         {
             "type": "function",
             "function": {
+                "name": "web_search",
+                "description": "Search the web. Use it for news, prices, versions, documentation, and anything you do not know for certain or that may have changed.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "A few words, as in a search engine. Never include private data."},
+                        "recent": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Only recent results."},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_fetch",
+                "description": "Read a web page, an online PDF or a raw text file as text. Quicker than the browser. Cite the address of what you use.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "offset": {"type": "integer", "description": "Character to go on from, for a long page."},
+                    },
+                    "required": ["url"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_on_pc",
+                "description": "Open an app, a website, a folder or a document on the user's screen, when the user asks to open it. You do not see the window: to read a page use web_fetch.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"target": {"type": "string", "description": "App name (e.g. 'Spotify'), web address, folder (e.g. 'Downloads') or file path."}},
+                    "required": ["target"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "todo",
                 "description": "Your list of the parts of a request, shown to the user. Use it when the request has 3 or more parts: write it before starting, and send it again, whole, each time a part is done. Not for simple requests.",
                 "parameters": {
@@ -747,6 +857,23 @@ def get_openai_tool_schemas(
                         "required": ["text", "done"],
                     }}},
                     "required": ["items"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ask_user",
+                "description": "Ask the user one question with 2 to 5 ready answers, and wait. Only when the result depends on a preference or a fact that only the user knows and a wrong guess would waste the work. "
+                               "Not for permission or confirmation (Prism asks by itself), not for what you can find out with the tools, not for small choices: make those yourself.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "One short question, in the language of the user."},
+                        "options": {"type": "array", "items": {"type": "string"}, "description": "2 to 5 short answers, the one you recommend first. The user can also write another one."},
+                        "multiple": {"type": "boolean", "description": "True when more than one answer can be chosen."},
+                    },
+                    "required": ["question", "options"],
                 },
             },
         },
@@ -861,6 +988,15 @@ def get_openai_tool_schemas(
                 },
             ]
         )
+    if include_guides:
+        schemas.append({
+            "type": "function",
+            "function": {
+                "name": "use_skill",
+                "description": "Open one of the guides listed in [WORKSPACE_SKILLS]. Before you start, open the one whose description fits the request, and follow it.",
+                "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "Exact name in the list."}}, "required": ["name"]},
+            },
+        })
     if include_memory:
         schemas.extend(
             [
@@ -1134,6 +1270,7 @@ class ApprovalManager:
         classification: ToolClassification,
         workspace: Path,
         preview_data_url: str | None = None,
+        remember: str = "",
     ) -> PendingApproval:
         aid = uuid.uuid4().hex[:12]
         req = PendingApproval(
@@ -1147,6 +1284,8 @@ class ApprovalManager:
             created_at=time.time(),
             never_bypass=classification.never_bypass,
             once_per_target=classification.once_per_target,
+            covers=classification.covers[0] if classification.covers else "",
+            remember=remember,
             preview_data_url=preview_data_url,
         )
         with self._lock:
@@ -1171,7 +1310,7 @@ class ApprovalManager:
     def decide(
         self,
         approval_id: str,
-        decision: Literal["approved", "approved_session", "denied"],
+        decision: Decision,
         comment: str = "",
     ) -> PendingApproval | None:
         with self._lock:
@@ -1195,11 +1334,37 @@ class ApprovalManager:
         return [x for x in items if x.decision == "pending"]
 
 
+def _for_a_while(files: Iterator[Path]) -> Iterator[Path]:
+    """The files found in a short time: outside a project a folder may hold a whole disk."""
+    deadline = time.monotonic() + DOCUMENT_SEARCH_S
+    for path in files:
+        if time.monotonic() > deadline:
+            return
+        yield path
+
+
+def _outside_project(path: Path, tool: str, args: dict[str, Any], **context: Any) -> ToolExecutionResult:
+    """The same tool in a folder outside the project: files are then named in full."""
+    base = path
+    while not base.is_dir():
+        if base == base.parent:
+            raise ValueError(f"Percorso non trovato: {path}")
+        base = base.parent
+    rel = "" if base == path else path.relative_to(base).as_posix()
+    done = execute_workspace_tool(tool, {**args, "path": rel}, workspace=base, **context)
+    output = done.output
+    if tool in ("list_dir", "grep"):
+        output = f"[Cartella {base.as_posix()}]\n{output}" if done.ok else output
+    elif not (tool == "read_file" and done.ok and not done.images):
+        output = output.replace(done.saved_file or rel, (base / (done.saved_file or rel)).as_posix(), 1)
+    return done.model_copy(update={"output": output, "saved_file": (base / done.saved_file).as_posix() if done.saved_file else None})
+
+
 def _document_texts(workspace: Path, start: Path) -> dict[str, str]:
     """The text of the PDF, Word, Excel... files to search in, as far as a short wait allows."""
     texts: dict[str, str] = {}
     deadline = time.monotonic() + DOCUMENT_SEARCH_S
-    for path in [start] if start.is_file() else project_files(workspace.resolve()):
+    for path in [start] if start.is_file() else _for_a_while(project_files(workspace.resolve())):
         if not document_reader.is_document(path) or (start != path and start not in path.parents):
             continue
         rel = path.relative_to(workspace.resolve()).as_posix()
@@ -1224,8 +1389,9 @@ def execute_workspace_tool(
     sees_images: bool = False,
     cancelled: Callable[[], bool] = lambda: False,
     before_change: Callable[[Path], None] = lambda _path: None,
+    outside_ok: bool = False,
 ) -> ToolExecutionResult:
-    """Execute one workspace tool safely after risk checks/approval."""
+    """Execute one workspace tool safely after risk checks/approval. `outside_ok`: the caller asked the person about files outside the project."""
     t0 = time.perf_counter()
     t = tool.strip().lower()
     args = arguments or {}
@@ -1249,19 +1415,31 @@ def execute_workspace_tool(
         advice = f" Continua a lavorare; leggi o ferma con background_task id={task.id}." if task.proc.poll() is None else ""
         return ToolExecutionResult(
             ok=task.stopped or task.proc.poll() in (None, 0), tool=t, risk=cls.risk,
-            output=_truncate_middle(f"{before}{task.id}: {task.state()}.{advice}\n{text or '(nessun nuovo output)'}"),
+            output=long_output.shorten(session_id, f"{before}{task.id}: {task.state()}.{advice}\n{text or '(nessun nuovo output)'}", MAX_OUTPUT),
             duration_ms=round((time.perf_counter() - t0) * 1000, 1),
         )
 
     def run_command(argv: list[str], cwd: Path) -> ToolExecutionResult:
         started = time.time()
         try:
-            return _run_command(t, cls.risk, argv, cwd, args, cancelled)
+            return _run_command(t, cls.risk, argv, cwd, args, cancelled, session_id)
         finally:
             if approvals is not None:
                 approvals.mark_command(session_id, started, time.time())
 
     try:
+        stored = long_output.find(session_id, str(args.get("path") or "")) if t in ("read_file", "grep") else None
+        if stored:  # the whole of an output that was too long
+            found = execute_workspace_tool(t, {**args, "path": stored.name}, workspace=stored.parent, session_id=session_id, timeout_s=timeout_s, cancelled=cancelled)
+            return found.model_copy(update={"output": found.output.replace(stored.name, f"{long_output.PREFIX}{stored.name}")})
+
+        away = outside.locate(workspace, str(args.get("path") or "")) if outside_ok and t in outside.TOOLS else None
+        if away is not None:
+            if cls.hard_blocked:
+                raise ValueError(cls.reason)
+            return _outside_project(away, t, args, approvals=approvals, session_id=session_id, timeout_s=timeout_s, sees_images=sees_images,
+                                    cancelled=cancelled, before_change=before_change)
+
         if t == "photoreal_3d_build":
             with cad3d.operation(uuid.uuid4()) as cancel:
                 scene, manifest = cad3d.prepare_geometry(str(args.get("code") or ""), cancel)
@@ -1307,7 +1485,7 @@ def execute_workspace_tool(
             rows: list[str] = []
             wanted = str(args.get("glob") or "").strip()
             if wanted:
-                found = [rel for path in files_below(workspace.resolve(), target)
+                found = [rel for path in _for_a_while(files_below(workspace.resolve(), target))
                          if matches(path.relative_to(target).as_posix(), wanted) and (rel := path.relative_to(workspace.resolve()).as_posix())]
                 more = f"\n... [altri {len(found) - 300} file: restringi glob o path]" if len(found) > 300 else ""
                 return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=_truncate("\n".join(found[:300]) + more if found else "Nessun file trovato."),
@@ -1565,7 +1743,7 @@ def execute_workspace_tool(
             git_args = str(args.get("args") or "").strip()
             if not git_args:
                 raise ValueError("Argomenti git mancanti.")
-            return _run_command(t, cls.risk, ["git", *_split_git_args(git_args)], workspace, args, cancelled)
+            return _run_command(t, cls.risk, ["git", *_split_git_args(git_args)], workspace, args, cancelled, session_id)
 
         if t == "powershell":
             ps_cmd = str(args.get("command") or "").strip()
@@ -1575,6 +1753,15 @@ def execute_workspace_tool(
                 task, printed = background.start(session_id, ps_cmd, _shell(ps_cmd), workspace.resolve(), _ENV, cancelled)
                 return background_state(task, printed)
             return run_command(_shell(ps_cmd), workspace)
+
+        if t in web.TOOLS:
+            found = (web.search(str(args.get("query") or ""), str(args.get("recent") or ""), cancelled) if t == "web_search"
+                     else web.fetch(str(args.get("url") or ""), int(args.get("offset") or 0), cancelled))
+            return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=found, duration_ms=round((time.perf_counter() - t0) * 1000, 1))
+
+        if t == "open_on_pc":
+            return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=open_on_pc.open_it(str(args.get("target") or ""), workspace),
+                                       duration_ms=round((time.perf_counter() - t0) * 1000, 1))
 
         if t == "background_task":
             task = background._find(session_id, str(args.get("id") or "").strip())

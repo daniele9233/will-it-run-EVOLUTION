@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { grantedContext, managedAgentSpec, supportsAgentReasoning, wantsProjectImages } from "./chat";
+import { AUTO_CONTEXT, contextChoices, grantedContext, managedAgentSpec, rememberWindow, startingContext, supportsAgentReasoning, wantsProjectImages } from "./chat";
 
 const base = { modelId: "m.gguf", modelsDir: "models", ctxSize: 32768 };
 
@@ -54,5 +54,42 @@ describe("context really granted by the local model", () => {
     expect(grantedContext({ ...status, loaded: false }, 65536, id)).toBe(65536);
     expect(grantedContext({ ...status, ctxSize: null }, 65536, id)).toBe(65536);
     expect(grantedContext(status, 65536, undefined)).toBe(65536);
+  });
+
+  describe("chosen by Prism", () => {
+    const auto = { ...status, ctxSize: 57856, requestedCtx: AUTO_CONTEXT };
+
+    it("is the one the running model has", () => {
+      expect(grantedContext(auto, AUTO_CONTEXT, id)).toBe(57856);
+    });
+
+    it("is the one of last time while the model is off, and a prudent one the first time", () => {
+      const off = { ...auto, loaded: false };
+      expect(grantedContext(off, AUTO_CONTEXT, id, { "qwen-00001-of-00002": 57856 })).toBe(57856);
+      expect(grantedContext(off, AUTO_CONTEXT, id, { other: 57856 })).toBe(32768);
+      expect(grantedContext({ ...auto, requestedCtx: 16384, ctxSize: 16384 }, AUTO_CONTEXT, id)).toBe(32768);
+    });
+
+    it("is remembered for each model only when Prism chose it", () => {
+      expect(rememberWindow({ other: 8192 }, auto)).toEqual({ other: 8192, "qwen-00001-of-00002": 57856 });
+      const known = { "qwen-00001-of-00002": 57856 };
+      expect(rememberWindow(known, auto)).toBe(known);
+      expect(rememberWindow(known, status)).toBe(known);
+      expect(rememberWindow(known, { ...auto, loaded: false, ctxSize: 16384 })).toBe(known);
+    });
+
+    it("comes first in the menu, together with a size that is not in the list", () => {
+      expect(contextChoices(AUTO_CONTEXT)).toEqual([0, 8192, 16384, 32768, 65536, 131072]);
+      expect(contextChoices(32768)).toEqual([0, 8192, 16384, 32768, 65536, 131072]);
+      expect(contextChoices(24576)).toEqual([0, 8192, 16384, 24576, 32768, 65536, 131072]);
+    });
+
+    it("is what a new installation starts with, while a size already chosen stays", () => {
+      expect(startingContext(null)).toBe(AUTO_CONTEXT);
+      expect(startingContext("32768")).toBe(32768);
+      expect(startingContext("0")).toBe(AUTO_CONTEXT);
+      expect(startingContext("12")).toBe(AUTO_CONTEXT);
+      expect(startingContext("x")).toBe(AUTO_CONTEXT);
+    });
   });
 });

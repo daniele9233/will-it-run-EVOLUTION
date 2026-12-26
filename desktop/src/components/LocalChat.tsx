@@ -1,20 +1,21 @@
 import {
-  AlertTriangle, Archive, Check, Cpu, Download, FolderOpen, History, Link2,
-  Maximize2, Minimize2, Paperclip, Plus, Power, ScanLine, Send, ShieldAlert, Square, Trash2, Unlink2, X,
+  AlertTriangle, Archive, Cpu, Download, FolderOpen, History, Link2,
+  Maximize2, Minimize2, Paperclip, Plus, Power, ScanLine, Send, Square, Trash2, Unlink2, X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 
 import {
-  CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, chatError, chatWorking, formatContextLabel, nativeChat,
+  IDLE_UNLOAD_OPTIONS, chatError, chatWorking, contextChoices, formatContextLabel, nativeChat,
   type BackendId, type LocalChatState, type ServerModel,
 } from "../lib/chat";
-import { approvalScope, isSingleShotOnly } from "../lib/computerUse";
+import { questionOf } from "../lib/approval";
 import { t } from "../lib/i18n";
 import { visualKind } from "../lib/chat-attachments";
 import { enterSends, pastedName } from "../lib/chat-turns";
 import { RunningCommands, TodoList } from "./AnswerWork";
+import { ApprovalCard } from "./ApprovalCard";
 import { ChatMessage, FileThumb } from "./ChatMessage";
 import { ChatProject } from "./ChatProject";
 import type { PanelProps } from "./Terminal";
@@ -68,7 +69,7 @@ function ChatRuntime({ chat }: { chat: LocalChatState }) {
           <span>{t("Context window")}</span>
           <select aria-label={t("Context window")} disabled={busy} value={chat.contextSize}
             onChange={event => chat.setContextSize(Number(event.target.value))}>
-            {CONTEXT_SIZES.map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
+            {contextChoices(chat.contextSize).map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
           </select>
         </label>
         <label>
@@ -83,7 +84,7 @@ function ChatRuntime({ chat }: { chat: LocalChatState }) {
       </div>
       {chat.runtimeStatus.loaded && <div className="chat-source-select">
         <span className="chat-path">
-          {t("Loaded in VRAM")}: {chat.runtimeStatus.model} · {formatContextLabel(chat.runtimeStatus.ctxSize ?? chat.contextSize)}
+          {t("Loaded in VRAM")}: {chat.runtimeStatus.model} · {formatContextLabel(chat.runtimeStatus.ctxSize ?? chat.contextSize)}{chat.runtimeStatus.mtp && " · MTP"}
           {chat.runtimeStatus.autotuneActive && chat.runtimeStatus.launchSummary && (
             <> · <b className="green">Auto-Tune ✓ ({chat.runtimeStatus.launchSummary})</b></>
           )}
@@ -271,16 +272,16 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
             <span className="chat-ctx-stats">{ctx.total.toLocaleString()} / {formatContextLabel(ctx.limit)} ({pctText}%)</span>
             <select className="chat-ctx-select" aria-label={t("Context window")} disabled={busy} value={chat.contextSize}
               onChange={event => chat.setContextSize(Number(event.target.value))}>
-              {CONTEXT_SIZES.map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
+              {contextChoices(chat.contextSize).map(size => <option key={size} value={size}>{formatContextLabel(size)}</option>)}
             </select>
           </div>
           <div className="ctx-bar chat-ctx-bar" role="img" aria-label={`${ctx.total} / ${ctx.limit}`}>
-            {ctx.system > 0 && <i className="ctx-sys" style={{ width: `${sysPct}%` }} title={`${t("System prompt")}: ${ctx.system} tok`}/>}
+            {ctx.system > 0 && <i className="ctx-sys" style={{ width: `${sysPct}%` }} title={`${t("Instructions and work")}: ${ctx.system} tok`}/>}
             {ctx.history > 0 && <i className="ctx-hist" style={{ width: `${histPct}%` }} title={`${t("History")}: ${ctx.history} tok`}/>}
             {ctx.attachments > 0 && <i className="ctx-att" style={{ width: `${attPct}%` }} title={`${t("Attached files")}: ${ctx.attachments} tok`}/>}
           </div>
           <div className="chat-ctx-legend">
-            <span><i className="ctx-sys"/>{t("System prompt")}: <b>{ctx.system}</b></span>
+            <span><i className="ctx-sys"/>{t("Instructions and work")}: <b>{ctx.system}</b></span>
             <span><i className="ctx-hist"/>{t("History")}: <b>{ctx.history}</b></span>
             <span><i className="ctx-att"/>{t("Attached files")}: <b>{ctx.attachments}</b></span>
             {nativeChat && <button type="button" className="chat-mem-chip" onClick={() => go("brain")} title={t("See what Prism remembers")}>
@@ -421,35 +422,7 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
           <code>{step.tool}</code> {step.saved_file || step.status}
         </li>)}
       </ul>}
-      {chat.pendingApproval && <div className={`chat-approval-card risk-${chat.pendingApproval.approval.risk}`} role="alert">
-        <div className="chat-approval-head">
-          <strong><ShieldAlert aria-hidden="true"/> Approval Gate · {chat.pendingApproval.approval.tool}</strong>
-          <span className={`risk-badge risk-${chat.pendingApproval.approval.risk}`}>
-            {chat.pendingApproval.approval.risk.toUpperCase()}
-            {approvalScope(chat.pendingApproval.approval) && ` · ${approvalScope(chat.pendingApproval.approval)}`}
-          </span>
-        </div>
-        <p>{chat.pendingApproval.approval.reason}</p>
-        {chat.pendingApproval.approval.preview_data_url && (
-          <div className="chat-approval-preview">
-            <img src={chat.pendingApproval.approval.preview_data_url} alt="Target element preview"/>
-          </div>
-        )}
-        <pre>{JSON.stringify(chat.pendingApproval.approval.arguments, null, 2)}</pre>
-        <div className="chat-approval-actions">
-          <button type="button" className="approve-once" disabled={busy} onClick={() => void chat.decideApproval("approved")}>
-            <Check aria-hidden="true"/> Approva una volta
-          </button>
-          {!isSingleShotOnly(chat.pendingApproval.approval) && (
-            <button type="button" className="approve-session" disabled={busy} onClick={() => void chat.decideApproval("approved_session")}>
-              Approva sessione
-            </button>
-          )}
-          <button type="button" className="deny" disabled={busy} onClick={() => void chat.decideApproval("denied")}>
-            <X aria-hidden="true"/> Nega
-          </button>
-        </div>
-      </div>}
+      {chat.pendingApproval && <ApprovalCard approval={chat.pendingApproval.approval} busy={busy} decide={(decision, comment) => void chat.decideApproval(decision, comment)}/>}
       {chat.queued.map(item => <div key={item.id} className="command-row chat-message chat-queued">
         <b className="pink">{t("You")}</b>
         <div className="chat-msg-body">
@@ -500,7 +473,7 @@ export function LocalChat({ chat, draft, write, go }: PanelProps) {
           }}/>
         <textarea id="chat-draft" ref={editor} aria-label={t("Write a message.")} style={{ height: draftHeight }}
           value={draft} maxLength={100000} title={t("Enter sends, Shift+Enter starts a new line, Esc stops the answer.")}
-          placeholder={busy ? t("Write to Prism while it works…") : chat.pendingApproval ? t("Answer yes, or write what to change…") : t("Write a message.")}
+          placeholder={busy ? t("Write to Prism while it works…") : questionOf(chat.pendingApproval?.approval) ? t("Write another answer…") : chat.pendingApproval ? t("Answer yes, or write what to change…") : t("Write a message.")}
           onChange={event => write(event.target.value)}
           onPaste={event => {
             const { files } = event.clipboardData;

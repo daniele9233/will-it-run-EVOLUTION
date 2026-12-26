@@ -38,6 +38,11 @@ function action(tool: string, target: string): string {
   if (tool === "run_python") return t("Running a Python program");
   if (tool === "run_tests") return t("Running the tests");
   if (tool === "todo") return t("Updating the list of things to do");
+  if (tool === "web_search") return t("Searching the web: {name}", { name: target || "…" });
+  if (tool === "web_fetch") return t("Reading the page {name}", { name: target || "…" });
+  if (tool === "ask_user") return t("Preparing a question for you");
+  if (tool === "use_skill") return t("Opening the guide {name}", { name: target || "…" });
+  if (tool === "open_on_pc") return t("Opening {name}", { name: target || "…" });
   if (/^browser_/.test(tool)) return t("Using the browser: {name}", { name: target || tool });
   if (/^desktop_/.test(tool)) return t("Using the computer: {name}", { name: target || tool });
   if (/^(?:blender_|bob_|sculta_|photoreal_)/.test(tool)) return t("Working on the 3D scene");

@@ -57,6 +57,11 @@ class _World:
         messages = [] if text is None else [{"role": "user", "content": text}]
         return self.agent.start_turn(session_id="s", project_key="p", messages=messages, workspace=str(self.ws), model_spec=dict(SPEC), **kwargs)
 
+    def ask(self, text: str, *replies: Any, **kwargs: Any) -> Any:
+        """One message, or none to go on, with what the model will say."""
+        self.model(*replies)
+        return self.turn(text or None, **kwargs)
+
     def cut(self, *replies: Any, **kwargs: Any) -> None:
         self.model(*replies, _PowerCut())
         with pytest.raises(_PowerCut):
@@ -289,6 +294,14 @@ def test_added_words_survive_a_full_memory(world: _World) -> None:
     world.model(*[work] * 60)
     assert world.turn(progress_id="r1").status == "completed"
     assert any("RIASSUNTO" in json.dumps(m) for m in world.sent) and "#12ab34" in json.dumps(world.sent[-1])
+
+
+def test_the_answer_says_how_full_the_window_is_not_the_sum_of_the_steps(world: _World) -> None:
+    (world.ws / "a.txt").write_text("uno", encoding="utf-8")
+    world.model({**_call("read_file", {"path": "a.txt"}, "c1"), "prompt_tokens": 9000, "completion_tokens": 50},
+                {**_answer("C'è scritto uno."), "prompt_tokens": 9100, "completion_tokens": 20})
+    done = world.turn()
+    assert (done.prompt_tokens, done.context_tokens) == (18100, 9120)
 
 
 def test_the_app_can_list_continue_and_discard(tmp_path: Path, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811

@@ -13,6 +13,7 @@ import pytest
 from test_agent_tools_and_reasoning import _answer, _call, _orchestrator, _scripted, ws  # noqa: F401
 
 from prism_core import documents, docx_export, pdf_export
+from prism_core.agent import AgentOrchestrator
 from prism_core.tools import ApprovalManager, classify_tool, execute_workspace_tool, get_openai_tool_schemas
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -307,6 +308,24 @@ def test_the_file_gets_the_name_the_person_asked_for(tmp_path: Path, ws: Path, m
     done = _ask(_orchestrator(tmp_path), ws, request_text)
     assert [s.saved_file for s in done.steps if s.saved_file] == [saved]
     assert (ws / saved).is_file() and (ws / "vecchio.pdf").read_bytes() == b"%PDF-1.4 vecchio"
+
+
+@pytest.mark.parametrize("remembered", [
+    "assistant: posso creare un documento PDF, una guida in Word o un foglio Excel",
+    "user: scrivi una guida in pdf",
+    "user: crea un file excel con le spese",
+])
+def test_what_prism_remembers_is_not_a_request(tmp_path: Path, ws: Path, monkeypatch: pytest.MonkeyPatch, remembered: str) -> None:
+    offered: list[set[str]] = []
+
+    def fake(_self: Any, _spec: Any, _messages: Any, tools: list[dict[str, Any]] | None, *_a: Any, **_k: Any) -> dict[str, Any]:
+        offered.append({t["function"]["name"] for t in tools or []})
+        return _answer(f"# Le versioni\n\n## La più recente\n\n{LONG}\n\n| Versione | Data |\n| --- | --- |\n| 3.15 | ottobre |")
+
+    monkeypatch.setattr(AgentOrchestrator, "_call_llm", fake)
+    done = _ask(_orchestrator(tmp_path), ws, f"[HYBRID BC MEMORY]\n[T1] {remembered}\n\n[USER_QUERY]\nQual è l'ultima versione di Python?")
+    assert [p.name for p in ws.iterdir()] == [] and not done.steps
+    assert "write_file" in offered[0], "gli strumenti sono quelli di sempre"
 
 
 @pytest.mark.parametrize(("tool", "kind", "ext"), [("export_pdf", "PDF", "pdf"), ("export_docx", "documento Word", "docx"), ("write_file", "documento Word", "docx")])

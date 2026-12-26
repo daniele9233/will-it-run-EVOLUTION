@@ -3,8 +3,9 @@ use std::{fs, net::TcpListener, path::{Path, PathBuf}, process::Stdio, time::Dur
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
+use super::window;
+
 pub const MODEL_ALIAS: &str = "prism-local";
-pub const DEFAULT_CTX_SIZE: u32 = 131_072;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +18,8 @@ pub struct LaunchConfig {
     pub spec_type: String,
     pub spec_draft_n_max: u32,
     pub from_autotune: bool,
+    /// Keep the vision part in the memory of the computer, so the card is left to the model and its window.
+    pub vision_in_ram: bool,
 }
 
 impl LaunchConfig {
@@ -60,7 +63,12 @@ impl LaunchConfig {
         self.gpu_layers = Self::sanitize_gpu_layers(&self.gpu_layers);
         self.kv_cache = Self::sanitize_kv_cache(&self.kv_cache);
         self.flash_attn = Self::sanitize_flash_attn(&self.flash_attn);
-        self.ctx_size = self.ctx_size.clamp(4096, 262_144);
+        // Only an engine free to place the layers can choose the window too.
+        self.ctx_size = match self.ctx_size {
+            window::AUTO if self.gpu_layers == "auto" => window::AUTO,
+            window::AUTO => window::LEAST,
+            size => size.clamp(4096, 262_144),
+        };
         self.spec_type = Self::sanitize_spec_type(&self.spec_type);
         self.spec_draft_n_max = self.spec_draft_n_max.clamp(1, 16);
         if self.spec_type == "none" {
@@ -77,7 +85,9 @@ impl LaunchConfig {
             "all" => "GPU 100%".to_owned(),
             n => format!("GPU {n}L"),
         };
-        let ctx_tag = if self.ctx_size >= 1024 {
+        let ctx_tag = if self.ctx_size == window::AUTO {
+            "auto".to_owned()
+        } else if self.ctx_size >= 1024 {
             format!("{}K", self.ctx_size / 1024)
         } else {
             self.ctx_size.to_string()
@@ -263,7 +273,7 @@ impl Runtime {
 
     pub fn spawn(executable: &Path, model: PathBuf, projector: Option<&Path>, config: LaunchConfig) -> Result<Self, String> {
         let cfg = config.sanitized();
-        let ctx = cfg.ctx_size;
+        let ctx = if cfg.ctx_size == window::AUTO { window::LEAST } else { cfg.ctx_size };
         let port = free_port()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
         let mut command = Command::new(executable);
@@ -274,7 +284,6 @@ impl Runtime {
         for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("LLAMA_")) {
             command.env_remove(name);
         }
-        let fit_min = ctx.min(8192).to_string();
         let (stderr_stdio, stderr_log) = open_stderr_capture("prism-llama-stderr", port);
         command
             .arg("--model").arg(&model)
@@ -282,7 +291,6 @@ impl Runtime {
                 "--host", "127.0.0.1",
                 "--port", &port.to_string(),
                 "--alias", MODEL_ALIAS,
-                "--ctx-size", &ctx.to_string(),
                 "--parallel", "1",
                 "--flash-attn", &cfg.flash_attn,
                 "--cache-type-k", &cfg.kv_cache,
@@ -293,16 +301,15 @@ impl Runtime {
             .env("LLAMA_API_KEY", &token)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
             .kill_on_drop(true);
-        if cfg.gpu_layers == "auto" {
-            command.args(["--fit", "on", "--fit-ctx", &fit_min]);
-        } else {
-            command.args(["--n-gpu-layers", &cfg.gpu_layers, "--fit", "off"]);
-        }
+        command.args(window::engine_args(&cfg));
         if processor_is_faster(executable) {
             command.args(["--device", "none"]);
         }
         if let Some(projector) = projector {
             command.arg("--mmproj").arg(projector);
+            if cfg.vision_in_ram {
+                command.arg("--no-mmproj-offload");
+            }
         }
         if super::catalog::is_muse_glimmer_15(&model) {
             command.args(["--chat-template-kwargs", r#"{"reasoning_effort":"medium"}"#]);
@@ -437,6 +444,7 @@ impl Runtime {
                 spec_type: if dflash2_pack.is_some() { "draft-dflash".to_owned() } else { "none".to_owned() },
                 spec_draft_n_max: 4,
                 from_autotune,
+                vision_in_ram: false,
             },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
@@ -550,6 +558,7 @@ impl Runtime {
                 spec_type: "none".to_owned(),
                 spec_draft_n_max: 4,
                 from_autotune,
+                vision_in_ram: false,
             },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
@@ -601,6 +610,7 @@ mod tests {
             spec_type: "draft-simple".into(),
             spec_draft_n_max: 99,
             from_autotune: true,
+            vision_in_ram: false,
         }
         .sanitized();
         assert_eq!(cfg.gpu_layers, "auto");
@@ -622,6 +632,7 @@ mod tests {
             spec_type: "draft-simple".into(),
             spec_draft_n_max: 6,
             from_autotune: true,
+            vision_in_ram: false,
         }
         .sanitized();
         assert_eq!(cfg.gpu_layers, "36");
@@ -644,6 +655,7 @@ mod tests {
             spec_type: "draft-mtp".into(),
             spec_draft_n_max: 4,
             from_autotune: true,
+            vision_in_ram: false,
         }
         .sanitized();
         assert_eq!(cfg.spec_type, "draft-mtp");

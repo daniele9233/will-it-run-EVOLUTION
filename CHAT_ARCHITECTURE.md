@@ -6,18 +6,33 @@ Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato
 | --- | --- |
 | React (`LocalChat.tsx`, `lib/chat.ts`) | Selezione del modello, conversazioni, allegati, invio e stop, testo in arrivo in diretta. |
 | Catalogo Rust (`chat/catalog.rs`) | Ricerca dei GGUF nella libreria e riconoscimento di visione, livelli e contesto massimo. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
-| Gestore Rust (`chat/runtime.rs`, `chat/mod.rs`) | Avvio su richiesta, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (regolabile). |
+| Gestore Rust (`chat/runtime.rs`, `chat/window.rs`, `chat/mod.rs`) | Avvio su richiesta, scelta della finestra e dell'accelerazione, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (regolabile). |
 | Runtime | `llama-server`, `Strata` o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
 | Sidecar Python | Agente con strumenti, memoria automatica, mappa del codice, documenti, browser. |
 
 ## Due strade per una risposta
 
-1. **Chat semplice.** Senza cartella di progetto Prism invia i messaggi direttamente al runtime (`chat_send`).
-2. **Agente.** Con una cartella di progetto, un modello cloud, Blender o una richiesta che riguarda il browser o il computer, il turno passa a `prism_core/agent.py` (`/v1/agent/turn`), che può leggere e scrivere file, usare la mappa del codice, creare documenti e navigare. Le azioni che non si possono annullare chiedono conferma.
+1. **Agente.** È la strada di ogni chat con un modello locale, con o senza cartella di progetto, e dei modelli cloud. Un modello cloud senza cartella risponde senza strumenti, a meno che la richiesta riguardi il browser o ci siano strumenti esterni. Il turno passa a `prism_core/agent.py` (`/v1/agent/turn`), che può cercare e leggere sul web, aprire app e siti, leggere e scrivere file, usare la mappa del codice, creare documenti e navigare. Le azioni che non si possono annullare chiedono conferma.
+2. **Chat semplice.** Resta per le finestre sotto 12K (gli strumenti ne occupano circa 5K) e per Blender aperto con gli script da avviare a mano: i messaggi vanno direttamente al runtime (`chat_send`). La scelta è in `worksWithTools` (`lib/chat.ts`).
 
-Se in una chat senza cartella si chiede di creare un file, Prism crea una cartella privata per quella chat e passa all'agente.
+Una chat senza cartella lavora in una cartella privata, che compare solo quando contiene qualcosa. Lì il modello risponde come farebbe da solo (temperatura 0,6, ragionamento secondo il modello) e i suoi token veri continuano ad animare Home e LLM.
+
+### Il lavoro ricordato fra i messaggi
+
+Il modello ritrova tutto ciò che ha fatto prima, non solo le parole della chat: file letti, comandi, risultati, pagine web. Ogni risposta porta un `answerId`; il messaggio dopo lo indica (`follows`) e Prism riparte da quella conversazione (tabella `agent_history`, 100 chat, 30 giorni). L'inizio non cambia, ragionamenti compresi, quindi il motore non rilegge ciò che ha già letto; solo ai modelli cloud i ragionamenti vecchi non tornano. Un file cambiato nel frattempo viene segnalato una volta, e così le novità del progetto; se è cambiato molto, l'inizio viene riscritto. Modificando un messaggio vecchio si riparte dalla risposta che lo precede. Ciò che ha letto un modello locale non passa mai a un modello cloud. Cancellando la chat sparisce tutto.
 
 In entrambi i casi il messaggio della persona viene salvato subito nella memoria del progetto.
+
+### Quando Prism si ferma e chiede
+
+| Risposta | Decisione | Quanto vale |
+| --- | --- | --- |
+| Solo questa volta / Solo per questa richiesta | `approved` | L'azione, oppure la cartella o il sito fino alla fine della richiesta |
+| Sempre: … | `approved_always` | Quel comando, quella cartella o quello strumento, in quel progetto (`permissions.py`) |
+| Tutto in questa chat | `approved_session` | Ogni azione della chat che si può approvare così; mai il web |
+| No, o una frase scritta nella casella | `denied` | Il modello legge il motivo e cambia strada |
+
+Una domanda del modello (`ask_user`) usa la stessa sospensione: la risposta arriva come `approved` con il testo in `comment`, **Decidi tu** come `denied` senza testo. La scheda è `ApprovalCard.tsx`, le regole dei pulsanti sono in `lib/approval.ts`. Un permesso ricordato non vale per ciò che chiede sempre: eliminare, sovrascrivere la storia di git, credenziali.
 
 ## Se il modello si ripete o si blocca
 
@@ -42,11 +57,13 @@ Un modello che ha bisogno di un altro motore si collega da **Runtime del modello
 
 ## Contesto
 
-- Finestra da `8K` a `128K`, `128K` come partenza. `llama-server` sceglie quanti livelli mettere sulla scheda grafica (`--fit on`) e usa la KV-cache `q8_0`. Con un server esterno il limite è 32K. Se il modello non sta tutto sulla scheda grafica la velocità scende: un 27B su 16 GiB ha misurato circa 11 token al secondo a 128K e 45 a 32K.
+- Finestra **Automatica** di partenza, oppure fissa da `8K` a `128K`. In automatico Prism non passa `--ctx-size`: `llama-server` (`--fit on`) prende la finestra più grande che lascia tutto il modello sulla scheda video, da 16K in su; oltre 128K Prism si ferma a 128K. La misura ottenuta si legge da `/props` e viene ricordata per ogni modello. KV-cache `q8_0`. Senza scheda video si usa 16K, con un server esterno al massimo 32K.
+- Con una finestra fissa il motore tiene la misura chiesta e, se non ci sta, sposta una parte del modello sul processore: la risposta rallenta. Un 27B su 16 GiB ha misurato nell'app 80–88 token al secondo in automatico (58K), 83 a 32K e 45 a 64K. Con la finestra automatica quasi piena (50.000 token, solo motore) ne scrive 52 al secondo.
+- **MTP:** i modelli con `-mtp` nel nome partono con l'accelerazione incorporata. Prism la toglie, riavviando il motore una volta, se in automatico la finestra scende al minimo di 24K o se con una finestra fissa restano meno di 1.700 MiB liberi sulla scheda. Lo ricorda finché la scheda non ha almeno 1 GiB libero in più. Il motore non conta la memoria del draft DFlash, quindi Prism la mette da parte (`--fit-target`).
 - Risposte fino a 8192 token; 4096 con un server esterno.
 - Ordine fisso del prompt: istruzioni, memoria stabile del progetto, conversazione, e in coda ciò che cambia a ogni turno (allegati, ricordi ritrovati). Così il runtime riusa la parte già letta.
 - Quando la conversazione supera la finestra, la parte vecchia esce e resta nella memoria del progetto. Nell'agente la parte vecchia viene riassunta e il lavoro prosegue.
-- Le immagini usano il proiettore `mmproj`, caricato solo quando serve. I video diventano fino a otto fotogrammi, senza audio.
+- Le immagini usano il proiettore `mmproj`; i modelli più grandi lo caricano solo quando serve. Se modello e proiettore occupano più di metà della memoria libera della scheda, il proiettore resta nella memoria normale (`--no-mmproj-offload`): un'immagine richiede 4–8 secondi invece di uno, ma la finestra è molto più grande. Vale per i proiettori fino a 1,2 GB. I video diventano fino a otto fotogrammi, senza audio.
 
 ## Velocità mostrata
 

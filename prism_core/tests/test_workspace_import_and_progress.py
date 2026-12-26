@@ -24,7 +24,7 @@ def test_import_matches_browser_skill_and_preserves_markdown_references(tmp_path
     result = workspace_skills.import_github_skills(tmp_path, "https://github.com/example/game-skills.git")
     assert result["count"] == 1
     result = workspace_skills.discover_workspace_skills(tmp_path, "Crea un gioco giocabile sul browser")
-    assert "Test the controls." in result["prompt_block"]
+    assert "- web-game-playtest" in result["prompt_block"] and "Test the controls." in workspace_skills.read_guide(tmp_path, "web-game-playtest")
     assert list(tmp_path.rglob("plans.md"))
     assert not list(tmp_path.rglob("runner.py"))
     assert workspace_skills.import_github_skills(tmp_path, "https://github.com/example/game-skills")["count"] == 1

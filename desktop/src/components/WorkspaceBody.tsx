@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, Eye, Film, ImagePlus, OctagonAlert, Paperclip, Pencil, Power, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { getLang,t } from "../lib/i18n";
 import { sections } from "../lib/nav";
-import { CONTEXT_SIZES, IDLE_UNLOAD_OPTIONS, formatContextLabel, nativeChat, type BackendId } from "../lib/chat";
+import { IDLE_UNLOAD_OPTIONS, contextChoices, formatContextLabel, nativeChat, type BackendId } from "../lib/chat";
 import {
   getComputerUseStatus,
   listDesktopWindows,
@@ -95,7 +95,7 @@ function Row({name,detail}:{name:string;detail:React.ReactNode}){
 }
 
 function Settings(w:PanelProps){
-  const ctxIdx = Math.max(0, CONTEXT_SIZES.indexOf(w.chat.contextSize as typeof CONTEXT_SIZES[number]));
+  const ctxChoices = contextChoices(w.chat.contextSize);
   const idleIdx = Math.max(0, IDLE_UNLOAD_OPTIONS.indexOf(w.chat.idleUnloadMinutes as typeof IDLE_UNLOAD_OPTIONS[number]));
   const [cuStatus, setCuStatus] = useState<ComputerUseStatus | null>(null);
   const [cuDomains, setCuDomains] = useState("");
@@ -139,8 +139,8 @@ function Settings(w:PanelProps){
       onChange={e=>w.chat.setBackend(e.target.value as BackendId)}>
       {w.chat.backends.map(b=><option key={b.id} value={b.id}>{b.label}</option>)}
     </select>}/>
-    <Row name={t("Context window")} detail={<Switch label={t("Context window")} options={CONTEXT_SIZES.map(formatContextLabel)}
-      active={ctxIdx} select={i=>w.chat.setContextSize(CONTEXT_SIZES[i]!)}/>}/>
+    <Row name={t("Context window")} detail={<Switch label={t("Context window")} options={ctxChoices.map(formatContextLabel)}
+      active={ctxChoices.indexOf(w.chat.contextSize)} select={i=>w.chat.setContextSize(ctxChoices[i]!)}/>}/>
     <Row name={t("Auto-unload VRAM")} detail={<Switch label={t("Auto-unload VRAM")}
       options={IDLE_UNLOAD_OPTIONS.map(m=>m===0?t("Off"):`${m}m`)}
       active={idleIdx} select={i=>void w.chat.setIdleUnloadMinutes(IDLE_UNLOAD_OPTIONS[i]!)}/>}/>
