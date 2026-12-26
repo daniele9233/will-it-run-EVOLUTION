@@ -6,15 +6,19 @@ import json
 import sqlite3
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from . import changes, documents, watchdog
+from .follow_up import Mark, Remembered, has_pictures
 from .tools import PendingApproval
 
 KEEP_DAYS = 30
+MAX_HISTORIES = 100  # chats whose finished work is kept
+MAX_HISTORY_BYTES = 20 * 1024 * 1024  # beyond this the pictures go
 _PICTURE_GONE = "[immagine tolta: questo modello non vede le immagini]"
 
 
@@ -38,16 +42,30 @@ class _Progress:
         self.inbox = [] if inbox is None else inbox
         self.pulse: watchdog.Pulse | None = None  # while the model is answering
         self._lock = threading.Lock()
+        self._tokens: deque[dict[str, Any]] = deque(maxlen=400)  # the latest, for the pages that show them live
+        self._traced = 0
         self._value: dict[str, Any] = {"text": "", "steps": [], "decode": None, "tokens": None, "tool": None, "stage": "reading", "target": "", "read": None}
 
     def update(self, values: dict[str, Any]) -> None:
         with self._lock:
             self._value.update(values)
 
-    def snapshot(self) -> dict[str, Any]:
+    def heard(self, words: int) -> None:
+        """How many of the messages written since this piece of work began have reached the model."""
+        with self._lock:
+            self._value["heard"] = self._value.get("heard", 0) + words
+
+    def token(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            self._tokens.append(event)
+            self._traced += 1
+
+    def snapshot(self, since: int | None = None) -> dict[str, Any]:
+        """What it is doing. `since`: how many tokens the page already has, to get only the new ones."""
         pulse = self.pulse
         with self._lock:
-            return {**self._value, "quiet": round(pulse.quiet, 1) if pulse else None}
+            news = {} if since is None else {"traced": self._traced, "trace": list(self._tokens)[-(self._traced - since):] if self._traced > since else []}
+            return {**self._value, **news, "quiet": round(pulse.quiet, 1) if pulse else None}
 
 
 class _SavedAgentRun:
@@ -96,6 +114,8 @@ class _SavedAgentRun:
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.decode_tps: float | None = None
+        self.ttft_ms: float | None = None  # of the first reply, as the time it took to read the request
+        self.prefill_ms: float | None = None
         self.progress: _Progress | None = None
         self.approval: PendingApproval | None = None  # the question the person has to answer
         self.halted = False  # it stopped before the end of the work
@@ -109,6 +129,7 @@ class _SavedAgentRun:
         self.checked = False  # already asked once to finish or try its work before answering
         self.inbox: list[str] = []  # what the person wrote while it was working, still to read
         self.additions: list[str] = []  # the same, once read
+        self.answered: list[str] = []  # the questions of this request and what the person answered
         self.cost_usd = 0.0
         self.last_preview_data_url: str | None = None
         self.last_scene_path: str | None = None
@@ -116,6 +137,8 @@ class _SavedAgentRun:
         self.right_names: dict[str, str] = {}  # misspelled document name -> the one the person asked for
         self.sent_back = False  # already asked once to really read a file it only talked about
         self.approved_targets: set[str] = set()  # windows and sites the person approved for this request
+        self.no_web = False  # the person said no to the web for this request
+        self.read_web = False  # words of strangers are in the conversation
         self.deletions: dict[str, bool] = {}  # files of the current reply already approved or refused together
         self.unfinished: dict[Path, tuple[int, int]] = {}  # files cut off by the length limit, as they were left
         self.visual_review_passes = 0
@@ -130,6 +153,11 @@ class _SavedAgentRun:
         self.token_scale = 1.0  # real tokens for each estimated one
         self.cut_documents: dict[Path, str] = {}  # documents whose text is still arriving in parts
         self.partial = ""  # an answer cut by the length limit, up to its last whole line
+        self.answers: list[tuple[dict[str, Any], str]] = []  # the answers given in this chat, and the run that gave each
+        self.context = ""  # what the beginning says about the project
+        self.seen: dict[str, Mark] = {}  # files as they were when the model last read or wrote them
+        self.rules_given: list[str] = []  # folders whose own rules the model has read
+        self.local = True
         self.parts = self.stalls = 0
 
     def keep(self, path: Path) -> None:
@@ -162,10 +190,11 @@ class _SavedAgentRun:
             last["content"] = f"{last.get('content') or ''}\n\n{text}"
         self.counted = 0
         if self.progress:
-            self.progress.update({"heard": len(self.additions)})
+            self.progress.heard(len(words))
 
     def added_words(self) -> str:
-        return "\nDopo la richiesta iniziale ho aggiunto:\n" + "\n".join(f"- {words}" for words in self.additions) if self.additions else ""
+        said = [*self.additions, *self.answered]
+        return "\nDopo la richiesta iniziale ho aggiunto:\n" + "\n".join(f"- {words}" for words in said) if said else ""
 
     def close_calls(self, reason: str) -> None:
         """Every call needs a result: give one to those that were never run."""
@@ -180,7 +209,7 @@ class _SavedAgentRun:
         self.remaining_calls = []
 
     def has_pictures(self) -> bool:
-        return any(part.get("type") == "image_url" for m in self.messages if isinstance(m.get("content"), list) for part in m["content"])
+        return has_pictures(self.messages)
 
     def forget_pictures(self) -> None:
         for message in self.messages:
@@ -193,12 +222,18 @@ class _SavedAgentRun:
 _PLAIN = (
     "run_id", "session_id", "project_key", "messages", "tools", "pending_call", "step_index", "max_steps", "include_blender", "visual_review", "vision_capable",
     "user_request", "failed_test_detail", "edited_after_fail", "prompt_tokens", "completion_tokens", "cost_usd", "last_scene_path", "last_preview_data_url",
-    "right_names", "sent_back", "deletions", "partial", "parts", "stalls", "visual_review_passes", "created_at", "inbox", "additions", "halted", "todo", "checked", "changes_id", "plan",
+    "right_names", "sent_back", "deletions", "partial", "parts", "stalls", "visual_review_passes", "created_at", "inbox", "additions", "answered", "halted", "todo", "checked", "changes_id", "plan", "context", "seen", "rules_given", "local", "no_web", "read_web",
 )
 
 
+def _positions(run: _SavedAgentRun) -> list[tuple[int, str]]:
+    """Where the answers are now. The ones a summary took the place of are gone."""
+    at = {id(message): index for index, message in enumerate(run.messages)}
+    return [(at[id(message)], answer) for message, answer in run.answers if id(message) in at]
+
+
 class RunStore:
-    """Unfinished work, one for each chat, in Prism's own database."""
+    """The work of each chat, unfinished and finished, in Prism's own database."""
 
     def __init__(self, path: Path | None) -> None:
         if path:
@@ -210,7 +245,9 @@ class RunStore:
                 "CREATE TABLE IF NOT EXISTS agent_runs (session_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, state TEXT NOT NULL, "
                 "summary TEXT NOT NULL, data TEXT NOT NULL, updated_at REAL NOT NULL)"
             )
-            self._db.execute("DELETE FROM agent_runs WHERE updated_at < ?", (time.time() - KEEP_DAYS * 86_400,))
+            self._db.execute("CREATE TABLE IF NOT EXISTS agent_history (session_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at REAL NOT NULL)")
+            for table in ("agent_runs", "agent_history"):
+                self._db.execute(f"DELETE FROM {table} WHERE updated_at < ?", (time.time() - KEEP_DAYS * 86_400,))
 
     def save(self, run: _SavedAgentRun, state: str, *, doing: dict[str, Any] | None, left: list[dict[str, Any]], created: set[str]) -> None:
         steps = [step.model_dump(exclude={"preview_data_url"}) for step in run.steps]
@@ -219,7 +256,7 @@ class RunStore:
             **{key: getattr(run, key) for key in _PLAIN},
             "workspace": str(run.workspace), "steps": steps, "remaining_calls": left, "doing": doing, "created": sorted(created),
             "approval": run.approval.model_dump() if run.approval else None, "approval_id": run.approval_id,
-            "request": next((i for i, m in enumerate(run.messages) if m is run.request), None),
+            "request": next((i for i, m in enumerate(run.messages) if m is run.request), None), "answers": _positions(run),
             "new_images": run.new_images, "approved_targets": sorted(run.approved_targets),
             "unfinished": [[str(path), list(mark)] for path, mark in run.unfinished.items()],
             "cut_documents": [[str(path), body] for path, body in run.cut_documents.items()],
@@ -260,6 +297,7 @@ class RunStore:
             if key in data:  # work left by an older Prism has fewer
                 setattr(run, key, data[key])
         run.request = run.messages[data["request"]] if data["request"] is not None else None
+        run.answers = [(run.messages[index], answer) for index, answer in data.get("answers", [])]
         run.approval = PendingApproval(**data["approval"]) if data["approval"] else None
         run.new_images = [(name, url) for name, url in data["new_images"]]
         run.approved_targets = set(data["approved_targets"])
@@ -271,6 +309,31 @@ class RunStore:
                 "Prism è stato chiuso mentre questa azione era in corso, e il risultato non si conosce: controlla se è già avvenuta prima di ripeterla."
             )})
         return run, data["created"]
+
+    def remember(self, run: _SavedAgentRun) -> None:
+        """Keep finished work for the next message of its chat."""
+        def written() -> str:
+            return Remembered(
+                workspace=str(run.workspace), local=run.local, messages=run.messages, tools=run.tools, answers=_positions(run), context=run.context,
+                seen=run.seen, rules_given=run.rules_given, read_web=run.read_web, unfinished=[(str(path), mark) for path, mark in run.unfinished.items()], token_scale=run.token_scale,
+            ).model_dump_json()
+
+        data = written()
+        if len(data) > MAX_HISTORY_BYTES:
+            run.forget_pictures()
+            data = written()
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO agent_history VALUES (?, ?, ?)", (run.session_id, data, time.time()))
+            self._db.execute("DELETE FROM agent_history WHERE session_id NOT IN (SELECT session_id FROM agent_history ORDER BY updated_at DESC LIMIT ?)", (MAX_HISTORIES,))
+
+    def recall(self, session_id: str) -> Remembered | None:
+        with self._lock:
+            row = self._db.execute("SELECT data FROM agent_history WHERE session_id = ?", (session_id,)).fetchone()
+        return Remembered.model_validate_json(row[0]) if row else None
+
+    def forget(self, session_id: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM agent_history WHERE session_id = ?", (session_id,))
 
     def delete(self, run_id: str) -> None:
         with self._lock, self._db:

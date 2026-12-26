@@ -402,7 +402,7 @@ Auto-unload off ||| Auto-unload disattivo
 VRAM idle ||| VRAM libera
 Context window ||| Finestra di contesto
 Automatic ||| Automatica
-System prompt ||| Prompt di sistema
+Instructions and work ||| Istruzioni e lavoro
 Unload VRAM ||| Scarica VRAM
 External server ||| Server esterno
 Auto-unload VRAM ||| Auto-unload VRAM
@@ -811,6 +811,16 @@ Running a Python program ||| Esegue un programma Python
 Running the tests ||| Esegue i test
 Updating the list of things to do ||| Aggiorna la lista delle cose da fare
 Using the browser: {name} ||| Usa il browser: {name}
+Searching the web: {name} ||| Cerca sul web: {name}
+Reading the page {name} ||| Legge la pagina {name}
+Opening {name} ||| Apre {name}
+Only for this request ||| Solo per questa richiesta
+Always allow the web ||| Consenti sempre il web
+Web ||| Web
+Web search and reading ||| Ricerca e lettura web
+In chat the agent can search the web and read its pages. The words it searches go to DuckDuckGo, the addresses to the sites it opens. ||| In chat l'agente può cercare sul web e leggere le pagine. Le parole cercate vanno a DuckDuckGo, gli indirizzi ai siti che apre.
+It does not ask ||| Non chiede conferma
+It asks at every request ||| Chiede a ogni richiesta
 Using the computer: {name} ||| Usa il computer: {name}
 Working on the 3D scene ||| Lavora sulla scena 3D
 Using its memory ||| Usa la memoria
@@ -833,3 +843,28 @@ If it is stuck, Prism starts it again by itself. ||| Se è bloccato, Prism lo ri
 I stopped: the model kept repeating itself, even after being put back on track. Write «continue», better with one more hint, or try another model. ||| Mi sono fermato: il modello continuava a ripetersi, anche dopo averlo rimesso in carreggiata. Scrivi «continua», meglio se con un'indicazione in più, oppure prova un altro modello.
 Prism is working ||| Prism sta lavorando
 The model stopped giving signs of life. Prism closed it: write «continue» and it starts again. ||| Il modello non dava più segni di vita. Prism l'ha chiuso: scrivi «continua» e riparte.
+Just this once ||| Solo questa volta
+Always: {name} ||| Sempre: {name}
+Always in this folder ||| Sempre in questa cartella
+Always this tool ||| Sempre questo strumento
+Everything in this chat ||| Tutto in questa chat
+Prism asks for your permission ||| Prism ti chiede il permesso
+What Prism is about to click ||| Che cosa Prism sta per premere
+You decide ||| Decidi tu
+Or write another answer below. ||| Oppure scrivi un'altra risposta qui sotto.
+Write another answer… ||| Scrivi un'altra risposta…
+Preparing a question for you ||| Prepara una domanda per te
+Opening the guide {name} ||| Apre la guida {name}
+Remembered permissions ||| Permessi ricordati
+What you allowed for good while chatting. Each one is good for its project only. ||| Ciò che hai consentito per sempre durante le chat. Ognuno vale solo per il suo progetto.
+None yet: Prism offers it when it asks for your permission. ||| Ancora nessuno: Prism lo propone quando ti chiede il permesso.
+Chats without a project ||| Chat senza progetto
+Take back ||| Togli
+This exact command ||| Proprio questo comando
+Commands that start like this ||| Comandi che iniziano così
+External tool ||| Strumento esterno
+Start this program ||| Avviare questo programma
+Read in this folder ||| Leggere in questa cartella
+Read and write in this folder ||| Leggere e scrivere in questa cartella
+No ||| No
+Confirm ||| Conferma

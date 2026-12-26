@@ -2,6 +2,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { idle, type Activity, type Phase } from "./activity";
+import { questionOf, type ApprovalDecision } from "./approval";
 import { t } from "./i18n";
 import { MAX_ATTACHMENTS, prepareAttachments, saveAttachments, validAttachment, visualKind } from "./chat-attachments";
 import {
@@ -33,7 +34,7 @@ import { chatsAreWritten, lostChats, onChatNotSaved, storedChats, writeChats } f
 import { MOST_LOOPS, rescued, wantsRepetition, type Again } from "./rescue";
 import { engineNotice, readableError, type EngineHealth } from "./errors";
 import {
-  answersApproval, forModel, onDisk, repaired, together, unfinishedRun, usesAttachments, withAdditions, withoutReply, withRun,
+  answersApproval, followedAnswer, forModel, onDisk, repaired, together, unfinishedRun, usesAttachments, withAdditions, withoutReply, withRun,
   type Message, type Queued,
 } from "./chat-turns";
 import {
@@ -102,6 +103,8 @@ export interface StoredMessage {
   stopped?: "user" | "error" | "closed";
   /** Work of the agent that can still go on. */
   runId?: string;
+  /** The run of the agent that gave this answer: the next message starts from what it did. */
+  answerId?: string;
   /** Project files this answer created, changed or deleted, and where their old versions are. */
   changes?: { id: string; files: ChangedFile[] };
   todo?: TodoItem[];
@@ -300,18 +303,23 @@ export function folderNameFromSource(source: ProjectSource | null, blenderUsed: 
   return "Generale";
 }
 
+/** The messages of a saved chat. What is not named here does not come back when Prism opens again. */
+export function savedMessages(messages: unknown[]): StoredMessage[] {
+  return messages
+    .filter((msg): msg is StoredMessage =>
+      !!msg && typeof msg === "object"
+      && ((msg as StoredMessage).role === "user" || (msg as StoredMessage).role === "assistant")
+      && typeof (msg as StoredMessage).content === "string")
+    .map(({ role, content, scenePath, costUsd, visualReviewPasses, attachments, additions, stopped, runId, answerId, changes, todo, plan }): StoredMessage =>
+      ({ role, content, scenePath, costUsd, visualReviewPasses, attachments, additions, stopped, runId, answerId, changes, todo, plan }));
+}
+
 function loadSessions(): ChatSession[] {
   const sessions = storedChats().filter((item): item is Record<string, unknown> =>
       !!item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string"
       && typeof (item as { title?: unknown }).title === "string" && Array.isArray((item as { messages?: unknown }).messages)
     ).map(item => {
-      const messages = (item.messages as unknown[])
-        .filter((msg): msg is StoredMessage =>
-          !!msg && typeof msg === "object"
-          && ((msg as StoredMessage).role === "user" || (msg as StoredMessage).role === "assistant")
-          && typeof (msg as StoredMessage).content === "string")
-        .map(({ role, content, scenePath, costUsd, visualReviewPasses, attachments, additions, stopped, runId, changes, todo, plan }): StoredMessage =>
-          ({ role, content, scenePath, costUsd, visualReviewPasses, attachments, additions, stopped, runId, changes, todo, plan }));
+      const messages = savedMessages(item.messages as unknown[]);
       const rawProject = item.project as ProjectSource | null | undefined;
       const project = rawProject && (rawProject.kind === "folder" || rawProject.kind === "github") && typeof rawProject.location === "string"
         ? { kind: rawProject.kind, location: rawProject.location } : null;
@@ -613,9 +621,23 @@ export function supportsAgentReasoning(backend: BackendId, isCloud: boolean, isE
   return backend === "llama.cpp" && !isCloud && !isExternal;
 }
 
+/** The tools and their rules take about 4K tokens: a smaller window would have no room left for the chat. */
+export const MIN_TOOLS_WINDOW = 12_288;
+
+/** Every local chat works with tools. Not with a window too small for them, nor when Blender is open and waits for code to run by hand. */
+export function worksWithTools(chat: { cloud: boolean; window: number; blenderByHand: boolean }): boolean {
+  return !chat.cloud && !chat.blenderByHand && chat.window >= MIN_TOOLS_WINDOW;
+}
+
+/** `everyday`: a chat without a project. It talks as the model does on its own, and shows its tokens live. */
 export function managedAgentSpec(options: {
-  modelId: string; modelsDir: string | undefined; ctxSize: number; backend: BackendId; reasoning: boolean;
+  modelId: string; modelsDir: string | undefined; ctxSize: number; backend: BackendId; reasoning: boolean; everyday?: boolean;
 }): Record<string, unknown> {
+  const agent = managedAgentBasics(options);
+  return options.everyday ? { ...agent, temperature: 0.6, trace: true, enable_thinking: agent.enable_thinking || "auto" } : agent;
+}
+
+function managedAgentBasics(options: { modelId: string; modelsDir: string | undefined; ctxSize: number; backend: BackendId; reasoning: boolean }) {
   return {
     mode: "managed", model_id: options.modelId, models_dir: options.modelsDir,
     ctx_size: options.ctxSize, native_timings: options.backend === "llama.cpp",
@@ -752,7 +774,6 @@ export function chatError(error: string) {
   }
 }
 
-type ApprovalDecision = "approved" | "approved_session" | "denied";
 type AgentMessage = Parameters<typeof runAgentTurn>[0]["messages"][number];
 
 /** A question, with the chat before it, and what its answer depends on. */
@@ -760,6 +781,8 @@ interface Turn {
   conversation: Message[];
   message: string;
   source: ProjectSource | null;
+  /** Where a chat without a project keeps the files it makes. Nobody sees it until there are some. */
+  ownFolder?: ProjectSource | null;
   modelId: string;
   modelName: string;
   isCloud: boolean;
@@ -1396,6 +1419,7 @@ export function useChat(open: boolean) {
       content: finalText,
       agentSteps: resp.steps.length ? resp.steps : undefined,
       ...workOf(resp),
+      answerId: resp.run_id || undefined,
       plan: plan || undefined,
       rescued: wasRescued(),
       previewDataUrl: resp.preview_data_url ?? undefined,
@@ -1407,9 +1431,9 @@ export function useChat(open: boolean) {
       tokens: resp.completion_tokens || null,
       promptTokens: resp.context_tokens || null,
       decode: resp.decode_tps,
-      prefillMs: null,
+      prefillMs: resp.prefill_ms ?? null,
       prefillProgress: 1,
-      ttftMs: null,
+      ttftMs: resp.ttft_ms ?? null,
       elapsedMs: Math.max(1, performance.now() - turn.startedAt),
       ctxSize: grantedCtx,
     });
@@ -1451,7 +1475,7 @@ export function useChat(open: boolean) {
       }
       void windowInUse().then(ctx_size => recordMeasuredBenchmark({
         model_id: turn.modelId, model_name: turn.modelName, measured_tps: speed,
-        ttft_ms: null, prompt_tokens: resp.prompt_tokens, output_tokens: resp.completion_tokens,
+        ttft_ms: resp.ttft_ms ?? null, prompt_tokens: resp.prompt_tokens, output_tokens: resp.completion_tokens,
         ctx_size, engine: external?.backend ?? backend, source: "chat",
       }));
     }
@@ -1485,12 +1509,18 @@ export function useChat(open: boolean) {
   async function withAgentProgress(runId: string, turn: Turn, run: () => Promise<AgentRunResponse>) {
     agentRun.current = runId;
     said.current = [];
-    const heardBefore = turn.conversation.at(-1)?.additions?.length ?? 0;
+    const files = turn.source ?? turn.ownFolder ?? null;
+    let traced = 0;
     let done = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function poll() {
       try {
-        const progress = await pollAgentProgress(runId);
+        const progress = await pollAgentProgress(runId, turn.ownFolder ? traced : undefined);
+        if (progress?.trace?.length) {
+          const tokens = progress.trace;
+          traced = progress.traced ?? traced + tokens.length;
+          setLiveTrace(prev => ({ ...prev, events: [...prev.events, ...tokens].slice(-241), lastAt: performance.now() }));
+        }
         if (progress && !done) {
           if (stopRequested.current) {
             await cancelAgentTurn(runId);
@@ -1503,10 +1533,10 @@ export function useChat(open: boolean) {
               ...current, stage: progress.stage ?? "", tool: progress.tool ?? "", target: progress.target ?? "", read: progress.read ?? null,
               quiet: progress.quiet ?? null, heardAt: performance.now(), steps: progress.steps.length, loops: progress.loops ?? 0,
             }));
-            setUnheard(Math.max(0, heardBefore + said.current.length - (progress.heard ?? 0)));
+            setUnheard(Math.max(0, said.current.length - (progress.heard ?? 0)));
             setAgentSteps(progress.steps);
             setTodo(progress.todo ?? []);
-            showAgentFiles(progress.steps, turn.source);
+            showAgentFiles(progress.steps, files);
             setMetrics(previous => ({
               tokens: progress.tokens, decode: progress.decode ?? previous?.decode ?? null,
               prefillMs: null, prefillProgress: null, ttftMs: null,
@@ -1520,7 +1550,7 @@ export function useChat(open: boolean) {
     timer = setTimeout(() => void poll(), 200);
     try {
       const result = await run();
-      showAgentFiles(result.steps, turn.source);
+      showAgentFiles(result.steps, files);
       return result;
     }
     finally {
@@ -1533,7 +1563,7 @@ export function useChat(open: boolean) {
     }
   }
 
-  function agentModelSpec(): Record<string, unknown> {
+  function agentModelSpec(everyday: boolean): Record<string, unknown> {
     if (selectedCloudModel) {
       const parsedCloud = parseCloudModelId(selectedCloudModel.key);
       if (!parsedCloud) throw new Error("Modello cloud non valido.");
@@ -1541,7 +1571,7 @@ export function useChat(open: boolean) {
     }
     if (external) return { mode: "local", endpoint: external.url, token: "", model: external.model };
     return managedAgentSpec({
-      modelId: selected, modelsDir: catalog?.directory, ctxSize: contextSize, backend, reasoning: agentReasoning,
+      modelId: selected, modelsDir: catalog?.directory, ctxSize: contextSize, backend, reasoning: agentReasoning, everyday,
     });
   }
 
@@ -1557,13 +1587,16 @@ export function useChat(open: boolean) {
     decision?: ApprovalDecision;
     comment?: string;
     plan?: boolean;
+    follows?: string;
+    newer?: number;
   }) {
     const sees = !!model && visionFor(model);
     const earlier = request.run ? await findUnfinishedWork(sessionId) : undefined;
     const goesOn = !!earlier && earlier.run_id === request.run;
     if (!goesOn && !request.messages.length) throw new Error("work_unavailable");
     setPhase(selectedCloudModel || external ? "generating" : "loading");
-    const spec = agentModelSpec();
+    const everyday = turn.source?.kind !== "folder" || isChatWorkspace(turn.source);
+    const spec = agentModelSpec(everyday);
     const body: Parameters<typeof runAgentTurn>[0] = {
       session_id: sessionId,
       project_key: projectKeyOf(turn.source),
@@ -1581,7 +1614,11 @@ export function useChat(open: boolean) {
       decision: goesOn ? request.decision : undefined,
       comment: goesOn ? request.comment : undefined,
       plan: request.plan,
+      follows: request.follows,
+      newer: request.newer,
     };
+    const ownFolder = everyday && body.workspace ? { kind: "folder" as const, location: body.workspace } : null;
+    turn = { ...turn, ownFolder };
     const freed = async (reply: AgentRunResponse) => {
       // A model that is switched on but frozen would only be found again, still frozen.
       if (reply.model_stuck && spec.mode === "managed") await invoke("chat_unload").catch(() => undefined);
@@ -1617,8 +1654,20 @@ export function useChat(open: boolean) {
       announce(t("The work stopped because of an error"), resp.error || turn.message);
     } else {
       completeAgentTurn(asked, resp, request.plan);
+      if (ownFolder && !turn.source && (resp.changes?.length || resp.steps.some(step => step.saved_file))) await showOwnFolder(ownFolder);
       announce(t("Prism has finished"), resp.answer || turn.message);
     }
+  }
+
+  /** A chat that now has files of its own shows them, like any project. */
+  async function showOwnFolder(source: ProjectSource) {
+    const snapshot = await invoke<ProjectSnapshot>("project_snapshot", { source });
+    setProject(current => current ?? { source, snapshot });
+    setSessions(current => {
+      const next = current.map(item => item.id === sessionId && !item.project ? { ...item, project: source } : item);
+      saveSessions(next);
+      return next;
+    });
   }
 
   function begin(message: string, first: Phase): string {
@@ -1648,10 +1697,10 @@ export function useChat(open: boolean) {
   }
 
   /** Go on with work that was stopped, cut by a restart, or that waits for an answer. */
-  async function continueWork(runId: string, decision?: ApprovalDecision, comment = ""): Promise<void> {
+  async function continueWork(runId: string, decision?: ApprovalDecision, comment = "", shown = comment): Promise<void> {
     if (active.current || !model || !runtimeReady) return;
     const before = messages;
-    const turn = newTurn(withAdditions(withoutReply(messages), comment ? [comment] : []), project?.source ?? null);
+    const turn = newTurn(withAdditions(withoutReply(messages), shown ? [shown] : []), project?.source ?? null);
     const id = begin(turn.message, "starting");
     setMessages(turn.conversation);
     try {
@@ -1666,7 +1715,9 @@ export function useChat(open: boolean) {
   }
 
   function decideApproval(decision: ApprovalDecision, comment = ""): Promise<void> {
-    return pendingApproval ? continueWork(pendingApproval.runId, decision, comment) : Promise.resolve();
+    if (!pendingApproval) return Promise.resolve();
+    const question = questionOf(pendingApproval.approval)?.question;
+    return continueWork(pendingApproval.runId, decision, comment, question && comment ? `${question} → ${comment}` : comment);
   }
 
   /** Send a message. While Prism works it goes to the agent, or waits for its turn. False when it stays in the draft. */
@@ -1682,8 +1733,9 @@ export function useChat(open: boolean) {
       return true;
     }
     if (pendingApproval && text && !again) {
-      const decision = answersApproval(text);
-      void decideApproval(decision, decision === "denied" ? text : "");
+      const question = !!questionOf(pendingApproval.approval);
+      const decision = question ? "approved" : answersApproval(text);
+      void decideApproval(decision, question || decision === "denied" ? text : "");
       return true;
     }
     const notes = again ? [] : context;
@@ -1751,7 +1803,7 @@ export function useChat(open: boolean) {
           const importedText = t("Imported {count} guides from {repo}.", { count: imported.count, repo: imported.repository });
           if (skillSetupOnly && !prepared.images.length && !sources.length) {
             completeAgentTurn(turn, {
-              run_id: id, status: "completed", answer: `${importedText} ${t("Tell me what to build with these skills.")}`, steps: [], pending_approval: null,
+              run_id: "", status: "completed", answer: `${importedText} ${t("Tell me what to build with these skills.")}`, steps: [], pending_approval: null,
               preview_data_url: null, scene_path: null, prompt_tokens: 0, completion_tokens: 0,
               decode_tps: null, cost_usd: 0, visual_review_passes: 0, error: null,
             });
@@ -1798,9 +1850,15 @@ export function useChat(open: boolean) {
       const fixedTokens = estimateTokens(projectInventory) + sources.reduce((sum, s) => sum + estimateTokens(s), 0) + memoryTokensEst + (blender !== null ? 260 : 48);
       const historyBudget = Math.max(1024, grantedCtx - fixedTokens - outputReserve);
       const workingHistory = forModel(conversation);
+      const everyday = nativeChat && worksWithTools({ cloud: !!selectedCloudModel, window: grantedCtx, blenderByHand: blender !== null && !includeBlender });
+      const chosenFolder = turnProject?.source.kind === "folder" ? turnProject.source.location : null;
+      const workspace = chosenFolder ?? (everyday ? await invoke<string>("project_workspace", { session: sessionId }) : null);
+      const agentic = nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || wantsCU || externalTools || !!run);
+      // The agent still has the work of the messages before, and makes room by itself.
+      const followed = agentic ? followedAnswer(workingHistory) : undefined;
       const historyToks = (list: Message[]) => list.reduce((sum, m) => sum + estimateTokens(m.content) + 8, 0);
 
-      if (historyToks(workingHistory) > historyBudget && workingHistory.length > 1) {
+      if (!followed && historyToks(workingHistory) > historyBudget && workingHistory.length > 1) {
         setLastCompacted(true);
         const dropped: Message[] = [];
         if (workingHistory.length > 4) {
@@ -1841,14 +1899,15 @@ export function useChat(open: boolean) {
       }).reverse();
 
       const projectContext = sources.join("\n\n").slice(0, 48000);
-      const workspace = turnProject?.source.kind === "folder" ? turnProject.source.location : null;
-      if (nativeChat && (!!selectedCloudModel || !!workspace || includeBlender || wantsCU || externalTools || !!run)) {
+      if (agentic) {
         const agentMessages: AgentMessage[] = [];
         const liveBlender = includeBlender && !wantsBob
           ? "Blender MCP & Headless Blender are always active. For 3D modeling or scene edits, prefer calling `blender_execute` directly (it bridges live Blender MCP :9876 automatically when open, or renders Scene.blend headless on any PC) or provide a complete runnable `import bpy` script."
           : "";
         const bobMode = wantsBob ? "For this 3D task, read the Bob language with bob_spec, then build the scene with bob_eval." : "";
-        const sysExtras = [projectInventory, memoryPinned, liveBlender, bobMode].filter(Boolean).join("\n\n");
+        const onGithub = turnProject?.source.kind === "github" && workspace
+          ? `The files of the repository are not in the working folder. Read one with web_fetch: https://raw.githubusercontent.com/${turnProject.source.location}/HEAD/<path>` : "";
+        const sysExtras = [projectInventory, onGithub, memoryPinned, liveBlender, bobMode].filter(Boolean).join("\n\n");
         if (sysExtras) {
           agentMessages.push({ role: "system", content: sysExtras });
         }
@@ -1870,9 +1929,10 @@ export function useChat(open: boolean) {
           tools: !!workspace || wantsCU || externalTools,
           blender: includeBlender,
           computer: wantsCU,
-          needsVision: !!workspace && messagesForEngine.some(entry => entry.role === "user" && wantsProjectImages(entry.content)),
+          needsVision: !!chosenFolder && messagesForEngine.some(entry => entry.role === "user" && wantsProjectImages(entry.content)),
           run,
           plan,
+          ...followed,
         });
         return true;
       }
@@ -2179,7 +2239,7 @@ export function useChat(open: boolean) {
       saveSessions(next);
       return next;
     });
-    void discardAgentWork(id).catch(() => undefined);
+    void discardAgentWork(id, true).catch(() => undefined);
     // What only this chat knew goes with it. What it added to a project stays with the project.
     void memoryForget(id).then(() => refreshMemoryState()).catch(() => undefined);
     if (id === sessionId) {

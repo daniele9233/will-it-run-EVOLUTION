@@ -1,9 +1,10 @@
-import { Plug, Plus, Trash2 } from "lucide-react";
+import { Globe, Plug, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { addToolServer, changeToolServer, removeToolServer, toolServers, type ToolServer } from "../lib/core";
+import { addToolServer, changeToolServer, removeToolServer, toolServers, webAllowed, type ToolServer } from "../lib/core";
 import { t } from "../lib/i18n";
 import { formatStudio3DError } from "../lib/studio3d";
+import { Permissions } from "./Permissions";
 
 /** Programs and services that give the agent more tools. */
 export function ExternalTools({ servers, show }: { servers: ToolServer[]; show: (servers: ToolServer[]) => void }) {
@@ -14,6 +15,7 @@ export function ExternalTools({ servers, show }: { servers: ToolServer[]; show: 
   const [removing, setRemoving] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [web, setWeb] = useState(false);
   const json = source.trim().startsWith("{");
 
   async function run(work: () => Promise<ToolServer[]>): Promise<boolean> {
@@ -26,6 +28,7 @@ export function ExternalTools({ servers, show }: { servers: ToolServer[]; show: 
 
   useEffect(() => {
     void toolServers(true).then(show).catch(() => undefined);
+    void webAllowed().then(setWeb).catch(() => undefined);
     // Only when the settings open: afterwards every change brings the new state with it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -36,7 +39,22 @@ export function ExternalTools({ servers, show }: { servers: ToolServer[]; show: 
     return <span className="muted">{server.state === "off" ? t("Switched off") : t("Connecting…")}</span>;
   }
 
+  async function changeWeb() {
+    setError("");
+    try { setWeb(await webAllowed(!web)); }
+    catch (failure) { setError(formatStudio3DError(failure)); }
+  }
+
   return <>
+    <h3>{t("Web")}</h3>
+    <p>{t("In chat the agent can search the web and read its pages. The words it searches go to DuckDuckGo, the addresses to the sites it opens.")}</p>
+    <article className="tool-server">
+      <header><Globe size={14} aria-hidden="true"/><b>{t("Web search and reading")}</b><span className="muted">{web ? t("It does not ask") : t("It asks at every request")}</span></header>
+      <div className="tool-server-controls">
+        <button type="button" className="tool-toggle" aria-pressed={web} onClick={() => void changeWeb()}>{t("Always allow the web")}</button>
+      </div>
+    </article>
+    <Permissions/>
     <h3>{t("External tools")}</h3>
     <p>{t("Connect programs and services that speak MCP, such as GitHub, Notion, a database or a calendar: the agent can use them in chat.")}</p>
     {servers.map(server => <article key={server.name} className="tool-server">

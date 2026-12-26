@@ -169,9 +169,9 @@ class Pulse:
 def target_of(arguments: Any) -> str:
     """The file, command or address an action is about, also while the model is still writing it."""
     if isinstance(arguments, dict):
-        found = next((str(arguments[key]) for key in ("path", "command", "url", "query", "pattern", "args") if arguments.get(key)), "")
+        found = next((str(arguments[key]) for key in ("path", "command", "url", "query", "pattern", "args", "target", "name") if arguments.get(key)), "")
     else:
-        match = re.search(r'"(?:path|command|url|query|pattern|args)"\s*:\s*"((?:[^"\\]|\\.)*)"', str(arguments)[:600])
+        match = re.search(r'"(?:path|command|url|query|pattern|args|target|name)"\s*:\s*"((?:[^"\\]|\\.)*)"', str(arguments)[:600])
         try:
             found = json.loads(f'"{match.group(1)}"') if match else ""
         except ValueError:

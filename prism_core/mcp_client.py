@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import computer_use
+from . import computer_use, long_output
 from .cloud import SecretError, dpapi_protect, dpapi_unprotect
 from .paths import redact_text
 from .tools import MAX_OUTPUT, NO_WINDOW, ToolClassification
@@ -483,7 +483,7 @@ class McpHub:
         reason = f"Lo strumento {what} può cancellare o cambiare dati fuori dal progetto." if destructive else f"Lo strumento {what} può agire fuori dal progetto."
         return ToolClassification(tool=name, risk="high" if destructive else "medium", reason=reason, requires_approval=ask, once_per_target=not destructive)
 
-    def call(self, name: str, args: dict[str, Any], cancelled: Callable[[], bool] = lambda: False) -> tuple[bool, str, list[tuple[str, str]]]:
+    def call(self, name: str, args: dict[str, Any], cancelled: Callable[[], bool] = lambda: False, session_id: str = "") -> tuple[bool, str, list[tuple[str, str]]]:
         """Whether it worked, its text, and its pictures as (name, data URL)."""
         if self._find(name) is None:
             self.connect()
@@ -512,9 +512,7 @@ class McpHub:
             text = json.dumps(result["structuredContent"], ensure_ascii=False)
         if images:
             text += f"\n[{len(images)} immagini]"
-        clean = redact_text(text.strip()) or "(nessun testo)"
-        if len(clean) > MAX_OUTPUT:
-            clean = f"{clean[:MAX_OUTPUT]}\n... [troncato: altri {len(clean) - MAX_OUTPUT} caratteri]"
+        clean = long_output.shorten(session_id, text.strip(), MAX_OUTPUT) or "(nessun testo)"
         ok = result.get("isError") is not True
         return ok, clean if ok else f"ERROR: {clean}", images
 

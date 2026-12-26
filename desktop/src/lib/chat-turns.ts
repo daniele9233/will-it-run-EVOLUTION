@@ -34,6 +34,12 @@ export function unfinishedRun(messages: readonly Message[]): string | undefined 
   return last?.role === "assistant" ? last.runId : undefined;
 }
 
+/** The answer of the agent that the newest message comes after, and how many messages were said since. */
+export function followedAnswer(messages: readonly Message[]): { follows: string; newer: number } | undefined {
+  const at = messages.findLastIndex(message => message.role === "assistant" && !!message.answerId);
+  return at < 0 || at === messages.length - 1 ? undefined : { follows: messages[at]!.answerId!, newer: messages.length - 1 - at };
+}
+
 /** The chat up to the last question, when its answer was cut short: the new answer takes that place. */
 export function withoutReply(messages: Message[]): Message[] {
   const last = messages.at(-1);

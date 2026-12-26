@@ -25,6 +25,36 @@ def completion_error(response: httpx.Response) -> str:
     return f"Runtime locale HTTP {response.status_code}" + (f" · {detail}" if detail else "")
 
 
+def _fnv(text: str) -> int:
+    value = 2166136261
+    for byte in text.encode("utf-8"):
+        value = ((value ^ byte) * 16777619) & 0xFFFFFFFFFFFFFFFF
+    return value % 1_000_000
+
+
+def token_event(choice: dict[str, Any], text: str, reasoning: bool) -> dict[str, Any]:
+    """One token as the Home and LLM pages draw it. The same shape as `parse_token_event` in chat/mod.rs."""
+    items = (choice.get("logprobs") or {}).get("content") or []
+    if not items:
+        number = _fnv(text)
+        return {"id": number, "text": text, "prob": 0.72, "entropy": 0.28, "reasoning": reasoning, "candidates": [{"id": number, "text": text, "prob": 0.72}]}
+
+    def chance(item: dict[str, Any], missing: float) -> float:
+        value = item.get("logprob")
+        return min(1.0, math.exp(value if isinstance(value, (int, float)) else missing))
+
+    def one(item: dict[str, Any], missing: float) -> dict[str, Any]:
+        word = str(item.get("token") or text)
+        return {"id": item["id"] if isinstance(item.get("id"), int) else _fnv(word), "text": word, "prob": chance(item, missing)}
+
+    token = one(items[0], -0.25)
+    others = [one(item, -5.0) for item in (items[0].get("top_logprobs") or [])[:4]] or [token]
+    chances = [other["prob"] for other in others if other["prob"] > 1e-9]
+    if (rest := max(0.0, 1.0 - sum(chances))) > 1e-6:
+        chances.append(rest)
+    return {**token, "entropy": max(0.0, min(1.0, -sum(p * math.log(p) for p in chances) / math.log(4))), "reasoning": reasoning, "candidates": others}
+
+
 def read_completion(
     response: httpx.Response,
     report: Callable[[dict[str, Any]], None],
@@ -32,8 +62,10 @@ def read_completion(
     pulse: Pulse | None = None,
     *,
     patient: bool = False,
+    trace: Callable[[dict[str, Any]], None] | None = None,
+    asked_at: float | None = None,
 ) -> dict[str, Any]:
-    """The whole answer, told to `report` while it arrives. `patient`: the person asked for repetition."""
+    """The whole answer, told to `report` while it arrives. `patient`: the person asked for repetition; `trace`: takes each token."""
     if "text/event-stream" not in response.headers.get("content-type", ""):
         response.read()
         return response.json()
@@ -89,6 +121,8 @@ def read_completion(
         now = time.perf_counter()
         if delta and any(delta.get(key) for key in ("content", "reasoning_content", "tool_calls")):
             first_token = first_token or now
+            if trace is not None and not delta.get("tool_calls"):
+                trace(token_event(choice0, str(delta.get("content") or delta.get("reasoning_content")), not delta.get("content")))
         for item in delta.get("tool_calls") or []:
             if item.get("index", 0) not in calls:
                 prepared = Repetition(code=True)
@@ -129,4 +163,5 @@ def read_completion(
         "usage": usage,
         "timings": timings,
         "decode_tps": rate,
+        "ttft_ms": round((first_token - asked_at) * 1000, 1) if first_token is not None and asked_at is not None else None,
     }

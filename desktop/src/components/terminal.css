@@ -252,6 +252,7 @@
 .tool-server header,.tool-server-controls {display:flex;align-items:center;flex-wrap:wrap;gap:.6em}
 .tool-server header span {overflow-wrap:anywhere}
 .tool-server code {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:.9em}
+.given-permission {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:.6em}
 .tool-toggle {padding:.28em .7em;border:1px solid var(--line);border-radius:2px;color:#6d6a62;background:#11100e;font-size:.9em}
 .tool-toggle[aria-pressed=true] {color:#e5fad0;border-color:var(--green);background:#90c96138}
 .tool-server-form {display:grid;gap:.7em;padding:.8em 0}

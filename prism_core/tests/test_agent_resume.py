@@ -57,6 +57,11 @@ class _World:
         messages = [] if text is None else [{"role": "user", "content": text}]
         return self.agent.start_turn(session_id="s", project_key="p", messages=messages, workspace=str(self.ws), model_spec=dict(SPEC), **kwargs)
 
+    def ask(self, text: str, *replies: Any, **kwargs: Any) -> Any:
+        """One message, or none to go on, with what the model will say."""
+        self.model(*replies)
+        return self.turn(text or None, **kwargs)
+
     def cut(self, *replies: Any, **kwargs: Any) -> None:
         self.model(*replies, _PowerCut())
         with pytest.raises(_PowerCut):

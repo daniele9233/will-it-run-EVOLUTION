@@ -132,8 +132,8 @@ impl MemorySidecar {
         if let Some(env_db) = env::var_os("PRISM_MEMORY_DB").map(PathBuf::from) {
             return env_db;
         }
-        if let Ok(local_dir) = app.path().app_local_data_dir() {
-            let mem_dir = local_dir.join("memory");
+        if let Ok(data) = crate::history::data_dir(app) {
+            let mem_dir = data.join("memory");
             if fs::create_dir_all(&mem_dir).is_ok() {
                 return mem_dir.join("prism_memory.sqlite3");
             }
