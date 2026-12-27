@@ -1,13 +1,13 @@
 # Chat locale di Prism
 
-Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato al 25 dicembre 2026. Per il quadro completo vedi [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato al 27 dicembre 2026. Per il quadro completo vedi [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 | Componente | Responsabilità |
 | --- | --- |
 | React (`LocalChat.tsx`, `lib/chat.ts`) | Selezione del modello, conversazioni, allegati, invio e stop, testo in arrivo in diretta. |
-| Catalogo Rust (`chat/catalog.rs`) | Ricerca dei GGUF nella libreria e riconoscimento di visione, livelli e contesto massimo. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
-| Gestore Rust (`chat/runtime.rs`, `chat/window.rs`, `chat/mod.rs`) | Avvio su richiesta, scelta della finestra e dell'accelerazione, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (regolabile). |
-| Runtime | `llama-server`, `Strata` o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
+| Catalogo Rust (`chat/catalog.rs`) | Ricerca dei GGUF e dei pacchetti `.basalt` nella libreria e riconoscimento di visione (`mmproj`, header `BASALTMF`, `Vision.strata`), livelli e contesto massimo. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
+| Gestore Rust (`chat/runtime.rs`, `chat/window.rs`, `chat/mod.rs`) | Avvio su richiesta, scelta della finestra e dell'accelerazione, controllo readiness JSON `/health`, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (regolabile). |
+| Runtime | `llama-server` (`b13494`), `Basalt-RTX40` (`v0.3.19`), `Strata 0.2.44` (`nemochonk-0.1.96`) o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
 | Sidecar Python | Agente con strumenti, memoria automatica, mappa del codice, documenti, browser. |
 
 ## Due strade per una risposta

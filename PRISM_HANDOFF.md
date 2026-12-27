@@ -1,13 +1,14 @@
 # Prism — passaggio di consegne
 
-Aggiornato il 26 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
+Aggiornato il 27 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
 
-## Stato al 26 dicembre 2026
+## Stato al 27 dicembre 2026
 
-Versione attuale: **v0.9.0** ([note](docs/RELEASE_v0.9.0.md), [changelog](CHANGELOG.md)), nel ramo `fase-1-agente`: finestra di contesto automatica, MTP e le prime due fasi dell'agente. Su GitHub è pubblicata la v0.8.0. L'obiettivo è portare l'agente al livello di Claude Code e opencode.
+Versione attuale: **v0.9.1** ([note](docs/RELEASE_v0.9.1.md), [changelog](CHANGELOG.md)), sul ramo principale `main`: integrazione nativa **Basalt-RTX40 (`v0.3.19`)** + DFlash2 + Visione dinamica, **Strata Engine `0.2.44`** (`nemochonk-0.1.96`) + DMTP-5 + Visione CPU, aggiornamento `llama-server` a **`b13494` (CUDA 13)**, catalogo Muse Glimmer 1.5 Ora e schermata iniziale aggiornata. Su GitHub sono pubblicate le release fino a `v0.9.1`. L'obiettivo di roadmap resta portare l'agente al livello di Claude Code e opencode.
 
 | Area | Che cosa c'è adesso |
 | --- | --- |
+| Runtime e Visione | `llama-server b13494` (CUDA 13), **Basalt-RTX40 v0.3.19** (`.basalt`, DFlash2, `--kv int8`, `--ple-io direct` su NVMe / `ram --resident-experts` su HDD, `--vision dynamic`), **Strata 0.2.44** (`NemoChonk-Nano-95B` a 64K con `DMTP-5` e `Vision.strata` su CPU a 0 VRAM extra) e `qwen4_fast`. Tutti e 4 i modelli locali principali espongono la Visione nativa in Chat e Modelli. |
 | Memoria | Una sola, automatica, per progetto. Capisce i cambi di idea detti con parole proprie; una frase del modello non sostituisce mai una scelta della persona. Unico comando: **Elimina memoria**. |
 | Agente in ogni chat | Con un modello locale gli strumenti ci sono sempre, web e app compresi (`web.py`, `open_on_pc.py`). Il lavoro resta noto da un messaggio all'altro (`follow_up.py`, `agent_history`), gli output lunghi si possono riaprire (`long_output.py`) e le regole del progetto comprendono `CLAUDE.md` e le sottocartelle (`rules.py`). |
 | Permessi e domande | Un sì può valere per sempre per un solo comando, cartella o strumento, in un solo progetto (`permissions.py`, elenco in **Impostazioni**). I file fuori dal progetto si raggiungono con il consenso (`outside.py`). Il modello può fare domande a scelta (`asking.py`) e apre le guide dalla descrizione (`workspace_skills.py`). |
@@ -31,6 +32,17 @@ Versione attuale: **v0.9.0** ([note](docs/RELEASE_v0.9.0.md), [changelog](CHANGE
 L'installer creato in locale finisce in `release/installer/`, fuori dal repository; lo stesso file è nella release su GitHub.
 
 Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`, `desktop/src-tauri/tauri.conf.json`, `Cargo.toml` e `Cargo.lock`. Un test (`installer/tests/`) controlla che siano uguali fra loro e nei documenti.
+
+### Verifiche del 27 dicembre (v0.9.1)
+
+- **Test automatici:** **989 test Python**, **213 Vitest** e **45 Rust** superati; TypeScript ed ESLint senza errori.
+
+- **Benchmark A/B HA Incident (PG17 + Patroni + etcd + HAProxy + Keepalived, 7 bug, 12 punti):**
+  - `NemoChonk-Nano-95B IQ2_XS`: `llama.cpp b13494` (`24K`, `50,1 tok/s`, `37m 11s`, `12/12`) vs **Strata 0.2.44 + DMTP-5** (`64K`, `41,6` / picco `74,1 tok/s`, `0` compattazioni, **`13m 21s` — 2,78×**, **`12/12`**).
+  - `Qwen4-35B-A3B Q3_K_XXS`: `llama.cpp b13494` (`99K`, `118,3 tok/s`, `2m 21s`, `10/12`) vs **Basalt-RTX40 v0.3.19 + DFlash2** (`64K`, **`303,1` / picco `438,3 tok/s`**, **`49,2 s` — 2,87×**, `10/12`). Su NVMe `D:\` con `--ple-io direct`: pesi caricati in `7,5–7,8 s`, `-10,7 GiB` RAM, `236,7 tok/s` medi su 1.024 token.
+- **Visione dal vivo (RTX 4080 SUPER, screenshot reale UI Prism):**
+  - `Qwen4-35B-A3B.basalt` (`--vision dynamic`, `--ple-io direct`): pronto in `16,86 s`, risposta esatta 4/4 in **`1,06 s`** (`172 ms` encode, **`307,3 tok/s`**), VRAM pulita (`14,9 GiB` liberi).
+  - `NemoChonk-Nano-95B IQ2_XS` (`Strata 0.2.44` + `Vision.strata` su CPU): pronto in `25,09 s`, `images on`, risposta accurata in `12,95 s` (**`41,2 tok/s`**), VRAM pulita (`14,8 GiB` liberi).
 
 ### Verifiche del 25 dicembre
 
@@ -58,7 +70,7 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 - Lanciando 12 gruppi di test insieme, 2 volte su circa 140 Python si è interrotto alla chiusura (`0xc0000409`) con tutti i test già superati. Causa non trovata; non si ripete a comando.
 - `test_hot_swap_and_async_background_write_path` misura un tempo (meno di 50 ms) e può fallire quando il computer è carico; da solo passa.
 - L'installer non è firmato, quindi Windows avvisa al primo avvio.
-- `Strata` viene riconosciuto solo nelle cartelle `D:\Models` e `D:\Models-Runtime`. Altre ricerche (`qwen4_fast`, Sculta, Blender, modelli per la memoria, Three.js nel benchmark) tengono percorsi `D:\` come ultimo tentativo: da togliere per rispettare [`AGENTS.md`](AGENTS.md).
+- `Strata 0.2.44` e `Basalt-RTX40` sono rilevati via `PRISM_STRATA_RUNTIME_DIR` / `PRISM_BASALT_RUNTIME_DIR` con fallback su `D:\Models-Runtime\`. Altre ricerche (`qwen4_fast`, Sculta, Blender, modelli per la memoria, Three.js nel benchmark) tengono percorsi `D:\` come ultimo tentativo: da togliere per rispettare [`AGENTS.md`](AGENTS.md).
 - Dopo un riavvio Prism non può rileggere le immagini allegate prima, se non erano state copiate nel progetto. Modificare un messaggio non annulla i file già scritti: per quello c'è **Annulla le modifiche** sotto la risposta.
 - **Annulla le modifiche** non copre i file oltre 20 MB, né, per ciò che cambia un comando, i file oltre 1 MB o i progetti con più di 3.000 file.
 - Un archivio appena creato non ha ancora una copia di riserva: nasce al secondo avvio.
@@ -66,11 +78,10 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 
 ### Prossimi passi proposti
 
-1. Pubblicare la v0.9.0 su GitHub: tag, installer e `SHA256SUMS.txt`.
-2. Agente, fase 3: aiutanti con un contesto separato, uno alla volta, e controllo degli errori dopo ogni modifica.
-3. Provare l'installer su un PC senza nulla di installato.
-4. Firmare l'installer.
-5. Prima prova su un Mac.
+1. Agente, fase 3: aiutanti con un contesto separato, uno alla volta, e controllo degli errori dopo ogni modifica.
+2. Provare l'installer su un PC senza nulla di installato.
+3. Firmare l'installer.
+4. Prima prova su un Mac.
 
 ---
 

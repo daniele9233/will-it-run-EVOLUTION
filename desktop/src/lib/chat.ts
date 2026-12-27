@@ -51,7 +51,7 @@ import {
   type MemoryProject,
 } from "./memory";
 
-export type BackendId = "llama.cpp" | "strata" | "qwen4_fast" | "mlx" | "vllm" | "exllamav2" | "ollama" | "external";
+export type BackendId = "llama.cpp" | "strata" | "basalt" | "qwen4_fast" | "mlx" | "vllm" | "exllamav2" | "ollama" | "external";
 export const CONTEXT_SIZES = [8192, 16384, 32768, 65536, 131072] as const;
 /** Prism chooses the largest window that stays fast on this computer. */
 export const AUTO_CONTEXT = 0;
@@ -247,13 +247,14 @@ const backendKey = "prism.chat.backend";
 
 export const DEFAULT_BACKENDS: BackendInfo[] = [
   { id: "llama.cpp", label: "llama.cpp (GGUF)", available: true, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["gguf"] },
-  { id: "strata", label: "Strata Engine (Qwen4)", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["strata", "gguf"] },
+  { id: "strata", label: "Strata Engine 0.2.44", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["strata", "gguf"] },
+  { id: "basalt", label: "Basalt-RTX40 (CUDA)", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["basalt"] },
   { id: "qwen4_fast", label: "qwen4_fast (CUDA)", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["q4iq", "gguf"] },
   { id: "mlx", label: "MLX (Apple Silicon)", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["mlx", "safetensors"] },
   { id: "vllm", label: "vLLM (OpenAI API)", available: false, defaultUrl: "http://127.0.0.1:8000/v1", formats: ["safetensors", "gptq", "awq", "gguf"] },
   { id: "exllamav2", label: "ExLlamaV2 / TabbyAPI", available: false, defaultUrl: "http://127.0.0.1:5000/v1", formats: ["exl2", "safetensors"] },
   { id: "ollama", label: "Ollama (Local API)", available: false, defaultUrl: "http://127.0.0.1:11434/v1", formats: ["gguf", "ollama"] },
-  { id: "external", label: "OpenAI-compatible / Custom", available: true, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["gguf", "strata", "safetensors", "mlx", "exl2"] },
+  { id: "external", label: "OpenAI-compatible / Custom", available: true, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["gguf", "strata", "basalt", "safetensors", "mlx", "exl2"] },
 ];
 
 export function estimateTokens(text: string): number {
@@ -401,7 +402,7 @@ function loadNumber(key: string, fallback: number): number {
 function loadBackend(): BackendId {
   try {
     const value = localStorage.getItem(backendKey);
-    if (value === "llama.cpp" || value === "strata" || value === "qwen4_fast" || value === "mlx" || value === "vllm" || value === "exllamav2" || value === "ollama" || value === "external") {
+    if (value === "llama.cpp" || value === "strata" || value === "basalt" || value === "qwen4_fast" || value === "mlx" || value === "vllm" || value === "exllamav2" || value === "ollama" || value === "external") {
       return value;
     }
   } catch { /* ignore */ }
@@ -896,7 +897,7 @@ export function useChat(open: boolean) {
   const backends = catalog?.backends?.length ? catalog.backends : DEFAULT_BACKENDS;
   const sourceKey = (entry: Model) => JSON.stringify([catalog?.directory, entry.id, entry.size]);
   const external = !selectedCloudModel && model ? externalModels[sourceKey(model)] : undefined;
-  const managedEngine = model?.recommendedBackend === "strata" || model?.recommendedBackend === "qwen4_fast";
+  const managedEngine = model?.recommendedBackend === "strata" || model?.recommendedBackend === "basalt" || model?.recommendedBackend === "qwen4_fast";
   const runtimeReady = !!selectedCloudModel || !!external || (!model?.needsExternal && (!!catalog?.runtime || managedEngine));
   const visionFor = (entry: Model) => isCloudModelId(entry.id)
     ? entry.vision

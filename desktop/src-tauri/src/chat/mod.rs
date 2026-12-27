@@ -249,6 +249,12 @@ impl ChatEngine {
         let target_ctx = match engine_kind {
             catalog::LocalEngine::Qwen4Fast { .. } => resolved_launch.ctx_size.clamp(4096, 131_072),
             catalog::LocalEngine::Qwen4Strata { .. } => resolved_launch.ctx_size.clamp(8192, 131_072),
+            catalog::LocalEngine::NemoChonkStrata { .. } => {
+                if ctx_size == window::AUTO { 65_536 } else { resolved_launch.ctx_size.clamp(8192, 65_536) }
+            }
+            catalog::LocalEngine::BasaltRtx40 { .. } => {
+                if ctx_size == window::AUTO { 65_536 } else { resolved_launch.ctx_size.clamp(8192, 102_400) }
+            }
             catalog::LocalEngine::LlamaCpp => resolved_launch.ctx_size,
         };
         resolved_launch.ctx_size = target_ctx;
@@ -341,6 +347,34 @@ impl ChatEngine {
                 target_ctx,
                 resolved_launch.from_autotune,
             )?,
+            catalog::LocalEngine::NemoChonkStrata {
+                python, control_dir, engine_exe, model_path, tokenizer_dir, dmtp5_pack, vision_pack, served_model,
+            } => Runtime::spawn_strata_nemochonk(
+                model,
+                &python,
+                &control_dir,
+                &engine_exe,
+                &model_path,
+                &tokenizer_dir,
+                dmtp5_pack.as_deref(),
+                vision_pack.as_deref(),
+                &served_model,
+                target_ctx,
+                resolved_launch.from_autotune,
+            )?,
+            catalog::LocalEngine::BasaltRtx40 {
+                python, basalt_root, engine_exe, pack_path, ple_io_ram, has_vision,
+            } => Runtime::spawn_basalt(
+                model,
+                &python,
+                &basalt_root,
+                &engine_exe,
+                &pack_path,
+                ple_io_ram,
+                has_vision,
+                target_ctx,
+                resolved_launch.from_autotune,
+            )?,
             catalog::LocalEngine::Qwen4Fast { python, serve_py, models_dir, cwd, site_packages } => {
                 Runtime::spawn_qwen4_fast(
                     model,
@@ -387,7 +421,23 @@ impl ChatEngine {
                 req = req.bearer_auth(&endpoint.token);
             }
             let health = req.send().await;
-            if health.is_ok_and(|response| response.status().is_success()) {
+            let mut is_ready = false;
+            if let Ok(response) = health {
+                if response.status().is_success() {
+                    let body = response.json::<serde_json::Value>().await.ok();
+                    let still_loading = body.as_ref().and_then(|v| v.get("loading")).and_then(|v| v.as_bool()) == Some(true);
+                    let explicitly_unloaded = body.as_ref().and_then(|v| v.get("loaded")).and_then(|v| v.as_bool()) == Some(false);
+                    if explicitly_unloaded {
+                        if let Some(err) = body.as_ref().and_then(|v| v.get("error")).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            self.unload_runtime().await;
+                            return Err(format!("Local model server failed to load: {err}"));
+                        }
+                    } else if !still_loading {
+                        is_ready = true;
+                    }
+                }
+            }
+            if is_ready {
                 let actual = self.query_actual_ctx(&endpoint).await;
                 if let Some(tried) = speeding_up.take() {
                     if !window::speed_up_pays(&resolved_launch, actual, catalog::nvidia_free_vram_mib()) {
@@ -624,7 +674,10 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
         (Some(resolved), proj)
     };
     let uses_vision = request.messages.iter().any(|message| !message.images.is_empty());
-    let vision = request.external.as_ref().map_or_else(|| projector.is_some(), |external| external.vision);
+    let vision = request.external.as_ref().map_or_else(
+        || model_path.as_deref().is_some_and(catalog::supports_vision),
+        |external| external.vision,
+    );
     if uses_vision && !vision { return Err("vision_required".into()); }
     if let Some(ref resolved) = model_path {
         if catalog::needs_external(resolved) { return Err("model_needs_external".into()); }
@@ -1152,7 +1205,7 @@ async fn ensure_runtime_with_config(
     let (pid, actual_vision, autotune_active, launch_summary) = {
         let slot = engine.server.lock().unwrap();
         let pid = slot.as_ref().and_then(|s| s.child.id());
-        let vis = slot.as_ref().is_some_and(|s| s.projector.is_some());
+        let vis = slot.as_ref().is_some_and(|s| s.vision_capable);
         let at = slot.as_ref().is_some_and(|s| s.launch_config.from_autotune);
         let summary = slot.as_ref().map(|s| s.launch_config.summary());
         (pid, vis, at, summary)

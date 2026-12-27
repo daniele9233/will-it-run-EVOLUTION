@@ -6,25 +6,24 @@
 [![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#architettura-ad-alto-livello)
 [![Memory](https://img.shields.io/badge/Memory-automatica%2C%20locale-111111?style=flat-square)](#2-memoria-automatica-dei-progetti)
 [![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
-[![Version](https://img.shields.io/badge/Release-v0.9.0-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.9.0)
+[![Version](https://img.shields.io/badge/Release-v0.9.1-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.9.1)
 
 ---
 
-## Versione 0.9.0
+## Versione 0.9.1
 
-![Prism v0.9.0](assets/prism-v0.9.0.svg)
+![Prism v0.9.1](assets/prism-v0.9.1.svg)
 
-- **Un agente in ogni chat:** con un modello locale gli strumenti ci sono sempre, senza scegliere una cartella. Cerca e legge sul web, apre app, siti e documenti, scrive file, esegue comandi.
-- **Ricorda il lavoro, non solo le parole:** al messaggio dopo ha ancora davanti file letti, comandi e risultati, anche dopo aver riaperto l'app.
-- **Permessi che si ricordano:** un sì può valere per sempre per un solo comando, cartella o strumento di quel progetto. L'elenco è in **Impostazioni**.
-- **File fuori dal progetto con il tuo consenso:** «nei miei Documenti c'è…» ora funziona.
-- **Domande a scelta:** quando la decisione è tua, il modello ti mostra le risposte possibili.
-- **Regole e guide del progetto:** legge `AGENTS.md`, `CLAUDE.md` e apre da solo le guide `SKILL.md` che servono.
-- **Finestra di contesto automatica e MTP:** la più grande che resta veloce. Un 27B su 16 GiB passa da 11 a 80–88 token al secondo con l'impostazione di partenza.
+- **Basalt-RTX40 (`v0.3.19`) + DFlash2 + Visione dinamica:** supporto nativo ai pacchetti `.basalt` in Chat e Modelli con rilevamento binario `BASALTMF`, `--ple-io direct` su NVMe (`7,5 s` load, `-10,7 GiB` RAM) e `--vision dynamic` (**303–438 tok/s**, **2,87× più veloce** su task agentici rispetto a `llama.cpp`).
+- **Strata Engine `0.2.44` (`nemochonk-0.1.96`) + DMTP-5 + Visione CPU:** routing automatico per `NemoChonk-Nano-95B-A7B` a **64K** di contesto (**2,78× più veloce** su task HA rispetto a `llama.cpp`, `12/12` senza compattazioni) e visione nativa su CPU a **0 MB di VRAM extra**.
+- **`llama-server b13494` (CUDA 13):** runtime predefinito aggiornato nell'installer Windows, con supporto a Muse Glimmer 1.5 Ora (`3.1bpw`), Meta DFlash e MTP.
+- **Intro avvio personalizzata (`Boot.tsx`):** animazione autoregressiva W3 Argmax con il motto `"LUNGA VITA AGLI AUDACI / RIBELLI E SOGNATORI"` a cadenza più leggibile (`-20%`).
 
-Tutti i dettagli sono nelle [note della v0.9.0](docs/RELEASE_v0.9.0.md) e nel [changelog](CHANGELOG.md).
+Tutti i dettagli e i benchmark misurati sono nelle [note della v0.9.1](docs/RELEASE_v0.9.1.md) e nel [changelog](CHANGELOG.md).
 
 ### Versioni precedenti
+
+- **0.9.0:** agente in ogni chat, lavoro ricordato, permessi ricordati, file fuori dal progetto, domande a scelta, finestra di contesto automatica e MTP ([note](docs/RELEASE_v0.9.0.md)).
 
 - **0.8.0:** affidabilità, piano prima del lavoro, modifiche annullabili, documenti, una sola memoria automatica, installer Windows ([note](docs/RELEASE_v0.8.0.md)).
 - **0.7.2:** Computer Use e Blender sempre attivi, Qwen4 Vision, pannelli ridimensionabili ([note](docs/RELEASE_v0.7.2.md)).
@@ -38,7 +37,7 @@ Tutti i dettagli sono nelle [note della v0.9.0](docs/RELEASE_v0.9.0.md) e nel [c
 **kikkoderiso (`will-it-run-EVOLUTION`)** è l'evoluzione architetturale completa di [**will-it-run**](https://github.com/daniele9233/will-it-run) (v0.4.23): trasforma uno strumento diagnostico hardware/modelli in un **ambiente desktop autonomo e All-in-One** per eseguire, misurare, orchestrare e visualizzare LLM locali senza dover installare né configurare server esterni o software di terze parti.
 
 ### Principi fondanti
-1. **Zero dipendenza da LM Studio (non negoziabile):** i modelli vengono cercati, scaricati direttamente nella libreria locale di kikkoderiso e caricati dai suoi runtime nativi gestiti (`llama.cpp`, `Strata`, `qwen4_fast`, con astrazione predisposta per Metal/MLX su macOS Apple Silicon).
+1. **Zero dipendenza da LM Studio (non negoziabile):** i modelli vengono cercati, scaricati direttamente nella libreria locale di kikkoderiso e caricati dai suoi runtime nativi gestiti (`llama.cpp`, `Basalt-RTX40`, `Strata 0.2.44`, `qwen4_fast`, con astrazione predisposta per Metal/MLX su macOS Apple Silicon).
 2. **Metriche reali e igiene VRAM assoluta:** i modelli installati mostrano esclusivamente velocità `tok/s` **realmente misurate** (persistite in SQLite `model_benchmarks` o misurate dal decode live). Ogni benchmark o cambio modello svuota automaticamente la VRAM (`chat_unload` in `finally`), azzerando i processi `llama-server` orfani.
 3. **Memoria automatica dei progetti:** Prism ricorda da solo obiettivi, regole e decisioni di ogni progetto e li ritrova in qualsiasi chat aperta su quella cartella. Non c'è nulla da scegliere o impostare; l'unico comando è **Elimina memoria**, progetto per progetto. Conosce anche il codice: una mappa di file, funzioni e collegamenti che si aggiorna da sola. Tutto resta sul computer, con **0 MB di VRAM**.
 4. **Local-First & Privacy-by-Design:** un unico sidecar loopback autenticato per avvio (nessun bearer token esposto al frontend JS), CSP rigorosa, vault chiavi cloud cifrato con **Windows DPAPI** (predisposto per macOS Keychain) e confinamento del workspace su tutti i tool agentici.
@@ -57,7 +56,7 @@ flowchart TB
     end
 
     subgraph Rust["Host Nativo · Tauri 2 + Rust (41 Comandi IPC)"]
-        Runtime["ChatEngine & Runtime Manager\nllama-server · Strata · qwen4_fast · Draft DFlash · Watchdog Auto-Unload VRAM"]
+        Runtime["ChatEngine & Runtime Manager\nllama-server b13494 · Basalt-RTX40 · Strata 0.2.44 · qwen4_fast · Draft DFlash/DMTP · Watchdog VRAM"]
         NativeTools["Toolkit Nativo\nPDF 1.4 multipagina · Drag&Drop Universale · Python 1-clic · Computer Use 2.0 (UIA/AX) · GitHub CLI · Blender MCP"]
         Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
     end
@@ -83,7 +82,7 @@ Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 ## Cosa c'è dentro — Tutte le Funzionalità
 
 ### 1. Interfaccia Desktop, Schermata Iniziale e 15 Sezioni
-- **Intro Avvio Monocromatica (`Boot.tsx`):** pipeline autoregressiva completa (`01 / TOKEN` + `ID` + `02 / VECTOR [d=6]` → `03 / TRANSFORMER BACKBONE L01..L16` → `04 / NEXT TOKEN SOFTMAX`) con **W3 · Logit Probability Slot-Lock (Campionamento Argmax)** che genera dal vivo `KIKKODERISO` lettera per lettera, tasto manuale `ENTRA` (nessun timer automatico) e icona **Home** fissa in basso a sinistra nell'app per riaprirla in ogni momento.
+- **Intro Avvio Monocromatica (`Boot.tsx`):** pipeline autoregressiva completa (`01 / TOKEN` + `ID` + `02 / VECTOR [d=6]` → `03 / TRANSFORMER BACKBONE L01..L16` → `04 / NEXT TOKEN SOFTMAX`) con **W3 · Logit Probability Slot-Lock (Campionamento Argmax)** che genera dal vivo `"LUNGA VITA AGLI AUDACI / RIBELLI E SOGNATORI"` lettera per lettera, tasto manuale `ENTRA` (nessun timer automatico) e icona **Home** fissa in basso a sinistra nell'app per riaprirla in ogni momento.
 - **Home (`Backbone 3D`):** visualizzatore Three.js a 40 layer (30 GDN · 10 QSA) guidato in tempo reale dai token, entropia e `top_logprobs` del modello attivo, con chat integrata.
 - **LLM (`Dentro un LLM`):** laboratorio interattivo tokenizzazione, vettori, probabilità e sampling live.
 - **Grafo:** la mappa del progetto, disegnata da Prism senza richieste: file e cartelle del codice, chi usa che cosa, e le cose decise in chat. Si accendono i punti usati nell'ultima risposta; di ogni file si leggono percorso, funzioni e collegamenti.
@@ -196,7 +195,7 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 | Area | Will It Run v0.4.23 | kikkoderiso (`will-it-run-EVOLUTION`) |
 | :--- | :--- | :--- |
 | **Dipendenza LM Studio** | Presente per inferenza/catalogo | **Zero (rimossa al 100%)** — libreria e runtime gestiti nativamente |
-| **Runtime Locali** | Singolo backend | **`llama.cpp` + `Strata` + `qwen4_fast`** + multi-backend (`MLX`, `vLLM`, `Ollama`, `OpenAI-compatible`) |
+| **Runtime Locali** | Singolo backend | **`llama.cpp b13494` + `Basalt-RTX40` + `Strata 0.2.44` + `qwen4_fast`** + multi-backend (`MLX`, `vLLM`, `Ollama`, `OpenAI-compatible`) |
 | **Benchmark & Arena** | Test separati e basici | **Monster Benchmark Suite unificata** (8 pilastri, 32 task con seed, **Blender 3D 3-viste**, **Three.js 60 FPS live**, UI Grounding, McNemar/Holm, Classifica automatica, export nativo HTML/MD/CSV/JSON) |
 | **Memoria Persistente** | Episodica base | **Automatica**: una per progetto, senza impostazioni, con mappa del codice e 0 MB di VRAM |
 | **Velocità `tok/s` Modelli Installati** | Stime statiche | **Solo misure reali** persistite in SQLite + `Misura installati` con auto-unload VRAM |
@@ -209,7 +208,7 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 
 ### Windows, pronta all'uso
 
-Dalla pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/latest) scarica `KikkoderisoPrism_0.9.0_x64-setup.exe`, aprilo e poi scarica un modello dalla pagina **Modelli**. Non servono diritti di amministratore, Python o altri programmi. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio. `SHA256SUMS.txt` serve a controllare il file scaricato.
+Dalla pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/latest) scarica `KikkoderisoPrism_0.9.1_x64-setup.exe`, aprilo e poi scarica un modello dalla pagina **Modelli**. Non servono diritti di amministratore, Python o altri programmi. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio. `SHA256SUMS.txt` serve a controllare il file scaricato.
 
 Chat, memoria, chiavi e modelli stanno fuori dalla cartella del programma: aggiornare o disinstallare non li tocca, a meno che nel programma di disinstallazione non si scelga di eliminarli.
 
@@ -276,13 +275,13 @@ Crea in `release/installer/` un unico `-setup.exe` che si installa senza diritti
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (988 test su 53 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
+# Suite completa Python (989 test su 53 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Monster Benchmark Suite v2.0, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v
 
 # Suite completa Frontend (213 test su 20 file: agente, permessi, lavoro ricordato, chat, attività, ripetizioni, errori, pdf, memoria, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
-# Test nativi Rust (44 test: strumenti di Visual Studio e Rust richiesti)
+# Test nativi Rust (45 test: strumenti di Visual Studio e Rust richiesti)
 cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 # Benchmark della memoria su 65 turni: il motore di Prism (hybrid_bc) contro i tre più semplici
@@ -309,7 +308,7 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 - [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Come funziona dentro la memoria automatica.
 - [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **130 endpoint REST** loopback e dei **41 comandi Tauri IPC**.
 - [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
-- [`docs/RELEASE_v0.9.0.md`](docs/RELEASE_v0.9.0.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.9.0 e cronologia di tutte le versioni.
+- [`docs/RELEASE_v0.9.1.md`](docs/RELEASE_v0.9.1.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.9.1 e cronologia di tutte le versioni.
 - [`CHAT_ARCHITECTURE.md`](CHAT_ARCHITECTURE.md) — Come la chat trova modelli e runtime e prepara il contesto.
 - [`PRISM_HANDOFF.md`](PRISM_HANDOFF.md) — Stato del progetto, verifiche dal vivo e limiti noti.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.

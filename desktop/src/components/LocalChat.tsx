@@ -94,7 +94,7 @@ function ChatRuntime({ chat }: { chat: LocalChatState }) {
       {chat.external ? <div className="chat-source-select">
         <p className="chat-path" title={chat.external.url}>{chat.external.model} · {chat.external.url}</p>
         <button type="button" disabled={busy} onClick={() => chat.bindRuntime()}><Unlink2/>{t("Disconnect")}</button>
-      </div> : ((chat.backend !== "llama.cpp" && chat.backend !== "strata" && chat.backend !== "qwen4_fast") || chat.model?.needsExternal) && <>
+      </div> : ((chat.backend !== "llama.cpp" && chat.backend !== "strata" && chat.backend !== "basalt" && chat.backend !== "qwen4_fast") || chat.model?.needsExternal) && <>
         <form onSubmit={event => { event.preventDefault(); void listModels(); }}>
           <input aria-label={t("Local OpenAI-compatible server")} disabled={busy} value={url}
             placeholder={selectedBackend.defaultUrl} onChange={event => { setUrl(event.target.value); setOptions([]); setError(""); }}/>

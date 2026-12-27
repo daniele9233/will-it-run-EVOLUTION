@@ -303,9 +303,11 @@ fn command_on_path(bin: &str) -> bool {
 
 pub fn detect_backends(app: &AppHandle) -> Vec<BackendInfo> {
     let llama_ok = runtime(app).is_some() || command_on_path("llama-server");
-    let strata_ok = cfg!(windows)
+    let strata_legacy_ok = cfg!(windows)
         && Path::new(r"D:\Models-Runtime\Qwen4-Strata-512K").is_dir()
         && Path::new(r"D:\Models\Qwen4-Strata-512K\Qwen4-35B-A3B-Compact.strata").is_file();
+    let strata_ok = find_nemochonk_strata_runtime().is_some() || strata_legacy_ok;
+    let basalt_ok = find_basalt_runtime().is_some();
     let qwen4_fast_ok = cfg!(windows)
         && Path::new(r"D:\Models\qwen4_fast\src\qwen4_fast_iq.exe").is_file()
         && Path::new(r"D:\Models\qwen4_fast\src\tools\serve.py").is_file();
@@ -323,10 +325,17 @@ pub fn detect_backends(app: &AppHandle) -> Vec<BackendInfo> {
         },
         BackendInfo {
             id: "strata".into(),
-            label: "Strata Engine (Qwen4)".into(),
+            label: "Strata Engine 0.2.44".into(),
             available: strata_ok,
             default_url: "http://127.0.0.1:8080/v1".into(),
             formats: vec!["strata".into(), "gguf".into()],
+        },
+        BackendInfo {
+            id: "basalt".into(),
+            label: "Basalt-RTX40 (CUDA)".into(),
+            available: basalt_ok,
+            default_url: "http://127.0.0.1:8080/v1".into(),
+            formats: vec!["basalt".into()],
         },
         BackendInfo {
             id: "qwen4_fast".into(),
@@ -368,7 +377,7 @@ pub fn detect_backends(app: &AppHandle) -> Vec<BackendInfo> {
             label: "OpenAI-compatible / Custom".into(),
             available: true,
             default_url: "http://127.0.0.1:8080/v1".into(),
-            formats: vec!["gguf".into(), "strata".into(), "safetensors".into(), "mlx".into(), "exl2".into()],
+            formats: vec!["gguf".into(), "strata".into(), "basalt".into(), "safetensors".into(), "mlx".into(), "exl2".into()],
         },
     ]
 }
@@ -377,6 +386,15 @@ fn is_model(path: &Path) -> bool {
     let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { return false };
     let name = name.to_ascii_lowercase();
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    if extension.eq_ignore_ascii_case("basalt") {
+        // Multi-part Basalt packs are named `NAME-01.basalt`, `NAME-02.basalt`; only part 1 is runnable.
+        if let Some((_, tail)) = name.rsplit_once('-') {
+            if tail.len() == 2 && tail.bytes().all(|c| c.is_ascii_digit()) {
+                return tail == "01";
+            }
+        }
+        return true;
+    }
     if !extension.eq_ignore_ascii_case("gguf")
         || name.contains("mmproj") || name.contains("-draft-") || name.ends_with("-draft")
         || ["dflash-", "dspark-", "mtp-"].iter().any(|aux| name.starts_with(aux)) || name.ends_with("-lora") {
@@ -626,6 +644,24 @@ pub enum LocalEngine {
         dflash2_pack: Option<PathBuf>,
         dflash2_vocab: Option<PathBuf>,
     },
+    NemoChonkStrata {
+        python: PathBuf,
+        control_dir: PathBuf,
+        engine_exe: PathBuf,
+        model_path: PathBuf,
+        tokenizer_dir: PathBuf,
+        dmtp5_pack: Option<PathBuf>,
+        vision_pack: Option<PathBuf>,
+        served_model: String,
+    },
+    BasaltRtx40 {
+        python: PathBuf,
+        basalt_root: PathBuf,
+        engine_exe: PathBuf,
+        pack_path: PathBuf,
+        ple_io_ram: bool,
+        has_vision: bool,
+    },
     Qwen4Fast {
         python: PathBuf,
         serve_py: PathBuf,
@@ -799,14 +835,214 @@ fn find_qwen4_fast_bundle(ngram_gguf: &Path) -> Option<LocalEngine> {
     })
 }
 
+fn strata_nemochonk_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(p) = env::var_os("PRISM_STRATA_RUNTIME_DIR").map(PathBuf::from) {
+        roots.push(p);
+    }
+    if cfg!(windows) {
+        roots.push(PathBuf::from(r"D:\Models-Runtime\Strata-0.2.44"));
+        roots.push(PathBuf::from(r"D:\Models-Runtime\Strata"));
+    }
+    roots
+}
+
+fn find_nemochonk_strata_runtime() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    let py_rel = if cfg!(windows) { Path::new("python").join("python.exe") } else { Path::new("python").join("bin").join("python3") };
+    let exe_name = if cfg!(windows) { "strata-nemochonk.exe" } else { "strata-nemochonk" };
+    for root in strata_nemochonk_roots() {
+        if !root.is_dir() { continue; }
+        let Some(control_dir) = pick_latest_dir(&root, "control-", |d| {
+            d.join(&py_rel).is_file() && d.join("serve").join("server.py").is_file()
+        }) else { continue };
+        let Some(engine_dir) = pick_latest_dir(&root, "nemochonk-", |d| {
+            d.join(exe_name).is_file()
+        }) else { continue };
+        return Some((root, control_dir.join(&py_rel), control_dir, engine_dir.join(exe_name)));
+    }
+    None
+}
+
+fn nemochonk_served_model_id(fname_low: &str) -> String {
+    if fname_low.contains("iq3_s") { "nemochonk-gsq-rco-iq3_s".into() }
+    else if fname_low.contains("iq3_xxs") { "nemochonk-gsq-rco-iq3_xxs".into() }
+    else if fname_low.contains("iq2_s") { "nemochonk-gsq-rco-iq2_s".into() }
+    else if fname_low.contains("iq2_xs") { "nemochonk-gsq-rco-iq2_xs".into() }
+    else if fname_low.contains("iq2_xxs") { "nemochonk-gsq-rco-iq2_xxs".into() }
+    else { "nemochonk-nano-95b-a7b".into() }
+}
+
+fn find_nemochonk_strata_bundle(model: &Path) -> Option<LocalEngine> {
+    let fname = model.file_name()?.to_str()?.to_ascii_lowercase();
+    if !fname.contains("nemochonk")
+        || fname.starts_with("mtp-")
+        || fname.starts_with("mmproj-")
+        || fname.contains("dmtp5")
+        || fname.contains("vision")
+    {
+        return None;
+    }
+    let ext = model.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    if !ext.eq_ignore_ascii_case("gguf") && !ext.eq_ignore_ascii_case("strata") {
+        return None;
+    }
+    let (runtime_root, python, control_dir, engine_exe) = find_nemochonk_strata_runtime()?;
+    let tok_candidates = [
+        model.parent().map(|p| p.join("tokenizer")),
+        Some(runtime_root.join("nemochonk-assets").join("tokenizer")),
+        Some(runtime_root.join("tokenizer")),
+    ];
+    let tokenizer_dir = tok_candidates.into_iter().flatten().find(|d| {
+        d.join("tekken.json").is_file() && d.join("tokenizer.json").is_file()
+    })?;
+    let dmtp_candidates = [
+        model.parent().map(|p| p.join("NemoChonk-Nano-95B-A7B-DMTP5.strata")),
+        Some(runtime_root.join("nemochonk-assets").join("NemoChonk-Nano-95B-A7B-DMTP5.strata")),
+        Some(runtime_root.join("NemoChonk-Nano-95B-A7B-DMTP5.strata")),
+    ];
+    let dmtp5_pack = dmtp_candidates.into_iter().flatten().find(|p| p.is_file());
+    let vision_candidates = [
+        model.parent().map(|p| p.join("NemoChonk-Nano-95B-A7B-Vision.strata")),
+        Some(runtime_root.join("nemochonk-assets").join("NemoChonk-Nano-95B-A7B-Vision.strata")),
+        Some(runtime_root.join("NemoChonk-Nano-95B-A7B-Vision.strata")),
+    ];
+    let vision_pack = vision_candidates.into_iter().flatten().find(|p| p.is_file());
+    Some(LocalEngine::NemoChonkStrata {
+        python,
+        control_dir,
+        engine_exe,
+        model_path: model.to_path_buf(),
+        tokenizer_dir,
+        dmtp5_pack,
+        vision_pack,
+        served_model: nemochonk_served_model_id(&fname),
+    })
+}
+
+fn basalt_has_vision(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else { return false };
+    let mut buf = Vec::with_capacity(65536);
+    if file.take(65536).read_to_end(&mut buf).is_err() || buf.len() < 64 || &buf[0..8] != b"BASALTMF" {
+        return false;
+    }
+    let n_sections = u32::from_le_bytes(buf[12..16].try_into().unwrap_or([0; 4])) as usize;
+    let max_entries = ((buf.len().saturating_sub(64)) / 128).min(n_sections).min(511);
+    for i in 0..max_entries {
+        let base = 64 + i * 128;
+        let raw_name = &buf[base..base + 64];
+        let end = raw_name.iter().position(|&b| b == 0).unwrap_or(64);
+        if let Ok(name) = std::str::from_utf8(&raw_name[..end]) {
+            let low = name.to_ascii_lowercase();
+            if low == "vision" || low.starts_with("vision.") || low.starts_with("vision/") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_basalt_runtime() -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let exe_name = if cfg!(windows) { "basalt.exe" } else { "basalt" };
+    let mut base_roots = Vec::new();
+    if let Some(p) = env::var_os("PRISM_BASALT_RUNTIME_DIR").map(PathBuf::from) {
+        base_roots.push(p);
+    }
+    if cfg!(windows) {
+        base_roots.push(PathBuf::from(r"D:\Models-Runtime\Basalt-RTX40"));
+    }
+    let mut basalt_root: Option<PathBuf> = None;
+    for base in base_roots {
+        if base.join("bin").join(exe_name).is_file() && base.join("serve").join("server.py").is_file() {
+            basalt_root = Some(base);
+            break;
+        }
+        if let Some(sub) = pick_latest_dir(&base, "basalt-rtx40-", |d| {
+            d.join("bin").join(exe_name).is_file() && d.join("serve").join("server.py").is_file()
+        }) {
+            basalt_root = Some(sub);
+            break;
+        }
+    }
+    let root = basalt_root?;
+    let engine_exe = root.join("bin").join(exe_name);
+    let venv_py = if cfg!(windows) {
+        root.join(".venv").join("Scripts").join("python.exe")
+    } else {
+        root.join(".venv").join("bin").join("python3")
+    };
+    let python = if venv_py.is_file() && venv_python_accessible(&root.join(".venv")) {
+        venv_py
+    } else if let Some((_, strata_py, _, _)) = find_nemochonk_strata_runtime() {
+        strata_py
+    } else if let Some(managed) = prism_managed_python() {
+        managed
+    } else {
+        return None;
+    };
+    Some((python, root, engine_exe))
+}
+
+fn basalt_prefers_ram_ple(pack: &Path) -> bool {
+    if let Some(val) = env::var_os("PRISM_BASALT_PLE_IO").and_then(|v| v.into_string().ok()) {
+        let low = val.trim().to_ascii_lowercase();
+        if low == "ram" { return true; }
+        if low == "direct" { return false; }
+    }
+    // Keep `--ple-io direct` on fast NVMe volumes (C:/D:) so Qwen4 uses 0 GiB extra RAM for PLE;
+    // fall back to `--ple-io ram` on secondary mechanical drives (e.g. F:\).
+    #[cfg(windows)]
+    {
+        let s = pack.to_string_lossy().to_ascii_uppercase();
+        let trimmed = s.trim_start_matches(r"\\?\");
+        if let Some(drive) = trimmed.chars().next() {
+            if trimmed.get(1..2) == Some(":") && drive != 'C' && drive != 'D' {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_basalt_bundle(model: &Path) -> Option<LocalEngine> {
+    let ext = model.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    if !ext.eq_ignore_ascii_case("basalt") {
+        return None;
+    }
+    let (python, basalt_root, engine_exe) = find_basalt_runtime()?;
+    Some(LocalEngine::BasaltRtx40 {
+        python,
+        basalt_root,
+        engine_exe,
+        pack_path: model.to_path_buf(),
+        ple_io_ram: basalt_prefers_ram_ple(model),
+        has_vision: basalt_has_vision(model),
+    })
+}
+
+pub fn supports_vision(model: &Path) -> bool {
+    match resolve_engine(model) {
+        Some(LocalEngine::BasaltRtx40 { has_vision, .. }) => has_vision,
+        Some(LocalEngine::NemoChonkStrata { vision_pack, .. }) => vision_pack.is_some(),
+        _ => projector(model).is_some(),
+    }
+}
+
 pub fn resolve_engine(model: &Path) -> Option<LocalEngine> {
+    if let Some(basalt) = find_basalt_bundle(model) {
+        return Some(basalt);
+    }
+    if let Some(nemochonk) = find_nemochonk_strata_bundle(model) {
+        return Some(nemochonk);
+    }
     if let Some(fast) = find_qwen4_fast_bundle(model) {
         return Some(fast);
     }
     if let Some(strata) = find_strata_bundle(model) {
         return Some(strata);
     }
-    if !read_gguf_meta(model).needs_external {
+    if model.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+        && !read_gguf_meta(model).needs_external
+    {
         return Some(LocalEngine::LlamaCpp);
     }
     None
@@ -866,7 +1102,7 @@ fn scan_library(root: &Path) -> Result<Vec<Model>, String> {
                         let projector_size = projector.as_ref().and_then(|file| file.metadata().ok()).map_or(0, |info| info.len());
                         let meta = read_gguf_meta(&path);
                         let engine = resolve_engine(&path);
-                        let (needs_ext, format, recommended_backend, architecture, layers, max_context) = match engine {
+                        let (needs_ext, format, recommended_backend, architecture, layers, max_context, has_vision, extra_proj_size) = match engine {
                             Some(LocalEngine::Qwen4Strata { .. }) => (
                                 false,
                                 "strata".to_owned(),
@@ -874,7 +1110,37 @@ fn scan_library(root: &Path) -> Result<Vec<Model>, String> {
                                 Some("qwen4_strata".to_owned()),
                                 Some(40),
                                 Some(131_072),
+                                projector.is_some(),
+                                projector_size,
                             ),
+                            Some(LocalEngine::NemoChonkStrata { vision_pack, .. }) => {
+                                let vp_size = vision_pack.as_ref().and_then(|p| p.metadata().ok()).map_or(0, |m| m.len());
+                                (
+                                    false,
+                                    "strata".to_owned(),
+                                    "strata".to_owned(),
+                                    meta.architecture.or_else(|| Some("nemochonk".to_owned())),
+                                    meta.layers.or(Some(72)),
+                                    Some(65_536),
+                                    vision_pack.is_some(),
+                                    vp_size,
+                                )
+                            }
+                            Some(LocalEngine::BasaltRtx40 { has_vision, .. }) => {
+                                let low = name.to_ascii_lowercase();
+                                let arch = if low.contains("qwen4") { "qwen4exp" } else { "basalt" };
+                                let n_layers = if low.contains("qwen4") { Some(40) } else { None };
+                                (
+                                    false,
+                                    "basalt".to_owned(),
+                                    "basalt".to_owned(),
+                                    Some(arch.to_owned()),
+                                    n_layers,
+                                    Some(131_072),
+                                    has_vision,
+                                    0,
+                                )
+                            }
                             Some(LocalEngine::Qwen4Fast { .. }) => (
                                 false,
                                 "q4iq".to_owned(),
@@ -882,6 +1148,8 @@ fn scan_library(root: &Path) -> Result<Vec<Model>, String> {
                                 Some("qwen4_fast".to_owned()),
                                 Some(40),
                                 Some(131_072),
+                                projector.is_some(),
+                                projector_size,
                             ),
                             Some(LocalEngine::LlamaCpp) => (
                                 false,
@@ -890,19 +1158,32 @@ fn scan_library(root: &Path) -> Result<Vec<Model>, String> {
                                 meta.architecture,
                                 meta.layers,
                                 meta.max_context,
+                                projector.is_some(),
+                                projector_size,
                             ),
-                            None => (
-                                true,
-                                if meta.architecture.as_deref() == Some("strata-ple") { "strata".to_owned() } else { "gguf".to_owned() },
-                                "external".to_owned(),
-                                meta.architecture,
-                                meta.layers,
-                                meta.max_context,
-                            ),
+                            None => {
+                                let is_basalt = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("basalt"));
+                                (
+                                    true,
+                                    if is_basalt {
+                                        "basalt".to_owned()
+                                    } else if meta.architecture.as_deref() == Some("strata-ple") {
+                                        "strata".to_owned()
+                                    } else {
+                                        "gguf".to_owned()
+                                    },
+                                    "external".to_owned(),
+                                    meta.architecture,
+                                    meta.layers,
+                                    meta.max_context,
+                                    if is_basalt { basalt_has_vision(&path) } else { projector.is_some() },
+                                    projector_size,
+                                )
+                            }
                         };
                         models.push(Model {
-                            id: id.into(), name: name.into(), size: info.len(), vision: projector.is_some(),
-                            projector_size, needs_external: needs_ext, format, recommended_backend,
+                            id: id.into(), name: name.into(), size: info.len(), vision: has_vision,
+                            projector_size: extra_proj_size, needs_external: needs_ext, format, recommended_backend,
                             architecture, layers, max_context,
                         });
                     }
@@ -1027,6 +1308,33 @@ mod tests {
         assert!(!is_model(Path::new("mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf")));
         assert!(!is_model(Path::new("dspark-Inkling-2-Mini-Q8_0.gguf")));
         assert!(is_model(Path::new("Qwen3.8-27B-GSQ-RCO-IQ3_S-MTP.gguf")));
+        assert!(is_model(Path::new("Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS.basalt")));
+        assert!(is_model(Path::new("DeepSeek-V4.1-Flash-1214-01.basalt")));
+        assert!(!is_model(Path::new("DeepSeek-V4.1-Flash-1214-02.basalt")));
+    }
+
+    #[test]
+    fn basalt_header_detects_vision_section() {
+        let root = env::temp_dir().join(format!("prism-basalt-test-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let make_pack = |name: &str, sections: &[&str]| {
+            let mut buf = vec![0u8; 64 + sections.len() * 128];
+            buf[0..8].copy_from_slice(b"BASALTMF");
+            buf[8..12].copy_from_slice(&2u32.to_le_bytes());
+            buf[12..16].copy_from_slice(&(sections.len() as u32).to_le_bytes());
+            for (i, sec) in sections.iter().enumerate() {
+                let start = 64 + i * 128;
+                buf[start..start + sec.len()].copy_from_slice(sec.as_bytes());
+            }
+            let p = root.join(name);
+            fs::write(&p, &buf).unwrap();
+            p
+        };
+        let text_only = make_pack("text.basalt", &["dense", "experts", "gguf"]);
+        let with_vision = make_pack("vis.basalt", &["dense", "experts", "vision", "gguf"]);
+        assert!(!basalt_has_vision(&text_only));
+        assert!(basalt_has_vision(&with_vision));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

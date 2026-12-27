@@ -14,8 +14,10 @@ describe("local agent settings", () => {
 
   it("does not promise reasoning on engines that ignore the setting", () => {
     expect(managedAgentSpec({ ...base, backend: "qwen4_fast", reasoning: true }).enable_thinking).toBe(false);
+    expect(managedAgentSpec({ ...base, backend: "basalt", reasoning: true }).enable_thinking).toBe(false);
     expect(supportsAgentReasoning("llama.cpp", false, false)).toBe(true);
     expect(supportsAgentReasoning("strata", false, false)).toBe(false);
+    expect(supportsAgentReasoning("basalt", false, false)).toBe(false);
     expect(supportsAgentReasoning("llama.cpp", true, false)).toBe(false);
     expect(supportsAgentReasoning("llama.cpp", false, true)).toBe(false);
   });

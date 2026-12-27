@@ -139,6 +139,7 @@ pub struct Runtime {
     pub ctx_size: u32,
     pub requested_ctx: u32,
     pub projector: Option<PathBuf>,
+    pub vision_capable: bool,
     pub draft_model: Option<PathBuf>,
     pub launch_config: LaunchConfig,
     pub actual_ctx: Option<u32>,
@@ -344,6 +345,7 @@ impl Runtime {
             ctx_size: ctx,
             requested_ctx: ctx,
             projector: projector.map(Path::to_path_buf),
+            vision_capable: projector.is_some(),
             draft_model,
             launch_config: cfg,
             actual_ctx: None,
@@ -434,6 +436,7 @@ impl Runtime {
             ctx_size: ctx,
             requested_ctx: ctx_size,
             projector: None,
+            vision_capable: false,
             draft_model: None,
             launch_config: LaunchConfig {
                 gpu_layers: "all".to_owned(),
@@ -450,6 +453,186 @@ impl Runtime {
             supports_logprobs: false,
             child,
             temp_config: Some(temp_cfg),
+            stderr_log,
+            ready: false,
+            endpoint: Endpoint { url: format!("http://127.0.0.1:{port}"), token },
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_strata_nemochonk(
+        model: PathBuf,
+        python: &Path,
+        control_dir: &Path,
+        engine_exe: &Path,
+        model_path: &Path,
+        tokenizer_dir: &Path,
+        dmtp5_pack: Option<&Path>,
+        vision_pack: Option<&Path>,
+        served_model: &str,
+        ctx_size: u32,
+        from_autotune: bool,
+    ) -> Result<Self, String> {
+        let ctx = ctx_size.clamp(8192, 65_536);
+        let port = free_port()?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut cfg = serde_json::json!({
+            "arch": "nemochonk",
+            "backend": "cuda",
+            "exe": engine_exe.to_string_lossy().to_string(),
+            "cwd": engine_exe.parent().unwrap_or(control_dir).to_string_lossy().to_string(),
+            "tokenizer": tokenizer_dir.to_string_lossy().to_string(),
+            "model_name": served_model,
+            "reasoning_effort": "low",
+            "reasoning_budget_tokens": 1536,
+            "args": [
+                "--model", model_path.to_string_lossy().to_string(),
+                "--ctx", ctx.to_string(),
+            ],
+        });
+        if let Some(pack) = dmtp5_pack {
+            cfg["nemochonk_dmtp5"] = serde_json::json!(pack.to_string_lossy().to_string());
+        }
+        if let Some(vision) = vision_pack {
+            cfg["nemochonk_vision"] = serde_json::json!(vision.to_string_lossy().to_string());
+            cfg["nemochonk_vision_device"] = serde_json::json!("cpu");
+        }
+        let temp_cfg = std::env::temp_dir().join(format!(
+            "prism-strata-ncx-{port}-{}.json",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::write(&temp_cfg, serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("Cannot write Strata NemoChonk config: {e}"))?;
+
+        let (stderr_stdio, stderr_log) = open_stderr_capture("prism-strata-ncx-stderr", port);
+        let mut command = Command::new(python);
+        command
+            .current_dir(control_dir)
+            .args(["-m", "serve.server", "--engine", "strata", "--config"])
+            .arg(&temp_cfg)
+            .args([
+                "--host", "127.0.0.1",
+                "--port", &port.to_string(),
+                "--api-key", &token,
+                "--shutdown-timeout", "10",
+            ])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let child = command.spawn().map_err(|e| {
+            let _ = fs::remove_file(&temp_cfg);
+            if let Some(ref log) = stderr_log {
+                let _ = fs::remove_file(log);
+            }
+            format!("Cannot start Strata 0.2.44 NemoChonk server: {e}")
+        })?;
+        crate::guard::tie(&child);
+        Ok(Self {
+            model,
+            served_model: served_model.to_owned(),
+            ctx_size: ctx,
+            requested_ctx: ctx_size,
+            projector: vision_pack.map(Path::to_path_buf),
+            vision_capable: vision_pack.is_some(),
+            draft_model: dmtp5_pack.map(Path::to_path_buf),
+            launch_config: LaunchConfig {
+                gpu_layers: "auto".to_owned(),
+                kv_cache: "f16".to_owned(),
+                flash_attn: "on".to_owned(),
+                ctx_size: ctx,
+                draft_model: dmtp5_pack.map(Path::to_path_buf),
+                spec_type: if dmtp5_pack.is_some() { "draft-mtp".to_owned() } else { "none".to_owned() },
+                spec_draft_n_max: 5,
+                from_autotune,
+                vision_in_ram: vision_pack.is_some(),
+            },
+            actual_ctx: Some(ctx),
+            supports_logprobs: false,
+            child,
+            temp_config: Some(temp_cfg),
+            stderr_log,
+            ready: false,
+            endpoint: Endpoint { url: format!("http://127.0.0.1:{port}"), token },
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_basalt(
+        model: PathBuf,
+        python: &Path,
+        basalt_root: &Path,
+        engine_exe: &Path,
+        pack_path: &Path,
+        ple_io_ram: bool,
+        has_vision: bool,
+        ctx_size: u32,
+        from_autotune: bool,
+    ) -> Result<Self, String> {
+        let ctx = ctx_size.clamp(8192, 102_400);
+        let port = free_port()?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let ple_io = if ple_io_ram { "ram" } else { "direct" };
+        let (stderr_stdio, stderr_log) = open_stderr_capture("prism-basalt-stderr", port);
+        let mut command = Command::new(python);
+        command
+            .current_dir(basalt_root)
+            .args(["-m", "serve.server", "--model"])
+            .arg(pack_path)
+            .args(["--alias", MODEL_ALIAS, "--engine-bin"])
+            .arg(engine_exe)
+            .args([
+                "--host", "127.0.0.1",
+                "--port", &port.to_string(),
+                "--api-key", &token,
+                "--kv", "int8",
+                "--max-context", &ctx.to_string(),
+                "--ple-io", ple_io,
+                "--reasoning-effort", "low",
+                "--reasoning-budget-tokens", "512",
+                "--health-loading", "503",
+            ]);
+        if has_vision {
+            command.args(["--vision", "dynamic"]);
+        }
+        if ple_io_ram {
+            command.arg("--resident-experts");
+        }
+        command
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let child = command.spawn().map_err(|e| {
+            if let Some(ref log) = stderr_log {
+                let _ = fs::remove_file(log);
+            }
+            format!("Cannot start Basalt-RTX40 server: {e}")
+        })?;
+        crate::guard::tie(&child);
+        Ok(Self {
+            model,
+            served_model: MODEL_ALIAS.to_owned(),
+            ctx_size: ctx,
+            requested_ctx: ctx_size,
+            projector: None,
+            vision_capable: has_vision,
+            draft_model: None,
+            launch_config: LaunchConfig {
+                gpu_layers: "all".to_owned(),
+                kv_cache: "q8_0".to_owned(),
+                flash_attn: "on".to_owned(),
+                ctx_size: ctx,
+                draft_model: None,
+                spec_type: "draft-dflash".to_owned(),
+                spec_draft_n_max: 8,
+                from_autotune,
+                vision_in_ram: false,
+            },
+            actual_ctx: Some(ctx),
+            supports_logprobs: false,
+            child,
+            temp_config: None,
             stderr_log,
             ready: false,
             endpoint: Endpoint { url: format!("http://127.0.0.1:{port}"), token },
@@ -548,6 +731,7 @@ impl Runtime {
             ctx_size: ctx,
             requested_ctx: ctx_size,
             projector: None,
+            vision_capable: false,
             draft_model: None,
             launch_config: LaunchConfig {
                 gpu_layers: "all".to_owned(),

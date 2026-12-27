@@ -7,12 +7,40 @@ import "./boot.css";
 type Pt = readonly [number, number];
 type Projector = (x: number, y: number, z: number) => Pt;
 
-const WORD = "KIKKODERISO";
-const LETTERS = WORD.split("");
+const WORD_LINES = ["LUNGA VITA AGLI AUDACI", "RIBELLI E SOGNATORI"] as const;
+const WORD = WORD_LINES.join(" ");
 const SLOT_POOL = "ABCDEFGHIKLMNOPQRSTUVXYZ";
 
+interface WordSlot {
+  ch: string;
+  line: number;
+  unitOffset: number;
+}
+
+const SPACE_UNIT = 0.62;
+const LINE_UNITS = WORD_LINES.map((line) =>
+  line.split("").reduce((acc, ch) => acc + (ch === " " ? SPACE_UNIT : 1), 0),
+);
+const MAX_LINE_UNITS = Math.max(...LINE_UNITS);
+
+const WORD_SLOTS: readonly WordSlot[] = (() => {
+  const slots: WordSlot[] = [];
+  WORD_LINES.forEach((line, lineIdx) => {
+    let cursor = 0;
+    for (const ch of line) {
+      if (ch === " ") {
+        cursor += SPACE_UNIT;
+      } else {
+        slots.push({ ch, line: lineIdx, unitOffset: cursor + 0.5 });
+        cursor += 1;
+      }
+    }
+  });
+  return slots;
+})();
+
 const GEN_START = 1.4;
-const STEP_DUR = 0.2;
+const STEP_DUR = 0.11;
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 const mix = (a: number, b: number, f: number) => a + (b - a) * f;
@@ -109,19 +137,30 @@ const SEQ_STEPS: readonly AutoregressiveStep[] = [
   },
 ];
 
-const LETTER_GEN_CANDS: readonly LetterGenCand[] = [
-  { win: "K", id: "000075", p: 0.91, alt: [["C", "000067", 0.05], ["Q", "000081", 0.03], ["X", "000088", 0.01]] },
-  { win: "I", id: "000073", p: 0.88, alt: [["E", "000069", 0.07], ["A", "000065", 0.03], ["Y", "000089", 0.02]] },
-  { win: "K", id: "000075", p: 0.93, alt: [["N", "000078", 0.04], ["T", "000084", 0.02], ["C", "000067", 0.01]] },
-  { win: "K", id: "000075", p: 0.86, alt: [["O", "000079", 0.08], ["I", "000073", 0.04], ["S", "000083", 0.02]] },
-  { win: "O", id: "000079", p: 0.92, alt: [["A", "000065", 0.04], ["U", "000085", 0.02], ["E", "000069", 0.02]] },
-  { win: "D", id: "000068", p: 0.89, alt: [["T", "000084", 0.06], ["R", "000082", 0.03], ["N", "000078", 0.02]] },
-  { win: "E", id: "000069", p: 0.94, alt: [["A", "000065", 0.03], ["I", "000073", 0.02], ["O", "000079", 0.01]] },
-  { win: "R", id: "000082", p: 0.9, alt: [["L", "000076", 0.05], ["N", "000078", 0.03], ["S", "000083", 0.02]] },
-  { win: "I", id: "000073", p: 0.91, alt: [["E", "000069", 0.05], ["O", "000079", 0.02], ["A", "000065", 0.02]] },
-  { win: "S", id: "000083", p: 0.87, alt: [["Z", "000090", 0.07], ["T", "000084", 0.04], ["N", "000078", 0.02]] },
-  { win: "O", id: "000079", p: 0.96, alt: [["A", "000065", 0.02], ["E", "000069", 0.01], ["·", "000032", 0.01]] },
-];
+const LETTER_GEN_CANDS: readonly LetterGenCand[] = WORD_SLOTS.map(({ ch }, idx) => {
+  const code = ch.charCodeAt(0);
+  const winP = Math.round((0.86 + rnd(idx * 11 + code) * 0.1) * 100) / 100;
+  const rem = Math.round((1 - winP) * 100);
+  const p1 = Math.max(1, Math.round(rem * 0.52));
+  const p2 = Math.max(1, Math.round(rem * 0.3));
+  const p3 = Math.max(1, rem - p1 - p2);
+  const alts: [string, string, number][] = [];
+  const probs = [p1 / 100, p2 / 100, p3 / 100];
+  let probe = (idx * 7 + code) % SLOT_POOL.length;
+  while (alts.length < 3) {
+    const cand = SLOT_POOL[probe % SLOT_POOL.length]!;
+    probe += 5;
+    if (cand !== ch && !alts.some(([a]) => a === cand)) {
+      alts.push([cand, String(cand.charCodeAt(0)).padStart(6, "0"), probs[alts.length]!]);
+    }
+  }
+  return {
+    win: ch,
+    id: String(code).padStart(6, "0"),
+    p: winP,
+    alt: alts,
+  };
+});
 
 function createMonoGlow(): HTMLCanvasElement {
   const g = document.createElement("canvas");
@@ -296,8 +335,8 @@ function drawScene(
   // Phase tracking for W3 Logit Probability Slot-Lock wordmark generation
   const rawIdx = (t - GEN_START) / STEP_DUR;
   const activeIdx = Math.floor(rawIdx);
-  const isGeneratingWord = t >= GEN_START && activeIdx < LETTERS.length;
-  const genEnd = GEN_START + LETTERS.length * STEP_DUR;
+  const isGeneratingWord = t >= GEN_START && activeIdx < WORD_SLOTS.length;
+  const genEnd = GEN_START + WORD_SLOTS.length * STEP_DUR;
   const postGenT = Math.max(0, t - genEnd);
   const cycle = Math.floor(postGenT / 3.4) % SEQ_STEPS.length;
   const cycleProg = (postGenT % 3.4) / 3.4;
@@ -334,7 +373,7 @@ function drawScene(
   const depth = 16;
   const slab = (i: number) => (i - (depth - 1) / 2) * 21;
   const activeLayer = isGeneratingWord
-    ? (clamp(rawIdx / LETTERS.length, 0, 1) * depth * 1.15) % depth
+    ? (clamp(rawIdx / WORD_SLOTS.length, 0, 1) * depth * 1.15) % depth
     : t > 1.85
       ? ((postGenT * 6.5) % (depth + 5)) - 2
       : -99;
@@ -469,12 +508,12 @@ function drawScene(
 
     if (isGeneratingWord && activeCand) {
       ctx.fillStyle = "#0a0a0a";
-      ctx.fillRect(472, 342, 296, 22);
+      ctx.fillRect(462, 342, 316, 22);
       ctx.fillStyle = "#eae6df";
       ctx.font = '11px Consolas, "Liberation Mono", monospace';
       ctx.textAlign = "center";
       ctx.fillText(
-        `ARGMAX SLOT [${String(activeIdx + 1).padStart(2, "0")}/11] → "${activeCand.win}" (${Math.round(activeCand.p * 100)}%)`,
+        `ARGMAX SLOT [${String(activeIdx + 1).padStart(2, "0")}/${WORD_SLOTS.length}] → "${activeCand.win}" (${Math.round(activeCand.p * 100)}%)`,
         620,
         353,
       );
@@ -504,57 +543,57 @@ function drawScene(
   }
   ctx.restore();
 
-  // --- W3: Logit Probability Slot-Lock (Argmax Sampling) for `KIKKODERISO` ---
-  const wordY = h * 0.742;
-  const wordW = Math.min(w * 0.62, h * 1.24);
-  const fontSize = Math.round(clamp(Math.min(wordW / 8.2, h * 0.122), 28, 124));
-  const span = wordW * 0.88;
-  const step = span / LETTERS.length;
-  const startX = (w - span) * 0.5 + step * 0.5;
+  // --- W3: Logit Probability Slot-Lock (Argmax Sampling) for `LUNGA VITA AGLI AUDACI RIBELLI E SOGNATORI` ---
+  const wordW = Math.min(w * 0.86, h * 1.56);
+  const step = wordW / MAX_LINE_UNITS;
+  const fontSize = Math.round(clamp(Math.min(step * 1.38, h * 0.072), 20, 74));
+  const lineYs = [h * 0.695, h * 0.785] as const;
 
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
-  LETTERS.forEach((ch, idx) => {
+  WORD_SLOTS.forEach(({ ch, line, unitOffset }, idx) => {
     const lockAt = GEN_START + idx * STEP_DUR;
-    const startSpin = lockAt - 0.36;
+    const startSpin = lockAt - 0.42;
     if (t < startSpin) return;
 
-    const cx = startX + idx * step;
+    const lineWidth = LINE_UNITS[line]! * step;
+    const cx = (w - lineWidth) * 0.5 + unitOffset * step;
+    const cy = lineYs[line]!;
     const locked = t >= lockAt;
 
     if (!locked) {
-      const spinProg = clamp((t - startSpin) / 0.36, 0, 1);
-      const tick = Math.floor(t * 28 + idx * 13);
+      const spinProg = clamp((t - startSpin) / 0.42, 0, 1);
+      const tick = Math.floor(t * 22 + idx * 13);
       const cMain = SLOT_POOL[tick % SLOT_POOL.length]!;
       const cTop = SLOT_POOL[(tick + 7) % SLOT_POOL.length]!;
       const cBot = SLOT_POOL[(tick + 13) % SLOT_POOL.length]!;
 
       ctx.font = `700 ${fontSize}px "Bahnschrift Condensed", "Arial Narrow", Impact, sans-serif`;
       ctx.fillStyle = `rgba(234, 230, 223, ${(0.22 * spinProg).toFixed(3)})`;
-      ctx.fillText(cTop, cx, wordY - fontSize * 0.42);
-      ctx.fillText(cBot, cx, wordY + fontSize * 0.42);
+      ctx.fillText(cTop, cx, cy - fontSize * 0.42);
+      ctx.fillText(cBot, cx, cy + fontSize * 0.42);
       ctx.fillStyle = `rgba(234, 230, 223, ${(0.72 * spinProg).toFixed(3)})`;
-      ctx.fillText(cMain, cx, wordY);
+      ctx.fillText(cMain, cx, cy);
     } else {
       const age = t - lockAt;
-      const flash = clamp(1 - age / 0.32, 0, 1);
+      const flash = clamp(1 - age / 0.38, 0, 1);
 
       if (idx === activeIdx && isGeneratingWord) {
-        drawEmitterBeam(ctx, glow, outAnchor, [cx, wordY - fontSize * 0.52], clamp(age / STEP_DUR, 0, 1), 0.78);
+        drawEmitterBeam(ctx, glow, outAnchor, [cx, cy - fontSize * 0.52], clamp(age / STEP_DUR, 0, 1), 0.78);
       }
 
       ctx.font = `700 ${fontSize}px "Bahnschrift Condensed", "Arial Narrow", Impact, sans-serif`;
       ctx.fillStyle = flash > 0.4 ? "#ffffff" : "#eae6df";
-      ctx.fillText(ch, cx, wordY);
+      ctx.fillText(ch, cx, cy);
 
       // Brief argmax confidence readout below locked letter
-      const metaA = clamp(1 - (age - 0.15) / 0.85, 0, 1);
+      const metaA = clamp(1 - (age - 0.18) / 1.0, 0, 1);
       if (metaA > 0.02) {
-        ctx.font = `400 ${Math.max(10, Math.round(fontSize * 0.14))}px Consolas, "Liberation Mono", monospace`;
+        ctx.font = `400 ${Math.max(9, Math.round(fontSize * 0.16))}px Consolas, "Liberation Mono", monospace`;
         ctx.fillStyle = `rgba(170, 165, 158, ${(metaA * 0.85).toFixed(3)})`;
-        ctx.fillText(`${Math.round(LETTER_GEN_CANDS[idx]!.p * 100)}%`, cx, wordY + fontSize * 0.56);
+        ctx.fillText(`${Math.round(LETTER_GEN_CANDS[idx]!.p * 100)}%`, cx, cy + fontSize * 0.56);
       }
     }
   });
@@ -602,7 +641,7 @@ export function Boot({ onDone }: { onDone: () => void }) {
       }
       if (reduced) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        drawScene(ctx, cssW, cssH, 4.5, glow);
+        drawScene(ctx, cssW, cssH, GEN_START + WORD_SLOTS.length * STEP_DUR + 1.0, glow);
       }
     };
 
@@ -643,7 +682,7 @@ export function Boot({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <div className={`kk-boot${exiting ? " kk-boot-exiting" : ""}`} role="region" aria-label="kikkoderiso">
+    <div className={`kk-boot${exiting ? " kk-boot-exiting" : ""}`} role="region" aria-label={WORD}>
       <canvas ref={canvasRef} className="kk-boot-canvas" aria-hidden="true" />
       <div className="kk-boot-eyebrow">KIKKODERISO ENGINE</div>
       <button type="button" className="kk-boot-replay" title={t("Replay intro")} aria-label={t("Replay intro")} onClick={replayAssembly}>

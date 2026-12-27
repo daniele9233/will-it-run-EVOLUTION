@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.9.1 · 27 dicembre 2026
+
+Integrazione nativa dei motori specializzati **Basalt-RTX40 (`v0.3.19`)** e **Strata Engine `0.2.44` (`nemochonk-0.1.96`)**, attivazione della **Visione nativa** su entrambi, aggiornamento di `llama-server` a **`b13494` (CUDA 13)** e nuova schermata di avvio.
+
+### Motori specializzati, Visione e routing automatico
+
+- **Basalt-RTX40 (`v0.3.19`) per pacchetti `.basalt` (`chat/catalog.rs`, `chat/runtime.rs`, `prism_core/catalog.py`, `lib/chat.ts`).** Prism rileva i file `.basalt` (inclusi multi-parte `*-01.basalt`) sia in Chat sia in Modelli, legge l'header binario `BASALTMF` per riconoscere la sezione `vision`/`vision/*` e avvia `serve.server` con `--kv int8`, contesto automatico `64K` (fino a `100K`), `--vision dynamic`, `--reasoning-effort low --reasoning-budget-tokens 512` e `--health-loading 503`. Seleziona automaticamente `--ple-io direct` sui volumi NVMe (`C:`/`D:`, risparmiando ~10,7 GiB RAM e caricando in `7,5 s`) e `--ple-io ram --resident-experts` sui dischi meccanici (sovrascrivibile via `PRISM_BASALT_PLE_IO`).
+- **Strata Engine `0.2.44` (`nemochonk-0.1.96`) + `DMTP-5` + Visione CPU.** Routing automatico per `NemoChonk-Nano-95B-A7B` con contesto nativo `64K`, accelerazione `DMTP-5`, tokenizer Tekken v15 e visione su CPU (`NemoChonk-Nano-95B-A7B-Vision.strata`, `nemochonk_vision_device: "cpu"`, `0 MB` di VRAM aggiuntiva).
+- **Probe `/health` JSON-aware (`chat/mod.rs`).** Controlla `status` (`loading`/`starting`/`initializing`/`error`) e `loaded: false` nel payload JSON di `/health` evitando falsi stati "pronto" prima del completamento del caricamento pesi.
+- **Visione unificata (`supports_vision`, `vision_capable`).** Tutti e 4 i modelli locali principali (`Muse-Glimmer-1.5-30B-Ora`, `Qwen3.8-27B-mtp`, `Qwen4-35B-A3B.basalt`, `NemoChonk-Nano-95B`) espongono e usano la visione in modo trasparente in Chat, Modelli e Studio 3D.
+
+### Runtime `llama.cpp b13494`, catalogo e intro
+
+- **Aggiornamento `llama-server` a `b13494` (CUDA 13, commit `22089e2be`).** Il runtime predefinito nell'installer Windows passa da `b13410` (CUDA 12) a `b13494` (CUDA 13).
+- **Muse Glimmer 1.5 30B Ora (`prism_core/catalog.py`).** Aggiunto `oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF` (`3.1bpw`, visione) nel catalogo curato con rilevamento automatico del drafter `dflash-*.gguf`.
+- **Schermata iniziale (`desktop/src/components/Boot.tsx`).** Aggiornato il wordmark animato W3 Argmax su due righe in `"LUNGA VITA AGLI AUDACI"` / `"RIBELLI E SOGNATORI"` con passo rallentato del ~20% (`STEP_DUR = 0.11`).
+
+### Benchmark A/B misurati (RTX 4080 SUPER 16 GB · 32 GB RAM)
+
+Stesso incidente HA isolato (PG17 + Patroni + etcd + HAProxy + Keepalived, 7 bug, grader automatico 12 punti):
+
+| Modello | Motore | Contesto | Decode medio (picco) | Tempo totale | Punteggio |
+| --- | --- | --- | --- | --- | --- |
+| `NemoChonk-Nano-95B IQ2_XS` | `llama.cpp b13494` | 24K | 50,1 tok/s | 37m 11s | 12/12 |
+| `NemoChonk-Nano-95B IQ2_XS` | **Strata 0.2.44 + DMTP-5** | **64K** | 41,6 (74,1) tok/s | **13m 21s (2,78×)** | **12/12** |
+| `Qwen4-35B-A3B Q3_K_XXS` | `llama.cpp b13494` | 99K | 118,3 tok/s | 2m 21s | 10/12 |
+| `Qwen4-35B-A3B Q3_K_XXS` | **Basalt-RTX40 v0.3.19 + DFlash2** | **64K** | **303,1 (438,3) tok/s** | **49,2 s (2,87×)** | 10/12 |
+
+Verifica Visione dal vivo (screenshot reale UI Prism): **Qwen4 `.basalt`** `1,06 s` totali (`172 ms` encode, **`307,3 tok/s`**, 4/4 esatti); **NemoChonk Strata CPU Vision** `12,95 s` (`41,2 tok/s`, `images on`, 0 VRAM extra). Pulizia VRAM verificata su entrambi (`0` processi residui).
+
+Verifiche: **989 test Python**, **213 Vitest** e **45 Rust** superati; TypeScript ed ESLint senza errori.
+
+[Note di rilascio v0.9.1](docs/RELEASE_v0.9.1.md).
+
 ## v0.9.0 · 26 dicembre 2026
 
 Ogni chat con un modello locale diventa un agente completo, con permessi che si ricordano e una finestra di contesto che si regola da sola.

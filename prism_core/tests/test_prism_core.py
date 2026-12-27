@@ -272,3 +272,42 @@ def test_sculta_3d_engine_eval_glb_and_studio_preview(tmp_path: Path) -> None:
     assert Path(res.glb_path).is_file() and Path(res.glb_path).stat().st_size > 200
     assert res.preview_data_url and res.preview_data_url.startswith("data:image/png;base64,")
     assert res.duration_ms < 5000.0
+
+
+def test_basalt_header_vision_detection_and_strata_nemochonk_info(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import struct
+    from prism_core.catalog import _basalt_has_vision, _nemochonk_strata_info
+
+    def make_basalt(path: Path, sections: list[str]) -> None:
+        buf = bytearray(64 + 128 * len(sections))
+        buf[0:8] = b"BASALTMF"
+        struct.pack_into("<I", buf, 8, 1)
+        struct.pack_into("<I", buf, 12, len(sections))
+        for i, name in enumerate(sections):
+            raw = name.encode("utf-8")
+            buf[64 + i * 128 : 64 + i * 128 + len(raw)] = raw
+        path.write_bytes(bytes(buf))
+
+    with_vis = tmp_path / "qwen4_vis.basalt"
+    no_vis = tmp_path / "qwen4_text.basalt"
+    make_basalt(with_vis, ["dense", "experts", "vision/mmproj", "dflash2", "meta"])
+    make_basalt(no_vis, ["dense", "experts", "dflash2", "meta"])
+    assert _basalt_has_vision(with_vis) is True
+    assert _basalt_has_vision(no_vis) is False
+
+    strata_root = tmp_path / "strata"
+    (strata_root / "control-0.1.96" / "serve").mkdir(parents=True)
+    (strata_root / "control-0.1.96" / "serve" / "server.py").write_text("", encoding="utf-8")
+    (strata_root / "nemochonk-0.1.96").mkdir(parents=True)
+    exe = "strata-nemochonk.exe" if os.name == "nt" else "strata-nemochonk"
+    (strata_root / "nemochonk-0.1.96" / exe).write_text("", encoding="utf-8")
+    (strata_root / "nemochonk-assets").mkdir(parents=True)
+    monkeypatch.setenv("PRISM_STRATA_RUNTIME_DIR", str(strata_root))
+
+    model = tmp_path / "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XS.gguf"
+    model.write_bytes(b"GGUF")
+    assert _nemochonk_strata_info(model) == (True, False)
+
+    (strata_root / "nemochonk-assets" / "NemoChonk-Nano-95B-A7B-Vision.strata").write_bytes(b"VIS")
+    assert _nemochonk_strata_info(model) == (True, True)

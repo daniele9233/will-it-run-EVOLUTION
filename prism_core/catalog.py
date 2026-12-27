@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 from pathlib import Path
 from typing import Any, Literal
 
@@ -63,6 +64,17 @@ class ModelCard(BaseModel):
 
 # Curated high-signal offline catalog (covers Coding, General, Reasoning, Vision, Fast, Uncensored)
 _SEED_MODELS: tuple[dict[str, Any], ...] = (
+    {
+        "repo": "oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF",
+        "name": "Muse Glimmer 1.5 30B Ora 3.1bpw",
+        "params_b": 29.6,
+        "vision": True,
+        "reasoning": True,
+        "tool_use": True,
+        "tasks": ["coding", "reasoning", "general", "vision", "tool_use"],
+        "max_context": 1048576,
+        "quant": "3.1bpw",
+    },
     {
         "repo": "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
         "name": "Muse Glimmer 1.5 30B Uncensored",
@@ -306,6 +318,59 @@ def classify_model_meta(name: str, tags: list[str] | None = None) -> dict[str, A
     }
 
 
+def _basalt_has_vision(path: Path) -> bool:
+    """Return True if a `.basalt` (`BASALTMF`) pack carries a `vision` / `vision/*` section."""
+    try:
+        with path.open("rb") as fh:
+            buf = fh.read(65536)
+    except OSError:
+        return False
+    if len(buf) < 64 or buf[:8] != b"BASALTMF":
+        return False
+    n_sections = struct.unpack_from("<I", buf, 12)[0]
+    max_entries = min((len(buf) - 64) // 128, n_sections, 511)
+    for idx in range(max_entries):
+        base = 64 + idx * 128
+        raw_name = buf[base : base + 64].split(b"\x00", 1)[0]
+        try:
+            name = raw_name.decode("utf-8").lower()
+        except UnicodeDecodeError:
+            continue
+        if name == "vision" or name.startswith("vision.") or name.startswith("vision/"):
+            return True
+    return False
+
+
+def _nemochonk_strata_info(model_path: Path) -> tuple[bool, bool]:
+    """Return `(has_strata_runtime, has_vision_pack)` for a NemoChonk model file."""
+    low = model_path.name.lower()
+    if "nemochonk" not in low:
+        return False, False
+    roots: list[Path] = []
+    env_dir = os.environ.get("PRISM_STRATA_RUNTIME_DIR")
+    if env_dir:
+        roots.append(Path(env_dir).expanduser())
+    if os.name == "nt":
+        roots.extend([Path(r"D:\Models-Runtime\Strata-0.2.44"), Path(r"D:\Models-Runtime\Strata")])
+    for root in roots:
+        if not root.is_dir():
+            continue
+        has_ctrl = any((d / "serve" / "server.py").is_file() for d in root.glob("control-*") if d.is_dir())
+        exe = "strata-nemochonk.exe" if os.name == "nt" else "strata-nemochonk"
+        has_eng = any((d / exe).is_file() for d in root.glob("nemochonk-*") if d.is_dir())
+        if has_ctrl and has_eng:
+            has_vision = any(
+                cand.is_file()
+                for cand in (
+                    model_path.parent / "NemoChonk-Nano-95B-A7B-Vision.strata",
+                    root / "nemochonk-assets" / "NemoChonk-Nano-95B-A7B-Vision.strata",
+                    root / "NemoChonk-Nano-95B-A7B-Vision.strata",
+                )
+            )
+            return True, has_vision
+    return False, False
+
+
 def detect_qwen4_fast(models_dir: Path | None = None) -> dict[str, Path] | None:
     """Detect native `qwen4_fast` 128K installation (zero LM Studio)."""
     candidates: list[Path] = []
@@ -405,16 +470,23 @@ class CatalogService:
                 )
             )
 
-        # 2. Local GGUF files under Prism's models directory
+        # 2. Local GGUF and Basalt files under Prism's models directory
         gguf_ids: set[str] = set()
         for root in model_library_roots(root):
             mmproj_dirs: set[Path] = set()
-            ggufs: list[Path] = []
+            model_files: list[Path] = []
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("embeddings", "qwen4_fast", "strata-engine", "llama.cpp", "video")]
                 dp = Path(dirpath)
                 for fn in filenames:
                     low = fn.lower()
+                    if low.endswith(".basalt"):
+                        # Multi-part Basalt packs end with `-01.basalt`, `-02.basalt`; keep only part 1.
+                        stem = low[:-7]
+                        if re.search(r"-\d{2}$", stem) and not stem.endswith("-01"):
+                            continue
+                        model_files.append(dp / fn)
+                        continue
                     if not low.endswith(".gguf"):
                         continue
                     if "mmproj" in low:
@@ -425,9 +497,9 @@ class CatalogService:
                     # Skip non-first split shards (`-00002-of-00003.gguf`)
                     if re.search(r"-0000[2-9]-of-\d+\.gguf$", low):
                         continue
-                    ggufs.append(dp / fn)
+                    model_files.append(dp / fn)
 
-            for p in sorted(ggufs):
+            for p in sorted(model_files):
                 try:
                     sz = p.stat().st_size
                 except OSError:
@@ -445,15 +517,30 @@ class CatalogService:
                 params_b, active_b = parse_params_b(rel)
                 quant = parse_quant(p.name)
                 meta = classify_model_meta(rel)
-                has_mmproj = p.parent in mmproj_dirs
+                is_basalt = p.suffix.lower() == ".basalt"
+                if is_basalt:
+                    has_vision = _basalt_has_vision(p)
+                    backend_hint = "basalt"
+                    vision_gb = 0.0
+                    max_ctx = 131072
+                else:
+                    strata_ok, strata_vision = _nemochonk_strata_info(p)
+                    has_mmproj = p.parent in mmproj_dirs
+                    has_vision = bool(meta["vision"] or has_mmproj or strata_vision)
+                    backend_hint = "strata" if strata_ok else "llama"
+                    vision_gb = 0.65 if has_mmproj else 0.0
+                    max_ctx = 65536 if strata_ok else 131072
+                tasks = list(meta["tasks"])
+                if has_vision and "vision" not in tasks:
+                    tasks.append("vision")
                 fit = analyze_fit(
                     budget=budget,
                     params_b=params_b,
                     active_params_b=active_b,
                     quant=quant,
                     size_bytes=sz,
-                    ctx_size=ctx_size,
-                    vision_mmproj_gb=0.65 if has_mmproj else 0.0,
+                    ctx_size=min(ctx_size, max_ctx),
+                    vision_mmproj_gb=vision_gb,
                 )
                 cards.append(
                     ModelCard(
@@ -467,15 +554,15 @@ class CatalogService:
                         params_b=params_b,
                         active_params_b=active_b,
                         alignment=meta["alignment"],
-                        vision=bool(meta["vision"] or has_mmproj),
+                        vision=has_vision,
                         tool_use=meta["tool_use"],
                         reasoning=meta["reasoning"],
-                        tasks=meta["tasks"],
-                        max_context=131072,
+                        tasks=tasks,
+                        max_context=max_ctx,
                         recommended_quant=quant,
                         size_gb=round(sz / (1024**3), 2),
                         fit=fit,
-                        backend_hint="llama",
+                        backend_hint=backend_hint,
                     )
                 )
 
