@@ -113,6 +113,7 @@ def build_report(
         prefill_vals: list[float] = []
         vram_vals: list[float] = []
         spill_vals: list[float] = []
+        tested_ts: list[float] = []
         total_duration_ms = 0.0
         total_cost_usd = 0.0
         counts = {"passed": 0, "partial": 0, "failed": 0, "skipped": 0, "error": 0, "pending": 0}
@@ -158,6 +159,8 @@ def build_report(
             for x in reps:
                 total_duration_ms += float(x.get("duration_ms") or 0.0)
                 total_cost_usd += float(x.get("cost_usd") or 0.0)
+                if x.get("created_at") and float(x["created_at"]) > 0:
+                    tested_ts.append(float(x["created_at"]))
                 if x.get("decode_tps") and float(x["decode_tps"]) > 0.1 and int(x.get("output_tokens") or 0) >= 8:
                     tps_vals.append(float(x["decode_tps"]))
                 if x.get("ttft_ms") is not None and float(x["ttft_ms"]) > 0:
@@ -266,6 +269,7 @@ def build_report(
                 "completed_tasks": completed_n,
                 "total_tasks": len(tasks),
                 "failures": failures,
+                "tested_at": max(tested_ts) if tested_ts else None,
             }
         )
 

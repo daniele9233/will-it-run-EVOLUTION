@@ -260,6 +260,16 @@ class BenchCompareReq(BaseModel):
     title: str = ""
 
 
+class BenchVisual3DReq(BaseModel):
+    prompt: str = Field(min_length=1, max_length=12000)
+    title: str = "Scena 3D Interattiva"
+    reference_image: str | None = Field(default=None, max_length=6_000_000)
+    runtime: BenchRuntimeHandle
+    temperature: float = 0.1
+    max_tokens: int = 5120
+    seed: int = 42
+
+
 class CheckDetail(BaseModel):
     name: str
     passed: bool

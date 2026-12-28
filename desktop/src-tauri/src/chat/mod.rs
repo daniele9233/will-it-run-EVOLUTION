@@ -13,7 +13,7 @@ pub(crate) use self::catalog::{configured_model_libraries, model_directory};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicU64, Ordering}, Mutex},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex},
     time::{Duration, Instant as StdInstant},
 };
 
@@ -35,8 +35,27 @@ pub struct TuneLaunchOverride {
     pub spec_draft_n_max: Option<u32>,
 }
 
+struct LoadingGuard<'a>(&'a AtomicBool);
+
+impl<'a> LoadingGuard<'a> {
+    fn enter(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for LoadingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub struct ChatEngine {
     server: Mutex<Option<Runtime>>,
+    /// Serializes model startups so concurrent callers wait and reuse the ready server
+    /// instead of killing each other's process while it is still booting.
+    start_lock: tokio::sync::Mutex<()>,
+    loading: AtomicBool,
     /// Speed-ups that did not pay, by model and asked window, with the memory of the card that was free then.
     slow_with_speed_up: Mutex<HashMap<(PathBuf, u32), f64>>,
     active: Mutex<Option<String>>,
@@ -50,6 +69,8 @@ impl ChatEngine {
     pub fn new() -> Self {
         Self {
             server: Mutex::new(None),
+            start_lock: tokio::sync::Mutex::new(()),
+            loading: AtomicBool::new(false),
             slow_with_speed_up: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             last_activity: Mutex::new(StdInstant::now()),
@@ -73,10 +94,15 @@ impl ChatEngine {
     pub fn maybe_auto_unload(&self) {
         let limit = self.idle_unload_secs.load(Ordering::Relaxed);
         if limit == 0 { return; }
+        if self.loading.load(Ordering::SeqCst) { return; }
         if self.active.lock().unwrap().is_some() { return; }
         let idle = self.last_activity.lock().unwrap().elapsed().as_secs();
         if idle < limit { return; }
-        if let Some(mut runtime) = self.server.lock().unwrap().take() {
+        let ready_runtime = {
+            let mut slot = self.server.lock().unwrap();
+            slot.take_if(|rt| rt.ready)
+        };
+        if let Some(mut runtime) = ready_runtime {
             runtime.kill_tree();
         }
     }
@@ -91,14 +117,18 @@ impl ChatEngine {
         projector: Option<&Path>,
         ctx_size: u32,
         override_cfg: Option<TuneLaunchOverride>,
+        strict_ctx: bool,
         events: Option<&Channel<Update>>,
     ) -> Result<(Endpoint, String, u32, bool), String> {
+        let _start_guard = self.start_lock.lock().await;
+        let _loading_guard = LoadingGuard::enter(&self.loading);
+        self.touch();
         let engine_kind = catalog::resolve_engine(&model).ok_or("model_needs_external")?;
         let model_key = model.file_stem().and_then(|s| s.to_str()).unwrap_or("local-model").to_owned();
         let file_bytes = std::fs::metadata(&model).ok().map(|m| m.len());
         let is_trial = override_cfg.is_some();
 
-        let autotune_prof = if override_cfg.is_none() {
+        let autotune_prof = if override_cfg.is_none() && !strict_ctx {
             app.state::<crate::memory::MemorySidecar>()
                 .autotune_lookup(app, model_id_hint, &model_key)
                 .await
@@ -210,7 +240,7 @@ impl ChatEngine {
         } else {
             let on_llama = matches!(engine_kind, catalog::LocalEngine::LlamaCpp);
             let most = if ctx_size == window::AUTO { window::MOST } else { ctx_size };
-            let planned_ctx = if on_llama {
+            let planned_ctx = if on_llama && (!strict_ctx || ctx_size == window::AUTO) {
                 let plan = app.state::<crate::memory::MemorySidecar>()
                     .gateway_plan_ctx(&model_key, most, file_bytes)
                     .await;
@@ -396,9 +426,10 @@ impl ChatEngine {
         let timeout_secs = if is_trial { 90 } else { 240 };
         let mut deadline = Instant::now() + Duration::from_secs(timeout_secs);
         while Instant::now() < deadline {
+            self.touch();
             {
                 let mut slot = self.server.lock().unwrap();
-                let server = slot.as_mut().ok_or("runtime_missing")?;
+                let server = slot.as_mut().ok_or("runtime_unloaded")?;
                 if let Some(exit) = server.child.try_wait().map_err(|e| e.to_string())? {
                     let stderr_tail = server.read_stderr_tail();
                     if let Some(model) = speeding_up.take() {
@@ -457,7 +488,7 @@ impl ChatEngine {
                 let (granted_ctx, child_pid, with_mtp) = {
                     let mut slot = self.server.lock().unwrap();
                     let Some(server) = slot.as_mut() else {
-                        return Err("runtime_missing".into());
+                        return Err("runtime_unloaded".into());
                     };
                     server.ready = true;
                     let granted = window::granted(ctx_size, actual, server.ctx_size);
@@ -703,7 +734,7 @@ async fn generate(engine: &ChatEngine, app: &AppHandle, request: Request, events
     } else {
         let model = model_path.unwrap();
         let projector = catalog::projector_for_turn(&model, projector, uses_vision);
-        let loading = engine.start(app, &root, &request.model, model, projector.as_deref(), requested_ctx, None, Some(events));
+        let loading = engine.start(app, &root, &request.model, model, projector.as_deref(), requested_ctx, None, false, Some(events));
         tokio::pin!(loading);
         let (endpoint, served_model, fitted_ctx, has_logprobs) = loop {
             tokio::select! {
@@ -1079,6 +1110,43 @@ mod keep_awake_tests {
         drop(lease);
         assert!(StudioExecution::acquire(&engine).is_ok());
     }
+
+    #[test]
+    fn loading_guard_blocks_auto_unload_and_resets_on_drop() {
+        let engine = ChatEngine::new();
+        engine.idle_unload_secs.store(1, Ordering::Relaxed);
+        {
+            let _guard = LoadingGuard::enter(&engine.loading);
+            assert!(engine.loading.load(Ordering::SeqCst));
+            // Must return early without panicking or taking any server while loading is active.
+            engine.maybe_auto_unload();
+            assert!(engine.loading.load(Ordering::SeqCst));
+        }
+        assert!(!engine.loading.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn start_lock_serializes_overlapping_startups() {
+        let engine = ChatEngine::new();
+        let events = std::sync::Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let e1 = events.clone();
+        let e2 = events.clone();
+        tauri::async_runtime::block_on(async {
+            let first = async {
+                let _guard = engine.start_lock.lock().await;
+                e1.lock().unwrap().push("first_enter");
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                e1.lock().unwrap().push("first_exit");
+            };
+            let second = async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let _guard = engine.start_lock.lock().await;
+                e2.lock().unwrap().push("second_enter");
+            };
+            tokio::join!(first, second);
+        });
+        assert_eq!(*events.lock().unwrap(), vec!["first_enter", "first_exit", "second_enter"]);
+    }
 }
 
 impl ChatEngine {
@@ -1168,11 +1236,22 @@ pub async fn chat_ensure_runtime(
     ctx_size: Option<u32>,
     vision: Option<bool>,
     tune_config: Option<TuneLaunchOverride>,
+    strict_ctx: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     if engine.active.lock().unwrap().as_deref().is_some_and(|active| active.starts_with(STUDIO_LEASE)) {
         return Err("chat_busy".into());
     }
-    ensure_runtime_with_config(app, engine, directory, model, ctx_size, vision.unwrap_or(true), tune_config).await
+    ensure_runtime_with_config(
+        app,
+        engine,
+        directory,
+        model,
+        ctx_size,
+        vision.unwrap_or(true),
+        tune_config,
+        strict_ctx.unwrap_or(false),
+    )
+    .await
 }
 
 pub(crate) async fn ensure_runtime(
@@ -1183,7 +1262,7 @@ pub(crate) async fn ensure_runtime(
     ctx_size: Option<u32>,
     uses_vision: bool,
 ) -> Result<serde_json::Value, String> {
-    ensure_runtime_with_config(app, engine, directory, model, ctx_size, uses_vision, None).await
+    ensure_runtime_with_config(app, engine, directory, model, ctx_size, uses_vision, None, false).await
 }
 
 async fn ensure_runtime_with_config(
@@ -1194,13 +1273,14 @@ async fn ensure_runtime_with_config(
     ctx_size: Option<u32>,
     uses_vision: bool,
     tune_config: Option<TuneLaunchOverride>,
+    strict_ctx: bool,
 ) -> Result<serde_json::Value, String> {
     let root = catalog::model_directory(&app, directory.as_deref().filter(|s| !s.is_empty()).map(std::path::Path::new))?;
     let model_path = catalog::resolve_model(&root, &model)?;
     let projector = catalog::projector_for_turn(&model_path, catalog::projector(&model_path), uses_vision);
     let requested = window::requested(ctx_size);
     let (endpoint, served_model, actual_ctx, _) = engine
-        .start(&app, &root, &model, model_path, projector.as_deref(), requested, tune_config, None)
+        .start(&app, &root, &model, model_path, projector.as_deref(), requested, tune_config, strict_ctx, None)
         .await?;
     let (pid, actual_vision, autotune_active, launch_summary) = {
         let slot = engine.server.lock().unwrap();

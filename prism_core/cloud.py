@@ -80,7 +80,7 @@ else:
 
 
 class CloudModelSpec(BaseModel):
-    key: str  # e.g. "cloud:claude:claude-sonnet-4-5"
+    key: str  # e.g. "cloud:claude:claude-sonnet-4-6"
     provider: CloudProviderId
     model_id: str
     label: str
@@ -89,21 +89,29 @@ class CloudModelSpec(BaseModel):
     tool_use: bool = True
     input_usd_per_1m: float = 0.0
     output_usd_per_1m: float = 0.0
+    custom: bool = False
 
 
 CLOUD_PROVIDERS: dict[CloudProviderId, dict[str, Any]] = {
     "claude": {
         "name": "Anthropic Claude",
         "base_url": "https://api.anthropic.com/v1",
+        "test_model": "claude-haiku-4-5",
         "models": [
+            CloudModelSpec(key="cloud:claude:claude-opus-4-6", provider="claude", model_id="claude-opus-4-6", label="Claude Opus 4.6", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=5.0, output_usd_per_1m=25.0),
+            CloudModelSpec(key="cloud:claude:claude-sonnet-4-6", provider="claude", model_id="claude-sonnet-4-6", label="Claude Sonnet 4.6", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=3.0, output_usd_per_1m=15.0),
             CloudModelSpec(key="cloud:claude:claude-sonnet-4-5", provider="claude", model_id="claude-sonnet-4-5", label="Claude Sonnet 4.5", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=3.0, output_usd_per_1m=15.0),
-            CloudModelSpec(key="cloud:claude:claude-haiku-4-5", provider="claude", model_id="claude-haiku-4-5", label="Claude Haiku 4.5", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=0.8, output_usd_per_1m=4.0),
+            CloudModelSpec(key="cloud:claude:claude-haiku-4-5", provider="claude", model_id="claude-haiku-4-5", label="Claude Haiku 4.5", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=1.0, output_usd_per_1m=5.0),
         ],
     },
     "openai": {
         "name": "OpenAI ChatGPT",
         "base_url": "https://api.openai.com/v1",
+        "test_model": "gpt-4.1-mini",
         "models": [
+            CloudModelSpec(key="cloud:openai:gpt-5.4", provider="openai", model_id="gpt-5.4", label="GPT-5.4", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=2.5, output_usd_per_1m=15.0),
+            CloudModelSpec(key="cloud:openai:gpt-5", provider="openai", model_id="gpt-5", label="GPT-5", context_length=400_000, vision=True, tool_use=True, input_usd_per_1m=1.25, output_usd_per_1m=10.0),
+            CloudModelSpec(key="cloud:openai:gpt-5-mini", provider="openai", model_id="gpt-5-mini", label="GPT-5 Mini", context_length=400_000, vision=True, tool_use=True, input_usd_per_1m=0.25, output_usd_per_1m=2.0),
             CloudModelSpec(key="cloud:openai:gpt-4.1", provider="openai", model_id="gpt-4.1", label="GPT-4.1", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=2.0, output_usd_per_1m=8.0),
             CloudModelSpec(key="cloud:openai:gpt-4.1-mini", provider="openai", model_id="gpt-4.1-mini", label="GPT-4.1 Mini", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=0.4, output_usd_per_1m=1.6),
             CloudModelSpec(key="cloud:openai:o4-mini", provider="openai", model_id="o4-mini", label="o4-mini (Reasoning)", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=1.1, output_usd_per_1m=4.4),
@@ -112,20 +120,32 @@ CLOUD_PROVIDERS: dict[CloudProviderId, dict[str, Any]] = {
     "deepseek": {
         "name": "DeepSeek",
         "base_url": "https://api.deepseek.com/v1",
+        "test_model": "deepseek-chat",
         "models": [
             CloudModelSpec(key="cloud:deepseek:deepseek-chat", provider="deepseek", model_id="deepseek-chat", label="DeepSeek V3 Chat", context_length=128_000, vision=False, tool_use=True, input_usd_per_1m=0.27, output_usd_per_1m=1.10),
-            CloudModelSpec(key="cloud:deepseek:deepseek-reasoner", provider="deepseek", model_id="deepseek-reasoner", label="DeepSeek R1 Reasoner", context_length=128_000, vision=False, tool_use=False, input_usd_per_1m=0.55, output_usd_per_1m=2.19),
+            CloudModelSpec(key="cloud:deepseek:deepseek-reasoner", provider="deepseek", model_id="deepseek-reasoner", label="DeepSeek R1 Reasoner", context_length=128_000, vision=False, tool_use=True, input_usd_per_1m=0.55, output_usd_per_1m=2.19),
         ],
     },
     "gemini": {
         "name": "Google Gemini",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "test_model": "gemini-2.5-flash",
         "models": [
             CloudModelSpec(key="cloud:gemini:gemini-2.5-pro", provider="gemini", model_id="gemini-2.5-pro", label="Gemini 2.5 Pro", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=1.25, output_usd_per_1m=10.0),
             CloudModelSpec(key="cloud:gemini:gemini-2.5-flash", provider="gemini", model_id="gemini-2.5-flash", label="Gemini 2.5 Flash", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=0.15, output_usd_per_1m=0.60),
         ],
     },
 }
+
+
+def _is_openai_reasoning_or_gpt5(model_id: str) -> bool:
+    low = (model_id or "").strip().lower()
+    return low.startswith(("o1", "o3", "o4", "gpt-5"))
+
+
+def _is_deepseek_reasoner(model_id: str) -> bool:
+    low = (model_id or "").strip().lower()
+    return "reasoner" in low or "-r1" in low or low.endswith("r1")
 
 
 def _claude_content(content: Any) -> Any:
@@ -176,6 +196,95 @@ class CloudVault:
         with contextlib.suppress(FileNotFoundError):
             self._key_path(provider).unlink()
 
+    def _custom_models_path(self) -> Path:
+        return self.secrets_dir / "custom_models.json"
+
+    def _load_custom_models(self) -> dict[str, list[dict[str, Any]]]:
+        path = self._custom_models_path()
+        if not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {str(k): list(v) for k, v in raw.items() if isinstance(v, list)}
+        except Exception:
+            pass
+        return {}
+
+    def _save_custom_models(self, data: dict[str, list[dict[str, Any]]]) -> None:
+        path = self._custom_models_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def add_custom_model(
+        self,
+        provider: CloudProviderId,
+        model_id: str,
+        *,
+        label: str = "",
+        vision: bool = True,
+        tool_use: bool = True,
+    ) -> dict[str, Any]:
+        if provider not in CLOUD_PROVIDERS:
+            raise SecretError(f"Provider cloud sconosciuto: {provider}")
+        clean_id = model_id.strip()
+        if len(clean_id) < 2 or len(clean_id) > 120 or any(c.isspace() for c in clean_id):
+            raise SecretError("ID modello non valido (usa l'identificativo API esatto senza spazi, es. claude-opus-4-6 o gpt-5.4).")
+        clean_label = (label or "").strip()[:80] or clean_id
+        spec = CloudModelSpec(
+            key=f"cloud:{provider}:{clean_id}",
+            provider=provider,
+            model_id=clean_id,
+            label=clean_label,
+            context_length=200_000,
+            vision=bool(vision),
+            tool_use=bool(tool_use),
+            custom=True,
+        )
+        all_custom = self._load_custom_models()
+        entries = [e for e in all_custom.get(provider, []) if str(e.get("model_id", "")).lower() != clean_id.lower()]
+        entries.append(spec.model_dump())
+        all_custom[provider] = entries
+        self._save_custom_models(all_custom)
+        return spec.model_dump()
+
+    def delete_custom_model(self, provider: CloudProviderId, model_id: str) -> bool:
+        if provider not in CLOUD_PROVIDERS:
+            raise SecretError(f"Provider cloud sconosciuto: {provider}")
+        target = model_id.strip().lower()
+        all_custom = self._load_custom_models()
+        prev = all_custom.get(provider, [])
+        nxt = [e for e in prev if str(e.get("model_id", "")).lower() != target]
+        if len(nxt) == len(prev):
+            return False
+        all_custom[provider] = nxt
+        self._save_custom_models(all_custom)
+        return True
+
+    def _models_for_provider(self, pid: CloudProviderId) -> list[dict[str, Any]]:
+        presets = [m.model_dump() for m in CLOUD_PROVIDERS[pid]["models"]]
+        seen = {m["model_id"].lower() for m in presets}
+        for raw in self._load_custom_models().get(pid, []):
+            mid = str(raw.get("model_id") or "").strip()
+            if not mid or mid.lower() in seen:
+                continue
+            seen.add(mid.lower())
+            spec = CloudModelSpec(
+                key=f"cloud:{pid}:{mid}",
+                provider=pid,
+                model_id=mid,
+                label=str(raw.get("label") or mid),
+                context_length=int(raw.get("context_length") or 200_000),
+                vision=bool(raw.get("vision", True)),
+                tool_use=bool(raw.get("tool_use", True)),
+                input_usd_per_1m=float(raw.get("input_usd_per_1m") or 0.0),
+                output_usd_per_1m=float(raw.get("output_usd_per_1m") or 0.0),
+                custom=True,
+            )
+            presets.append(spec.model_dump())
+        return presets
+
     def status(self) -> dict[str, Any]:
         providers: list[dict[str, Any]] = []
         available_models: list[dict[str, Any]] = []
@@ -190,7 +299,7 @@ class CloudVault:
                     hint = f"…{key[-4:]}"
             except SecretError:
                 configured = False
-            models = [m.model_dump() for m in meta["models"]]
+            models = self._models_for_provider(pid)
             if configured:
                 available_models.extend(models)
             providers.append(
@@ -217,22 +326,30 @@ class CloudVault:
         if not key:
             return {"ok": False, "error": "Nessuna chiave salvata per questo provider."}
         try:
+            test_model = str(CLOUD_PROVIDERS[provider].get("test_model") or CLOUD_PROVIDERS[provider]["models"][-1].model_id)
             if provider == "claude":
                 resp = httpx.post(
                     "https://api.anthropic.com/v1/messages",
                     headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                    json={"model": "claude-haiku-4-5", "max_tokens": 8, "messages": [{"role": "user", "content": "ping"}]},
+                    json={"model": test_model, "max_tokens": 8, "messages": [{"role": "user", "content": "ping"}]},
                     timeout=15.0,
                 )
                 ok = resp.status_code == 200
                 return {"ok": ok, "status": resp.status_code, "error": None if ok else resp.text[:240]}
             else:
                 base = CLOUD_PROVIDERS[provider]["base_url"]
-                model_id = CLOUD_PROVIDERS[provider]["models"][-1].model_id
+                payload: dict[str, Any] = {
+                    "model": test_model,
+                    "messages": [{"role": "user", "content": "ping"}],
+                }
+                if provider == "openai" and _is_openai_reasoning_or_gpt5(test_model):
+                    payload["max_completion_tokens"] = 16
+                else:
+                    payload["max_tokens"] = 8
                 resp = httpx.post(
                     f"{base}/chat/completions",
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                    json={"model": model_id, "max_tokens": 8, "messages": [{"role": "user", "content": "ping"}]},
+                    json=payload,
                     timeout=15.0,
                 )
                 ok = resp.status_code == 200
@@ -258,13 +375,20 @@ class CloudVault:
             def once(extensions: dict[str, Any]) -> dict[str, Any]:
                 with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
                     resp = client.post(url, headers=headers, json=body, extensions=extensions)
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    detail = resp.text[:280].strip()
+                    msg = f"HTTP {resp.status_code} ({provider}/{model_id}): {detail}" if detail else f"HTTP {resp.status_code} ({provider}/{model_id})"
+                    req = getattr(resp, "request", None)
+                    if req is not None:
+                        raise httpx.HTTPStatusError(msg, request=req, response=resp)
+                    resp.raise_for_status()
                 return resp.json()
 
             return persistent(lambda: while_wanted(once, cancelled), cancelled, attempts=4, busy_too=True)
+
         key = self.load_key(provider)
         if not key:
-            raise SecretError(f"Chiave API mancante per {provider}. Configurala in Impostazioni -> Modelli Cloud.")
+            raise SecretError(f"Chiave API mancante per {provider}. Inseriscila in Benchmark -> API Frontiera o Impostazioni.")
 
         if provider == "claude":
             sys_parts: list[str] = []
@@ -275,18 +399,20 @@ class CloudVault:
                 if role == "system":
                     sys_parts.append(str(content))
                 elif role == "tool":
-                    anth_msgs.append(
-                        {
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "tool_result",
-                                    "tool_use_id": m.get("tool_call_id") or "call_1",
-                                    "content": str(content),
-                                }
-                            ],
-                        }
-                    )
+                    tool_block = {
+                        "type": "tool_result",
+                        "tool_use_id": m.get("tool_call_id") or "call_1",
+                        "content": str(content),
+                    }
+                    # Anthropic requires consecutive tool results in a single user turn
+                    if (
+                        anth_msgs
+                        and anth_msgs[-1].get("role") == "user"
+                        and isinstance(anth_msgs[-1].get("content"), list)
+                    ):
+                        anth_msgs[-1]["content"].append(tool_block)
+                    else:
+                        anth_msgs.append({"role": "user", "content": [tool_block]})
                 elif role == "assistant" and m.get("tool_calls"):
                     blocks: list[dict[str, Any]] = []
                     if content:
@@ -323,10 +449,13 @@ class CloudVault:
                 body,
             )
             text_out = ""
+            reasoning_parts: list[str] = []
             tool_calls_out: list[dict[str, Any]] = []
             for blk in data.get("content") or []:
                 if blk.get("type") == "text":
                     text_out += str(blk.get("text") or "")
+                elif blk.get("type") == "thinking":
+                    reasoning_parts.append(str(blk.get("thinking") or ""))
                 elif blk.get("type") == "tool_use":
                     tool_calls_out.append(
                         {
@@ -340,6 +469,7 @@ class CloudVault:
             ct = int(usage.get("output_tokens") or 0)
             return {
                 "content": text_out,
+                "reasoning": "\n\n".join(p for p in reasoning_parts if p),
                 "tool_calls": tool_calls_out,
                 "finish_reason": "length" if data.get("stop_reason") == "max_tokens" else "stop",
                 "prompt_tokens": pt,
@@ -354,9 +484,13 @@ class CloudVault:
         body = {
             "model": model_id,
             "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
         }
+        if provider == "openai" and _is_openai_reasoning_or_gpt5(model_id):
+            body["max_completion_tokens"] = max_tokens
+        else:
+            body["max_tokens"] = max_tokens
+            if not (provider == "deepseek" and _is_deepseek_reasoner(model_id)):
+                body["temperature"] = temperature
         if tools:
             body["tools"] = tools
         data = send(f"{base}/chat/completions", {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, body)
@@ -367,8 +501,9 @@ class CloudVault:
         ct = int(usage.get("completion_tokens") or 0)
         return {
             "content": str(msg.get("content") or ""),
+            "reasoning": str(msg.get("reasoning_content") or ""),
             "tool_calls": msg.get("tool_calls") or [],
-            "finish_reason": choice.get("finish_reason"),
+            "finish_reason": choice.get("finish_reason") or "stop",
             "prompt_tokens": pt,
             "completion_tokens": ct,
             "cost_usd": self.estimate_usd(provider, model_id, pt, ct),

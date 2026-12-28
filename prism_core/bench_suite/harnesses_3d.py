@@ -1157,38 +1157,51 @@ def _stroke_rect(buf: bytearray, w: int, h: int, x1: int, y1: int, x2: int, y2: 
 
 
 def generate_ui_grounding_fixture(check_spec: dict[str, Any], out_dir: Path) -> tuple[Path, str, list[dict[str, Any]]]:
-    """Generate a crisp 800x500 dark-UI screenshot PNG + exact accessibility tree."""
+    """Generate a dense 800x500 dark-UI screenshot PNG + 12-element nested accessibility tree with 3 decoys."""
     w = int(check_spec.get("canvas_w", 800))
     h = int(check_spec.get("canvas_h", 500))
     tx1, ty1, tx2, ty2 = [int(v) for v in check_spec["target_bbox"]]
+    scroll_y = int(check_spec.get("scroll_y", 36))
 
     buf = bytearray([14, 15, 13] * (w * h))
-    # Window chrome & topbar
-    _fill_rect(buf, w, h, 0, 0, w, 42, (24, 24, 22))
+    # Window chrome & topbar (contains Decoy #1: disabled header "Deploy Release")
+    _fill_rect(buf, w, h, 0, 0, w, 46, (24, 24, 22))
     _stroke_rect(buf, w, h, 0, 0, w, h, (56, 55, 50), 2)
+    header_decoy = [612, 8, 766, 38]
+    _fill_rect(buf, w, h, *header_decoy, (36, 36, 34))
+    _stroke_rect(buf, w, h, *header_decoy, (78, 78, 74), 1)
     # Left sidebar
-    _fill_rect(buf, w, h, 2, 42, 180, h - 2, (19, 19, 17))
+    _fill_rect(buf, w, h, 2, 46, 180, h - 2, (19, 19, 17))
     for i in range(5):
         _fill_rect(buf, w, h, 18, 66 + i * 44, 160, 96 + i * 44, (32, 33, 30) if i != 2 else (40, 58, 34))
-    # Main card panel
-    _fill_rect(buf, w, h, 206, 68, 774, 466, (21, 21, 19))
-    _stroke_rect(buf, w, h, 206, 68, 774, 466, (66, 65, 58), 2)
-    # Status bar placeholders
-    _fill_rect(buf, w, h, 232, 102, 520, 122, (70, 74, 64))
-    _fill_rect(buf, w, h, 232, 140, 740, 210, (29, 30, 27))
-    _stroke_rect(buf, w, h, 232, 140, 740, 210, (48, 49, 44), 1)
-    # Secondary buttons (distractors)
+    # Main card panel: Staging panel (top) + Production Rollout panel (bottom)
+    _fill_rect(buf, w, h, 206, 62, 774, 212, (21, 21, 24))
+    _stroke_rect(buf, w, h, 206, 62, 774, 212, (62, 66, 82), 2)
+    _fill_rect(buf, w, h, 206, 228, 774, 476, (21, 21, 19))
+    _stroke_rect(buf, w, h, 206, 228, 774, 476, (66, 65, 58), 2)
+
+    # Decoy #2: Staging blue button inside Staging panel
+    staging_box = [232, 148, 388, 188]
+    _fill_rect(buf, w, h, *staging_box, (30, 56, 92))
+    _stroke_rect(buf, w, h, *staging_box, (84, 148, 226), 2)
+    # Decoy #3: Canary amber button inside Staging panel
+    canary_box = [410, 148, 608, 188]
+    _fill_rect(buf, w, h, *canary_box, (86, 62, 22))
+    _stroke_rect(buf, w, h, *canary_box, (224, 172, 68), 2)
+    # Secondary buttons in Production Rollout panel
     cancel_box = [232, ty1, 342, ty2]
-    export_box = [232, 238, 378, 278]
+    export_box = [232, 256, 378, 294]
+    rollback_box = [398, 256, 548, 294]
     _fill_rect(buf, w, h, *cancel_box, (48, 26, 28))
     _stroke_rect(buf, w, h, *cancel_box, (140, 70, 78), 2)
     _fill_rect(buf, w, h, *export_box, (34, 36, 44))
     _stroke_rect(buf, w, h, *export_box, (92, 98, 118), 2)
-    # Target Green Primary CTA: Deploy Release
+    _fill_rect(buf, w, h, *rollback_box, (52, 38, 32))
+    _stroke_rect(buf, w, h, *rollback_box, (158, 108, 84), 2)
+    # TRUE TARGET: Green Primary CTA "Deploy Release" in Production Rollout panel
     _fill_rect(buf, w, h, tx1, ty1, tx2, ty2, (46, 98, 42))
     _stroke_rect(buf, w, h, tx1, ty1, tx2, ty2, (144, 201, 97), 3)
-    # Highlight indicator bar inside button
-    _fill_rect(buf, w, h, tx1 + 16, ty1 + 18, tx2 - 16, ty2 - 18, (224, 245, 206))
+    _fill_rect(buf, w, h, tx1 + 16, ty1 + 17, tx2 - 16, ty2 - 17, (224, 245, 206))
 
     png_bytes = _encode_rgb_png(w, h, buf)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1196,20 +1209,28 @@ def generate_ui_grounding_fixture(check_spec: dict[str, Any], out_dir: Path) -> 
     png_path.write_bytes(png_bytes)
 
     a11y_tree = [
-        {"id": "nav_dashboard", "ref": "e1", "role": "button", "label": "Dashboard", "name": "Dashboard", "enabled": True, "style": "muted", "bbox": [18, 66, 160, 96]},
-        {"id": "nav_releases", "ref": "e2", "role": "button", "label": "Releases (Active)", "name": "Releases (Active)", "enabled": True, "style": "active", "bbox": [18, 154, 160, 184]},
-        {"id": "btn_export_logs", "ref": "e3", "role": "button", "label": "Export Audit Logs", "name": "Export Audit Logs", "enabled": True, "style": "secondary", "bbox": export_box},
-        {"id": "btn_cancel", "ref": "e4", "role": "button", "label": "Cancel", "name": "Cancel", "enabled": False, "disabled": True, "style": "danger_disabled", "bbox": cancel_box},
+        {"id": "btn_deploy_header_disabled", "ref": "e1", "role": "button", "panel": "Topbar", "label": "Deploy Release", "name": "Deploy Release", "enabled": False, "disabled": True, "style": "muted_disabled", "bbox": header_decoy},
+        {"id": "nav_dashboard", "ref": "e2", "role": "button", "panel": "Sidebar", "label": "Dashboard", "name": "Dashboard", "enabled": True, "style": "muted", "bbox": [18, 66, 160, 96]},
+        {"id": "nav_builds", "ref": "e3", "role": "button", "panel": "Sidebar", "label": "Build Queue", "name": "Build Queue", "enabled": True, "style": "muted", "bbox": [18, 110, 160, 140]},
+        {"id": "nav_releases", "ref": "e4", "role": "button", "panel": "Sidebar", "label": "Releases (Active)", "name": "Releases (Active)", "enabled": True, "style": "active", "bbox": [18, 154, 160, 184]},
+        {"id": "nav_audit", "ref": "e5", "role": "button", "panel": "Sidebar", "label": "Audit Trail", "name": "Audit Trail", "enabled": True, "style": "muted", "bbox": [18, 198, 160, 228]},
+        {"id": "btn_deploy_staging", "ref": "e6", "role": "button", "panel": "Staging Preview", "label": "Deploy Staging", "name": "Deploy Staging", "enabled": True, "style": "secondary_blue", "bbox": staging_box},
+        {"id": "btn_deploy_canary", "ref": "e7", "role": "button", "panel": "Staging Preview", "label": "Deploy Release (Canary)", "name": "Deploy Release (Canary)", "enabled": True, "style": "warning_amber", "bbox": canary_box},
+        {"id": "btn_export_logs", "ref": "e8", "role": "button", "panel": "Production Rollout", "label": "Export Audit Logs", "name": "Export Audit Logs", "enabled": True, "style": "secondary", "bbox": export_box},
+        {"id": "btn_rollback_prev", "ref": "e9", "role": "button", "panel": "Production Rollout", "label": "Rollback Previous", "name": "Rollback Previous", "enabled": True, "style": "warning", "bbox": rollback_box},
+        {"id": "btn_cancel", "ref": "e10", "role": "button", "panel": "Production Rollout", "label": "Cancel", "name": "Cancel", "enabled": False, "disabled": True, "style": "danger_disabled", "bbox": cancel_box},
         {
             "id": str(check_spec["target_id"]),
-            "ref": "e5",
+            "ref": "e11",
             "role": "button",
+            "panel": "Production Rollout",
             "label": str(check_spec["target_label"]),
             "name": str(check_spec["target_label"]),
             "enabled": True,
             "risk": "low",
             "style": "primary_green",
             "bbox": [tx1, ty1, tx2, ty2],
+            "scroll_y": scroll_y,
         },
     ]
 

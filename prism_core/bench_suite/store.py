@@ -183,10 +183,12 @@ class BenchStore:
         return sid
 
     @staticmethod
-    def classify_profile(pack: str, pillars: list[str]) -> str:
+    def classify_profile(pack: str, pillars: list[str], suite_version: str = "") -> str:
         pset = {p.lower() for p in pillars if p}
         if pset and pset.issubset({"blender_3d", "threejs"}):
             return "3d_only"
+        if pack == "full" and str(suite_version).startswith("3."):
+            return "full_v3"
         if pack in ("quick", "standard", "full"):
             return pack
         return "custom"
@@ -237,7 +239,7 @@ class BenchStore:
                         "title": str(r["title"]),
                         "status": str(r["status"]),
                         "pack": str(r["pack"]),
-                        "profile_id": self.classify_profile(str(r["pack"]), seen_pillars),
+                        "profile_id": self.classify_profile(str(r["pack"]), seen_pillars, str(r["suite_version"] or "")),
                         "seed": int(r["seed"]),
                         "ctx_size": int(r["ctx_size"]),
                         "temperature": float(r["temperature"]),
@@ -272,7 +274,7 @@ class BenchStore:
         for s in real_sessions:
             by_profile.setdefault(s["profile_id"], []).append(s)
 
-        profile_order = ["quick", "standard", "full", "3d_only", "custom"]
+        profile_order = ["full_v3", "full", "standard", "quick", "3d_only", "custom"]
         available_profiles: list[dict[str, Any]] = []
         for pid in profile_order:
             slist = by_profile.get(pid)
@@ -299,7 +301,12 @@ class BenchStore:
 
         chosen_pid = profile if (profile in by_profile) else max(
             available_profiles,
-            key=lambda p: (p["model_count"], p["scan_count"]),
+            key=lambda p: (
+                p["profile_id"] == "full_v3",
+                p["profile_id"] == "full",
+                p["model_count"],
+                p["scan_count"],
+            ),
         )["profile_id"]
 
         # Process oldest -> newest so latest scan of each model cleanly wins (unless newest only errored where older succeeded)

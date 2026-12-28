@@ -1,14 +1,15 @@
 # Prism — passaggio di consegne
 
-Aggiornato il 27 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
+Aggiornato il 28 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
 
-## Stato al 27 dicembre 2026
+## Stato al 28 dicembre 2026
 
-Versione attuale: **v0.9.1** ([note](docs/RELEASE_v0.9.1.md), [changelog](CHANGELOG.md)), sul ramo principale `main`: integrazione nativa **Basalt-RTX40 (`v0.3.19`)** + DFlash2 + Visione dinamica, **Strata Engine `0.2.44`** (`nemochonk-0.1.96`) + DMTP-5 + Visione CPU, aggiornamento `llama-server` a **`b13494` (CUDA 13)**, catalogo Muse Glimmer 1.5 Ora e schermata iniziale aggiornata. Su GitHub sono pubblicate le release fino a `v0.9.1`. L'obiettivo di roadmap resta portare l'agente al livello di Claude Code e opencode.
+Versione attuale: **v0.9.2** ([note](docs/RELEASE_v0.9.2.md), [changelog](CHANGELOG.md)), sul ramo principale `main`: ridisegno completo del **Benchmark** in stile Arena a 3 schede (**Classifica**, **Errori & Analisi**, **Laboratorio 3D**), suite **Prova Unica v3.0 "Frontier-Hard"** anti-saturazione (32 task, profilo `full_v3` separato da `Archivio v2`), **benchmark modelli di frontiera via API** (Anthropic, OpenAI, DeepSeek, Gemini, chiavi cifrate DPAPI + ID personalizzati), **Laboratorio 3D** con 5 Master Prompt progressivi + foto di riferimento → 3D, e fix definitivo dell'errore `runtime_missing` (`start_lock` + `LoadingGuard` + `take_if(|rt| rt.ready)`). Su GitHub sono pubblicate le release fino a `v0.9.2`. L'obiettivo di roadmap resta portare l'agente al livello di Claude Code e opencode.
 
 | Area | Che cosa c'è adesso |
 | --- | --- |
-| Runtime e Visione | `llama-server b13494` (CUDA 13), **Basalt-RTX40 v0.3.19** (`.basalt`, DFlash2, `--kv int8`, `--ple-io direct` su NVMe / `ram --resident-experts` su HDD, `--vision dynamic`), **Strata 0.2.44** (`NemoChonk-Nano-95B` a 64K con `DMTP-5` e `Vision.strata` su CPU a 0 VRAM extra) e `qwen4_fast`. Tutti e 4 i modelli locali principali espongono la Visione nativa in Chat e Modelli. |
+| Benchmark v3.0 Hard & API Frontiera | Interfaccia Arena pulita a 3 schede (**Classifica**, **Errori & Analisi** con controllo esatto dei punti falliti e progresso cronologico, **Laboratorio 3D** con 5 Master Prompt progressivi + foto → 3D). Prova Unica da 32 task (`32K`, `T = 0`, `Seed 42`) anti-saturazione su Agentica, Computer Use, Long Context, Reasoning e Chrome CDP, con confronto diretto tra modelli locali e API di frontiera (`FrontierApiDrawer.tsx`, `cloud.py`, DPAPI, costi `$USD`). Profilo `full_v3` separato da `Archivio v2`. |
+| Runtime e Visione | `llama-server b13494` (CUDA 13), **Basalt-RTX40 v0.3.19** (`.basalt`, DFlash2, `--kv int8`, `--ple-io direct` su NVMe / `ram --resident-experts` su HDD, `--vision dynamic`), **Strata 0.2.44** (`NemoChonk-Nano-95B` a 64K con `DMTP-5` e `Vision.strata` su CPU a 0 VRAM extra) e `qwen4_fast`. Avvio serializzato con `start_lock` + `LoadingGuard` e auto-unload protetto da `take_if(|rt| rt.ready)` (`chat/mod.rs`). Tutti e 4 i modelli locali principali espongono la Visione nativa in Chat, Modelli e Lab 3D. |
 | Memoria | Una sola, automatica, per progetto. Capisce i cambi di idea detti con parole proprie; una frase del modello non sostituisce mai una scelta della persona. Unico comando: **Elimina memoria**. |
 | Agente in ogni chat | Con un modello locale gli strumenti ci sono sempre, web e app compresi (`web.py`, `open_on_pc.py`). Il lavoro resta noto da un messaggio all'altro (`follow_up.py`, `agent_history`), gli output lunghi si possono riaprire (`long_output.py`) e le regole del progetto comprendono `CLAUDE.md` e le sottocartelle (`rules.py`). |
 | Permessi e domande | Un sì può valere per sempre per un solo comando, cartella o strumento, in un solo progetto (`permissions.py`, elenco in **Impostazioni**). I file fuori dal progetto si raggiungono con il consenso (`outside.py`). Il modello può fare domande a scelta (`asking.py`) e apre le guide dalla descrizione (`workspace_skills.py`). |
@@ -32,6 +33,13 @@ Versione attuale: **v0.9.1** ([note](docs/RELEASE_v0.9.1.md), [changelog](CHANGE
 L'installer creato in locale finisce in `release/installer/`, fuori dal repository; lo stesso file è nella release su GitHub.
 
 Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`, `desktop/src-tauri/tauri.conf.json`, `Cargo.toml` e `Cargo.lock`. Un test (`installer/tests/`) controlla che siano uguali fra loro e nei documenti.
+
+### Verifiche del 28 dicembre (v0.9.2)
+
+- **Test automatici:** **991 test Python** (inclusi `12/12` `test_bench_suite.py` con Chrome CDP live su `#plan-search`, modale e blocco loop Pausa, più unicità brute-force di CSP 6 entità e 4 auditori su 10 seed), **217 Vitest** e **47 Rust** superati; TypeScript ed ESLint senza errori.
+- **Audit saturazione v2 → v3.0 Hard:** verificate le 3 run v2 complete (`NemoChonk-Nano-95B`, `Muse-Glimmer-1.5-30B`, `Qwen4-35B`, tutte al 100% su 21/32 task e 27/32 risolti); rimossi tutti gli aiuti (`# BUG:`, hint wizard, spoiler prompt, bbox flat) e separato il profilo `full_v3` da `Archivio v2`.
+- **Stabilità avvio runtime (`runtime_missing`):** verificato a freddo `Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf` (`13,2 s` di boot senza race né auto-unload prematuro) + 2 nuovi test unitari Rust su `start_lock`/`LoadingGuard`.
+- **Installer Windows v0.9.2:** compilato con `llama-server b13494` (CUDA 13) + `multilingual-e5-small` e installato in-place sul PC.
 
 ### Verifiche del 27 dicembre (v0.9.1)
 

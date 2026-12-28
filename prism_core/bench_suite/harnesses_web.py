@@ -233,6 +233,21 @@ def run_web_cdp_benchmark(
                 )
                 if not isinstance(ctrl_probe, dict):
                     ctrl_probe = {}
+
+                # Verify Pause actually froze canvas motion!
+                time.sleep(0.15)
+                shot_p0 = browser.screenshot(with_som=False)
+                fp0 = Path(shot_p0["abs_path"])
+                b_p0 = fp0.read_bytes()
+                fp0.unlink(missing_ok=True)
+                time.sleep(0.35)
+                shot_p1 = browser.screenshot(with_som=False)
+                fp1 = Path(shot_p1["abs_path"])
+                b_p1 = fp1.read_bytes()
+                fp1.unlink(missing_ok=True)
+                paused_motion = _png_motion_ratio(b_p0, b_p1)
+                pause_froze = bool(ctrl_probe.get("btnChanged")) and paused_motion < 0.001
+
                 post_errs = _eval("window.__prism_errors || []")
                 if isinstance(post_errs, list):
                     js_errors = post_errs
@@ -253,20 +268,26 @@ def run_web_cdp_benchmark(
                     CheckDetail(
                         name="visual_contrast",
                         passed=contrast >= 6.0,
-                        weight=1.5,
+                        weight=1.2,
                         detail=f"Contrasto luminanza stddev={contrast}",
                     ),
                     CheckDetail(
                         name="real_frame_motion",
-                        passed=motion_ratio >= 0.0012,
-                        weight=3.0,
+                        passed=motion_ratio >= 0.0015,
+                        weight=2.5,
                         detail=f"Pixel animati tra frame_0 e frame_1: {motion_ratio * 100:.2f}%",
                     ),
                     CheckDetail(
                         name="interactive_controls",
                         passed=bool(info.get("has_btn")) and bool(info.get("has_slider")) and bool(ctrl_probe.get("btnChanged")) and bool(ctrl_probe.get("sliderOk")),
-                        weight=1.5,
+                        weight=1.3,
                         detail=f"Toggle={ctrl_probe.get('btnChanged')}, Slider={ctrl_probe.get('sliderOk')}",
+                    ),
+                    CheckDetail(
+                        name="pause_actually_freezes_loop",
+                        passed=pause_froze,
+                        weight=2.0,
+                        detail=f"Moto dopo Pausa: {paused_motion * 100:.3f}% (atteso < 0.1%)",
                     ),
                 ]
                 score = _score_checks(checks)
@@ -326,21 +347,37 @@ def run_web_cdp_benchmark(
                   let filterWorked = false;
                   let cAll = 0;
                   let cFilt = 0;
+                  const cardSel = document.querySelectorAll('[data-category]').length >= 2 ? '[data-category]' : '.card, article';
+                  const visCards = () => Array.from(document.querySelectorAll(cardSel)).filter(el => {
+                    const st = getComputedStyle(el);
+                    return st.display !== 'none' && st.visibility !== 'hidden' && !el.hidden && el.offsetWidth > 0 && el.offsetHeight > 0;
+                  });
+                  const visCount = () => visCards().length;
                   if (filters.length >= 2) {
-                    const cardSel = document.querySelectorAll('[data-category]').length >= 2 ? '[data-category]' : '.card, article';
-                    const visCount = () => Array.from(document.querySelectorAll(cardSel)).filter(el => {
-                      const st = getComputedStyle(el);
-                      return st.display !== 'none' && st.visibility !== 'hidden' && !el.hidden && el.offsetWidth > 0 && el.offsetHeight > 0;
-                    }).length;
                     cAll = visCount();
                     const nonAll = filters.find(f => (f.getAttribute('data-filter') || '').toLowerCase() !== 'all') || filters[1];
                     nonAll.click();
                     cFilt = visCount();
                     filterWorked = cAll >= 2 && cFilt > 0 && cFilt < cAll;
+                    const allBtn = filters.find(f => (f.getAttribute('data-filter') || '').toLowerCase() === 'all');
+                    if (allBtn) allBtn.click();
+                  }
+                  const searchInp = document.querySelector('#plan-search, input[type="search"]');
+                  let searchWorked = false;
+                  if (searchInp) {
+                    const beforeSearch = visCount();
+                    searchInp.value = 'zz_nomatch_prism_999';
+                    searchInp.dispatchEvent(new Event('input', { bubbles: true }));
+                    const zeroCount = visCount();
+                    searchInp.value = '';
+                    searchInp.dispatchEvent(new Event('input', { bubbles: true }));
+                    const restoredCount = visCount();
+                    searchWorked = beforeSearch >= 2 && zeroCount === 0 && restoredCount >= beforeSearch;
                   }
                   const openModal = document.querySelector('#open-modal, [data-open-modal]');
                   const modal = document.querySelector('#modal, [role="dialog"]');
                   let modalWorked = false;
+                  let modalClosed = false;
                   if (openModal && modal) {
                     const isVisible = (el) => {
                       const st = getComputedStyle(el);
@@ -351,6 +388,14 @@ def run_web_cdp_benchmark(
                     openModal.click();
                     const afterVis = isVisible(modal);
                     modalWorked = afterVis && !beforeVis;
+                    if (modalWorked) {
+                      const closeBtn = modal.querySelector('#close-modal, [data-close-modal], .close, button[aria-label*="close" i], button');
+                      if (closeBtn) closeBtn.click();
+                      if (isVisible(modal)) {
+                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                      }
+                      modalClosed = !isVisible(modal);
+                    }
                   }
                   return {
                     has_keyframes: hasKeyframes,
@@ -360,7 +405,10 @@ def run_web_cdp_benchmark(
                     cards_all: cAll,
                     cards_filtered: cFilt,
                     filter_worked: filterWorked,
+                    has_search: !!searchInp,
+                    search_worked: searchWorked,
                     modal_worked: modalWorked,
+                    modal_closed: modalClosed,
                     text_len: bodyBefore.trim().length,
                   };
                 })()"""
@@ -381,25 +429,31 @@ def run_web_cdp_benchmark(
                 CheckDetail(
                     name="billing_toggle_interactive",
                     passed=bool(dom_probe.get("has_toggle")) and bool(dom_probe.get("toggle_changed")),
-                    weight=2.0,
+                    weight=1.8,
                     detail=f"Toggle presente={dom_probe.get('has_toggle')}, muta prezzi={dom_probe.get('toggle_changed')}",
                 ),
                 CheckDetail(
                     name="category_filter_interactive",
                     passed=int(dom_probe.get("filter_count") or 0) >= 2 and bool(dom_probe.get("filter_worked")),
-                    weight=2.0,
+                    weight=1.8,
                     detail=f"Filtri={dom_probe.get('filter_count')}, filtraggio attivo={dom_probe.get('filter_worked')}",
                 ),
                 CheckDetail(
-                    name="modal_dialog_interactive",
-                    passed=bool(dom_probe.get("modal_worked")),
-                    weight=1.5,
-                    detail=f"Apertura modal funzionante={dom_probe.get('modal_worked')}",
+                    name="live_search_filter",
+                    passed=bool(dom_probe.get("has_search")) and bool(dom_probe.get("search_worked")),
+                    weight=1.8,
+                    detail=f"Ricerca #plan-search presente={dom_probe.get('has_search')}, filtra live={dom_probe.get('search_worked')}",
+                ),
+                CheckDetail(
+                    name="modal_open_and_close",
+                    passed=bool(dom_probe.get("modal_worked")) and bool(dom_probe.get("modal_closed")),
+                    weight=1.8,
+                    detail=f"Modal apre={dom_probe.get('modal_worked')}, chiude={dom_probe.get('modal_closed')}",
                 ),
                 CheckDetail(
                     name="css_animation_and_visual",
                     passed=bool(dom_probe.get("has_keyframes")) and contrast >= 8.0 and int(dom_probe.get("text_len") or 0) >= 80,
-                    weight=1.5,
+                    weight=1.3,
                     detail=f"@keyframes={dom_probe.get('has_keyframes')}, contrasto={contrast}",
                 ),
             ]

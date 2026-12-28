@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,7 @@ from .. import blender_headless
 from ..benchmark import BenchmarkStore, MeasuredBenchmark
 from ..cloud import CloudVault
 from ..hardware import HardwareService
-from .harnesses_3d import find_node_executable, find_three_cjs_path
+from .harnesses_3d import find_node_executable, find_three_cjs_path, run_threejs_benchmark
 from .models import (
     PACK_INFO,
     PILLAR_INFO,
@@ -24,16 +26,17 @@ from .models import (
     BenchSessionCreateReq,
     BenchTaskDef,
     BenchTaskResult,
+    BenchVisual3DReq,
     BenchVoteReq,
     CheckDetail,
     ExportFormat,
 )
-from .runners import execute_task
+from .runners import call_model, execute_task
 from .scoring import build_duel, build_quant_analysis, build_report, compute_effective_score, export_report
 from .store import BenchStore
 from .tasks import build_all_tasks, select_tasks
 
-SUITE_VERSION = "2.0.0"
+SUITE_VERSION = "3.0.0"
 
 
 class BenchSuiteService:
@@ -80,9 +83,21 @@ class BenchSuiteService:
         }
 
     def overview(self, seed: int = 42, ctx_size: int = 16384) -> dict[str, Any]:
+        tools = self.tool_readiness()
+        vram = float(tools.get("hardware", {}).get("usable_vram_gb") or 0.0)
+        canonical_ctx = 32768 if vram >= 12.0 else (16384 if vram >= 7.0 or vram <= 0.0 else 8192)
         tasks = build_all_tasks(seed=seed, ctx_size=ctx_size)
         return {
             "suite_version": SUITE_VERSION,
+            "canonical": {
+                "pack": "full",
+                "seed": 42,
+                "ctx_size": canonical_ctx,
+                "temperature": 0.0,
+                "max_tokens": 6144,
+                "repeats": 1,
+                "task_count": len(tasks),
+            },
             "pillars": [PILLAR_INFO[p] for p in PILLAR_ORDER],
             "packs": [PACK_INFO[k] for k in ("quick", "standard", "full", "custom")],  # type: ignore[index]
             "tasks": [
@@ -102,7 +117,7 @@ class BenchSuiteService:
                 }
                 for t in tasks
             ],
-            "tools": self.tool_readiness(),
+            "tools": tools,
             "cloud_models": self.cloud_vault.status().get("models", []) if self.cloud_vault else [],
         }
 
@@ -398,6 +413,106 @@ class BenchSuiteService:
         raw = content.encode("utf-8")
         dest.write_bytes(raw)
         return {"ok": True, "path": str(dest), "filename": dest.name, "bytes": len(raw)}
+
+    def run_visual_3d(self, req: BenchVisual3DReq) -> dict[str, Any]:
+        """Run a standalone visual 3D Three.js live scene challenge (with optional reference photo)."""
+        if req.reference_image:
+            if not re.fullmatch(r"data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+", req.reference_image):
+                raise ValueError("Formato immagine di riferimento non valido (usa PNG, JPEG o WebP).")
+            if not req.runtime.vision:
+                raise ValueError("Il modello selezionato non supporta la visione: scegli un modello con Visione per usare una foto di riferimento.")
+
+        system_prompt = (
+            "You are a Principal Three.js / WebGL Creative Technologist (Three.js r180+).\n"
+            "Write ONE self-contained JavaScript snippet inside a single ```javascript``` code block defining:\n"
+            "```js\n"
+            "function buildScene(THREE, scene, camera) {\n"
+            "  // Construct rich 3D meshes, groups, PBR materials, lights, and position `camera` + `camera.lookAt(...)`.\n"
+            "  // Return an animation callback `function animate(t) { ... }` where `t` is elapsed seconds.\n"
+            "  return function animate(t) { /* update rotations/positions cleanly */ };\n"
+            "}\n"
+            "```\n"
+            "Strict rules:\n"
+            "- Do NOT access `window`, `document`, `fetch`, external URLs, or external textures/fonts — use 100% procedural Three.js geometries, materials, and lighting.\n"
+            "- Use real `THREE.MeshStandardMaterial` / `THREE.MeshPhysicalMaterial` / `THREE.PointsMaterial` / `THREE.LineBasicMaterial` and real lights (`DirectionalLight`, `PointLight`, `HemisphereLight`).\n"
+            "- Build rich, detailed, recognizable geometry with clear silhouette, grounded proportions, and multiple distinct PBR materials (NEVER empty primitive boxes!).\n"
+            "- Position `camera` cleanly so the entire subject fills the frame nicely.\n"
+            "- If motion or animation is requested, ensure `animate(t)` visibly animates scene objects deterministically as a function of `t` (zero NaN).\n"
+            "- Keep the code clean and complete (~90-180 lines, minimal comments) so it finishes cleanly without truncation."
+        )
+
+        user_text = req.prompt.strip()
+        if req.reference_image:
+            user_text += (
+                "\n\nREFERENCE IMAGE ATTACHED: Study the reference photo carefully and reconstruct the subject's silhouette, "
+                "structural proportions, openings, colors, materials, and lighting as a detailed 3D Three.js scene. "
+                "Add a gentle turntable or subtle ambient animation in `animate(t)` unless another motion is requested."
+            )
+            user_content: Any = [
+                {"type": "text", "text": user_text},
+                {"type": "image_url", "image_url": {"url": req.reference_image}},
+            ]
+        else:
+            user_content = user_text
+
+        met = call_model(
+            runtime=req.runtime,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            temperature=req.temperature,
+            max_tokens=max(2048, min(8192, int(req.max_tokens))),
+            seed=int(req.seed),
+            timeout_s=180.0,
+            cloud_vault=self.cloud_vault,
+            hardware=self.hardware,
+        )
+
+        attempt_dir = self.store.artifacts_root / "visual3d_lab" / f"v3d_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+        check_spec = {
+            "min_meshes": 5,
+            "min_triangles": 400,
+            "min_lights": 2,
+            "min_materials": 2,
+            "require_points": False,
+            "require_motion": False,
+            "min_animated_objects": 1,
+        }
+        score, checks, artifacts, code, fk = run_threejs_benchmark(
+            met["content"],
+            check_spec,
+            attempt_dir,
+            title=req.title or "Laboratorio 3D Prism",
+            timeout_s=30.0,
+        )
+
+        scene_bundle = None
+        html_str = None
+        if artifacts.get("scene_json_path"):
+            sp = Path(artifacts["scene_json_path"])
+            if sp.is_file():
+                scene_bundle = json.loads(sp.read_text(encoding="utf-8"))
+        if artifacts.get("html_path"):
+            hp = Path(artifacts["html_path"])
+            if hp.is_file():
+                html_str = hp.read_text(encoding="utf-8")
+
+        return {
+            "ok": scene_bundle is not None,
+            "score": round(score * 100.0, 1),
+            "failure_kind": fk,
+            "checks": [c.model_dump() for c in checks],
+            "stats": artifacts.get("stats", {}),
+            "scene_bundle": scene_bundle,
+            "html": html_str,
+            "extracted_code": code,
+            "raw_output": str(met.get("content", ""))[:18000],
+            "decode_tps": met.get("decode_tps"),
+            "ttft_ms": met.get("ttft_ms"),
+            "duration_ms": met.get("duration_ms"),
+            "output_tokens": met.get("output_tokens", 0),
+        }
 
     def open_or_reveal_file(self, path: str, *, reveal: bool = False) -> dict[str, Any]:
         p = Path(path).expanduser().resolve()

@@ -2,7 +2,7 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate:** **130 endpoint HTTP** (`13` Memory Engine + `78` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **41 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **133 endpoint HTTP** (`13` Memory Engine + `81` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **41 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -28,9 +28,9 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (117 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (120 rotte)
 
-Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`74` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`81` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
 
 ### Hardware & Benchmark Reali
 
@@ -236,23 +236,25 @@ Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub
 | `POST` | `/v1/skills/workspace` | Elenca le guide `SKILL.md` del progetto con la loro descrizione; `matched` indica quelle nominate nel messaggio |
 | `POST` | `/v1/skills/import` | Importa guide da un repo GitHub pubblico nel workspace indicato |
 
-### Cloud DPAPI Vault
+### Cloud DPAPI Vault & Modelli di Frontiera (7 rotte)
 
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` | `/v1/cloud/status` | Stato configurazione provider cloud (senza mai esporre le chiavi in chiaro) |
+| `GET` | `/v1/cloud/status` | Stato configurazione provider cloud (Anthropic, OpenAI, DeepSeek, Gemini, OpenRouter, Groq) e catalogo modelli configurati (senza mai esporre le chiavi in chiaro) |
 | `POST` | `/v1/cloud/key` | Cifra e salva la chiave API del provider tramite **Windows DPAPI** |
 | `DELETE` | `/v1/cloud/key/{provider}` | Rimuove la chiave cifrata del provider dal vault locale |
 | `POST` | `/v1/cloud/test/{provider}` | Verifica la validità della chiave e connettività del provider |
-| `POST` | `/v1/cloud/chat` | Inoltra una richiesta chat al provider cloud configurato (`0 VRAM`) |
+| `POST` | `/v1/cloud/models/custom` | Registra un ID modello cloud personalizzato (`provider`, `model_id`, `label`, `vision`) nel catalogo locale |
+| `DELETE` | `/v1/cloud/models/custom/{provider}/{model_id}` | Rimuove un modello cloud personalizzato |
+| `POST` | `/v1/cloud/chat` | Inoltra una richiesta chat al provider cloud configurato (`0 VRAM`, compatibile con Anthropic `tool_result` paralleli, OpenAI `GPT-5`/`o4-mini` e DeepSeek R1 `reasoning_content`) |
 
-### Unified Monster Benchmark Suite (18 rotte)
+### Unified Benchmark Suite v3.0 "Frontier-Hard" & Laboratorio 3D (19 rotte)
 
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` | `/v1/bench/overview` | Elenco pilastri, pacchetti, 32 task progressivi con seed, stato motori (Blender, Three.js, Chrome CDP, Node, GPU) e modelli cloud |
-| `GET` | `/v1/bench/sessions` | Storico pulito delle scansioni per modello (`include_comparisons=false` di default) |
-| `GET` | `/v1/bench/global` | **Classifica Automatica Unificata** (`global:<profile>`) di tutti i modelli testati per profilo (`auto`, `quick`, `standard`, `full`, `3d_only`) |
+| `GET` | `/v1/bench/overview` | Elenco pilastri, pacchetti, configurazione canonica bloccata (`32K`, `T=0`, `Seed 42`), 32 task v3.0 Hard (`suite_version: "3.0.0"`), stato motori (Blender, Three.js, Chrome CDP, Node, GPU) e modelli cloud configurati |
+| `GET` | `/v1/bench/sessions` | Storico pulito delle scansioni per modello (`include_comparisons=false` di default) con `profile_id` (`full_v3`, `full`, `standard`, `quick`, `3d_only`, `custom`) |
+| `GET` | `/v1/bench/global` | **Classifica Automatica Unificata** (`global:<profile>`) di tutti i modelli testati per profilo (`auto` privilegia `full_v3` > `full` v2 > altri, mantenendo `Archivio v2` isolato) |
 | `POST` | `/v1/bench/sessions` | Crea una nuova sessione di benchmark persistita in SQLite |
 | `GET` | `/v1/bench/sessions/{session_id}` | Report completo (supporta sia `bench_*` sia virtuali `global:<profile>`) |
 | `POST` | `/v1/bench/sessions/{session_id}/execute` | Esegue un singolo task deterministico sul modello locale/cloud e aggiorna matrice + artefatti |
@@ -268,6 +270,7 @@ Prism scopre i file `SKILL.md` del workspace e importa le guide da un URL GitHub
 | `POST` | `/v1/bench/sessions/{session_id}/export_save` | Salva nativamente il report su disco (percorso scelto dal dialogo Windows o `Downloads/Kikkoderiso-Benchmarks`) |
 | `POST` | `/v1/bench/save_text` | Salva nativamente file testuali/HTML (es. scena Three.js standalone interattiva) |
 | `POST` | `/v1/bench/open_file` | Apre un file salvato con l'app predefinita di sistema o lo seleziona in Explorer (`reveal=true`) |
+| `POST` | `/v1/bench/visual3d` | **Laboratorio 3D:** genera, verifica in sandbox Three.js e serializza una scena WebGL 3D (da Master Prompt o da `reference_image` multimodale per modelli con visione), su runtime locale o API di frontiera |
 
 ---
 

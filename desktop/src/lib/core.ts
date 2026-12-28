@@ -447,6 +447,7 @@ export interface CloudModelSpec {
   tool_use: boolean;
   input_usd_per_1m: number;
   output_usd_per_1m: number;
+  custom?: boolean;
 }
 
 export interface CloudProviderStatus {
@@ -996,6 +997,29 @@ export async function testCloudKey(provider: CloudProviderId): Promise<{ ok: boo
   return coreRequest("POST", `/v1/cloud/test/${encodeURIComponent(provider)}`, {});
 }
 
+export async function addCustomCloudModel(
+  provider: CloudProviderId,
+  modelId: string,
+  label = "",
+  vision = true,
+  toolUse = true,
+): Promise<CloudModelSpec> {
+  return coreRequest("POST", "/v1/cloud/models/custom", {
+    provider,
+    model_id: modelId,
+    label,
+    vision,
+    tool_use: toolUse,
+  });
+}
+
+export async function deleteCustomCloudModel(
+  provider: CloudProviderId,
+  modelId: string,
+): Promise<{ ok: boolean; removed: boolean; provider: string; model_id: string }> {
+  return coreRequest("DELETE", `/v1/cloud/models/custom/${encodeURIComponent(provider)}/${encodeURIComponent(modelId)}`);
+}
+
 // --- 7b. Pure-Rust Sculta 3D Modeling Engine ---
 export interface ScultaStatus {
   available: boolean;
@@ -1063,6 +1087,7 @@ export async function ensureLocalRuntime(
   ctxSize: number,
   vision = true,
   tuneConfig?: TuneLaunchOverride | null,
+  strictCtx = false,
 ): Promise<EnsuredRuntime> {
   if (!isTauri()) throw new Error("Prism Desktop required");
   return invoke<EnsuredRuntime>("chat_ensure_runtime", {
@@ -1071,6 +1096,7 @@ export async function ensureLocalRuntime(
     ctxSize,
     vision,
     tuneConfig: tuneConfig ?? null,
+    strictCtx,
   });
 }
 

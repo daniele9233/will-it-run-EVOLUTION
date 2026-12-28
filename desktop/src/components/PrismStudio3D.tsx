@@ -81,7 +81,7 @@ export function PrismStudio3D({ chat, mode, disabled, initialPrompt = "", initia
   const pending = useRef<Operation | null>(null);
   const trial = trials[selectedTrial];
   const result = trial?.result;
-  const models = (chat.catalog?.models ?? []).filter(model => !model.needsExternal && (!model.format || model.format.toLowerCase() === "gguf"));
+  const models = (chat.catalog?.models ?? []).filter(model => !model.needsExternal);
   const selected = benchmark ? models.filter(model => choices.includes(model.id))
     : models.filter(model => model.id === chat.model?.id);
   const vision = selected.length > 0 && selected.every(model => model.vision);

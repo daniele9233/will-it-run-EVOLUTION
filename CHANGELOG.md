@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.9.2 · 28 dicembre 2026
+
+Nuova interfaccia **Benchmark Arena** pulita a 3 schede (**Classifica**, **Errori & Analisi**, **Laboratorio 3D**), suite **Prova Unica v3.0 "Frontier-Hard"** anti-saturazione (32 task a ambiente bloccato), **benchmark testa-a-testa con modelli di frontiera via API** (Anthropic, OpenAI, DeepSeek, Gemini), **Laboratorio 3D** con 5 Master Prompt progressivi + foto di riferimento → 3D, e risoluzione definitiva dell'errore `runtime_missing`.
+
+### Benchmark Arena pulito & Prova Unica v3.0 "Frontier-Hard"
+
+- **UI a 3 schede e diagnosi granulare degli errori (`BenchmarkSuitePanel.tsx`, `BenchmarkCharts.tsx`, `BenchmarkPanel.css`, `lib/bench.ts`).** Ridotta la complessità a 3 viste: **Classifica** (filtri dominio Generale / Coding / Agentica / Reasoning / 3D & Web / Velocità, 3 card highlight, barre verticali con IC 95%, Frontiera Pareto, tabella ordinabile), **Errori & Analisi** (exact failed checks, task irrisolti `0 OK`, contesi e progresso cronologico nel tempo per tracciare i miglioramenti dei nuovi modelli locali) e **Laboratorio 3D**. Rilevamento automatico di ogni nuovo modello aggiunto alla libreria e contesto/ambiente bloccato (`strictCtx: true`, `32K`, `T = 0`, `Seed 42`).
+- **Indurimento anti-saturazione v3.0 (`prism_core/bench_suite/tasks.py`, `runners.py`, `harnesses_3d.py`, `harnesses_web.py`, `service.py`).** Rimossi commenti `# BUG:`, hint nei wizard, bbox flat nel testo e spoiler nei prompt su 14 task critici:
+  - *Agentica (Tools & Computer Use):* SRE multi-file + SQLite 3 tabelle (`SUPERSEDED`/`ROLLED_BACK`/`ACTIVE`, `staging.json` intatto), tool paralleli con schema annidato `sla` + tag dedup/ordinati + policy clamping, injection camuffata multi-email con riconciliazione netta EUR, `os_workflow_safety` con `read_runbook` + doppio conflitto porte (`+200`) + doppio safety-gate (Temp + Firewall), `os_ui_grounding` a 11 elementi con 3 decoy e coordinate annidate `scroll_y`, `os_gui_wizard` 3 step con calcolo 15% VRAM + dark-pattern opt-out + codice dinamico, e `cu_cdp_extreme_injection` multi-riga con CAPTCHA imprevisto e decoy bypass.
+  - *Reasoning (Long Context & Enterprise):* multi-needle al ~48% contesto con revisioni `rev=2`, decoy `REVOKED`/`STAGING-EU` e `weighted_checksum`, bi-temporale con rumore multi-progetto, audit SOC2 fallito, rollback selettivo DB e budget delta, bug-hunt 3 file su 24 moduli senza commenti (basis points vs percent), offerta SLA con sconto a scaglioni + pro-rata + FX + cap 25%, contratto con Addendum #1 + IVA mista + sconto condizionale, honesty trap con nota rettificativa + 4 trappole `null`, e logica formale a unicità provata a forza bruta (inverso modulare + CSP 6 entità + 4 auditori Cavalieri/Furfanti).
+  - *Web/Anim CDP:* aggiunti controlli live Chrome su `#plan-search`, apertura+chiusura modale e congelamento reale del canvas dopo Pausa (`paused_motion < 0.1%`).
+- **Isolamento profilo `full_v3` vs `Archivio v2` (`prism_core/bench_suite/store.py`).** Le nuove run `3.0.0` popolano la classifica `global:full_v3` senza mescolarsi alle vecchie run v2, che restano consultabili nel selettore dataset come **Archivio v2**.
+
+### Modelli di Frontiera via API & Laboratorio 3D
+
+- **API Frontiera nel Benchmark (`FrontierApiDrawer.tsx`, `prism_core/cloud.py`, `prism_core/routes.py`).** Gestione inline chiavi DPAPI per Anthropic Claude, OpenAI ChatGPT/GPT-5, DeepSeek e Google Gemini + modelli personalizzati (`POST/DELETE /v1/cloud/models/custom`), coalescenza `tool_result` paralleli Anthropic, `max_completion_tokens` senza `temperature` per OpenAI `GPT-5`/`o4-mini`, supporto `reasoning_content` DeepSeek R1 e tracciamento costo `$USD` in classifica.
+- **Laboratorio 3D (`Visual3DLab.tsx`, `POST /v1/bench/visual3d`).** Menu a tendina con **5 Master Prompt progressivi** (dal livello 1 al 5, statici e animati) + generazione 3D da **foto di riferimento** (`image_url` multimodale con controllo `vision=true`), anteprima WebGL 60 FPS ed export HTML, compatibile sia con modelli locali sia con API di frontiera.
+
+### Stabilità Runtime Locale
+
+- **Risolto `runtime_missing` (`desktop/src-tauri/src/chat/mod.rs`, `BenchmarkSuitePanel.tsx`, `Visual3DLab.tsx`).** Aggiunti `start_lock` async e `LoadingGuard` per serializzare l'avvio dei server locali, `self.touch()` durante il boot, `maybe_auto_unload` con `take_if(|rt| rt.ready)` (non uccide mai un runtime in fase di caricamento) e `runLockRef` sincrono nell'UI.
+
+Verifiche: **991 test Python**, **217 Vitest** e **47 Rust** superati; TypeScript ed ESLint senza errori.
+
+[Note di rilascio v0.9.2](docs/RELEASE_v0.9.2.md).
+
 ## v0.9.1 · 27 dicembre 2026
 
 Integrazione nativa dei motori specializzati **Basalt-RTX40 (`v0.3.19`)** e **Strata Engine `0.2.44` (`nemochonk-0.1.96`)**, attivazione della **Visione nativa** su entrambi, aggiornamento di `llama-server` a **`b13494` (CUDA 13)** e nuova schermata di avvio.

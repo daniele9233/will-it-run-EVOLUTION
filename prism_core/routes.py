@@ -30,7 +30,7 @@ from .bench_suite import (
     BenchSuiteService,
     BenchVoteReq,
 )
-from .bench_suite.models import BenchStatusPatchReq, ExportFormat
+from .bench_suite.models import BenchStatusPatchReq, BenchVisual3DReq, ExportFormat
 from .benchmark import BenchmarkStore, MeasuredBenchmark, build_hardware_recommendations
 from .catalog import CatalogService, detect_qwen4_fast
 from .cloud import CloudProviderId, CloudVault, SecretError
@@ -147,6 +147,14 @@ class SkillsImportReq(BaseModel):
 class CloudKeyReq(BaseModel):
     provider: CloudProviderId
     api_key: str
+
+
+class CloudCustomModelReq(BaseModel):
+    provider: CloudProviderId
+    model_id: str
+    label: str = ""
+    vision: bool = True
+    tool_use: bool = True
 
 
 class CloudChatReq(BaseModel):
@@ -837,6 +845,27 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
     def cloud_test_key(provider: CloudProviderId) -> dict[str, Any]:
         return services.cloud.test_key(provider)
 
+    @router.post("/v1/cloud/models/custom")
+    def cloud_add_custom_model(req: CloudCustomModelReq) -> dict[str, Any]:
+        try:
+            return services.cloud.add_custom_model(
+                req.provider,
+                req.model_id,
+                label=req.label,
+                vision=req.vision,
+                tool_use=req.tool_use,
+            )
+        except SecretError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.delete("/v1/cloud/models/custom/{provider}/{model_id:path}")
+    def cloud_delete_custom_model(provider: CloudProviderId, model_id: str) -> dict[str, Any]:
+        try:
+            removed = services.cloud.delete_custom_model(provider, model_id)
+            return {"ok": True, "removed": removed, "provider": provider, "model_id": model_id}
+        except SecretError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/v1/cloud/chat")
     def cloud_chat(req: CloudChatReq) -> dict[str, Any]:
         try:
@@ -968,6 +997,15 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
     def bench_open_file(req: BenchOpenFileReq) -> dict[str, Any]:
         try:
             return services.bench_suite.open_or_reveal_file(req.path, reveal=req.reveal)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/bench/visual3d")
+    def bench_visual_3d(req: BenchVisual3DReq) -> dict[str, Any]:
+        try:
+            return services.bench_suite.run_visual_3d(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
