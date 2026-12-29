@@ -1026,6 +1026,8 @@ def _build_enterprise_tasks(seed: int) -> list[BenchTaskDef]:
                     "3. Prospetto Economico",
                     "4. Clausole di Penale e Firma",
                 ],
+                "gpu_tier1": gpu_tier1,
+                "gpu_tier2": gpu_tier2,
                 "sub_gpu": sub_gpu,
                 "sub_lic": sub_lic,
                 "sub_backup_eur": sub_backup_eur,

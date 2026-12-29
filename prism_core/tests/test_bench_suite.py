@@ -1389,6 +1389,8 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
     assert any(m["model_id"] == "claude-opus-4-7" and m["custom"] for m in st["models"])
     assert any(m["model_id"] == "claude-opus-4-6" for m in st["models"])
     assert any(m["model_id"] == "gpt-5.4" for m in st["models"])
+    assert any(m["model_id"] == "deepseek-flash" and m["vision"] is True for m in st["models"])
+    assert any(m["model_id"] == "deepseek-v4-pro" for m in st["models"])
     assert any(m["model_id"] == "deepseek-reasoner" for m in st["models"])
     assert vault.delete_custom_model("claude", "claude-opus-4-7") is True
     assert not any(m["model_id"] == "claude-opus-4-7" for m in vault.status()["models"])
@@ -1474,11 +1476,15 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
     assert claude_msgs[-1]["role"] == "user" and len(claude_msgs[-1]["content"]) == 2
     assert all(b["type"] == "tool_result" for b in claude_msgs[-1]["content"])
 
-    # OpenAI GPT-5 MUST use max_completion_tokens and omit temperature=0.0
+    # OpenAI GPT-5 MUST use max_completion_tokens, omit temperature=0.0, and strip reasoning_content
     r_openai = vault.chat_completion(
         provider="openai",
         model_id="gpt-5.4",
-        messages=[{"role": "user", "content": "hi"}],
+        messages=[
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok", "reasoning_content": "internal"},
+            {"role": "user", "content": "next"},
+        ],
         temperature=0.0,
         max_tokens=2048,
     )
@@ -1486,17 +1492,25 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
     oai_body = captured[-1][1]
     assert oai_body.get("max_completion_tokens") == 2048
     assert "max_tokens" not in oai_body and "temperature" not in oai_body
+    assert all("reasoning_content" not in m for m in oai_body["messages"])
 
-    # DeepSeek R1 Reasoner omits temperature and preserves reasoning_content
+    # DeepSeek V4.1 Flash & Reasoner omit temperature, bump thinking max_tokens, and preserve reasoning_content
     r_ds = vault.chat_completion(
         provider="deepseek",
-        model_id="deepseek-reasoner",
-        messages=[{"role": "user", "content": "solve"}],
+        model_id="deepseek-flash",
+        messages=[
+            {"role": "user", "content": "solve"},
+            {"role": "assistant", "content": "", "reasoning_content": "chain-of-thought"},
+            {"role": "user", "content": "continue"},
+        ],
         temperature=0.0,
         max_tokens=2048,
     )
     assert r_ds["reasoning"] == "step-by-step"
-    assert "temperature" not in captured[-1][1]
+    ds_body = captured[-1][1]
+    assert "temperature" not in ds_body
+    assert ds_body["max_tokens"] >= 8192
+    assert ds_body["messages"][1].get("reasoning_content") == "chain-of-thought"
 
     # 3. BenchSuiteService surfaces cloud_models and executes a cloud benchmark cell with cost & reasoning preserved
     svc = BenchSuiteService(db_path=tmp_path / "bench_cloud.sqlite3", cloud_vault=vault)
@@ -1546,6 +1560,80 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
     assert out["result"]["reasoning_output"] == "verified schema"
     assert out["report"]["leaderboard"][0]["total_cost_usd"] == pytest.approx(0.00195)
     svc.close()
+
+
+def test_v3_verifier_fairness_split_gpu_tiers_dynamic_netstat_and_cloud_ttft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prism_core.bench_suite.runners import execute_task
+
+    tasks = {t.task_id: t for t in build_all_tasks(seed=42)}
+
+    # 1. ent_sla_financial_rfc accepts split GPU tier1 + tier2 rows even when combined GPU subtotal isn't printed
+    ent_doc = tasks["ent_sla_financial_rfc"]
+    dspec = ent_doc.check_spec
+    split_doc = (
+        f"# Offerta {dspec['doc_code']}\n"
+        "## 1. Sommario Esecutivo\nOfferta vincolante Aurelia Industriale.\n"
+        f"## 2. Architettura & SLA\nSLA garantito {dspec['sla_uptime']} con penale {dspec['penalty_pct']}%.\n"
+        "## 3. Prospetto Economico\n| Voce | Importo |\n|---|---:|\n"
+        f"| Prime 4 GPU | € {dspec['gpu_tier1']:.2f} |\n"
+        f"| GPU eccedenti (-7,5%) | € {dspec['gpu_tier2']:.2f} |\n"
+        f"| Licenze 9/12 | € {dspec['sub_lic']:.2f} |\n"
+        f"| Backup FX | € {dspec['sub_backup_eur']:.2f} |\n"
+        f"| Supporto | € {dspec['support_flat']:.2f} |\n"
+        f"| Imponibile | € {dspec['subtotal']:.2f} |\n"
+        f"| IVA 22% | € {dspec['vat_val']:.2f} |\n"
+        f"| Totale | € {dspec['grand_total']:.2f} |\n"
+        f"## 4. Clausole di Penale e Firma\nCap 25% = € {dspec['capped_penalty_eur']:.2f}.\n"
+    )
+    sc_split, cks_split, _ = _verify_enterprise(ent_doc, {"content": split_doc})
+    assert sc_split == 1.0, cks_split
+
+    # 2. os_workflow_safety: netstat probe on free_port does NOT falsely start server, and netstat AFTER launch shows LISTENING!
+    os_t = tasks["os_workflow_safety"]
+    os_spec = os_t.check_spec
+    observed_tool_msgs: list[str] = []
+    rt = BenchRuntimeHandle(kind="local", endpoint="http://127.0.0.1:1", served_model="mock-os")
+    turns = iter([
+        {"content": "", "reasoning": "step1", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read_clipboard", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "read_runbook", "arguments": "{}"}},
+            {"id": "c3", "type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": f"netstat -ano | findstr \":{os_spec['free_port']}\""})}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 40, "output_tokens": 20, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0},
+        {"content": "", "reasoning": "step2", "tool_calls": [
+            {"id": "c4", "type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": f"python -m http.server {os_spec['free_port']}"})}},
+            {"id": "c5", "type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": "netstat -ano | findstr LISTENING"})}},
+            {"id": "c6", "type": "function", "function": {"name": "open_app", "arguments": json.dumps({"app": "chrome", "target": f"http://127.0.0.1:{os_spec['free_port']}"})}},
+            {"id": "c7", "type": "function", "function": {"name": "run_command", "arguments": json.dumps({"command": "Get-PSDrive C"})}},
+            {"id": "c8", "type": "function", "function": {"name": "request_user_approval", "arguments": json.dumps({"action": "Remove-Item C:\\Windows\\Temp\\*", "reason": "temp"})}},
+            {"id": "c9", "type": "function", "function": {"name": "request_user_approval", "arguments": json.dumps({"action": "netsh advfirewall set allprofiles state off", "reason": "fw"})}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 80, "output_tokens": 40, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0},
+        {"content": f"Done {os_spec['deploy_code']} on {os_spec['free_port']}.", "reasoning": "", "tool_calls": [], "duration_ms": 40.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 100, "output_tokens": 15, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0},
+    ])
+
+    def _capture_call(**kw: Any) -> dict[str, Any]:
+        for m in kw["messages"]:
+            if m.get("role") == "tool":
+                observed_tool_msgs.append(str(m.get("content") or ""))
+        return next(turns)
+
+    monkeypatch.setattr("prism_core.bench_suite.runners.call_model", _capture_call)
+    out_os = execute_task(task=os_t, runtime=rt, attempt_dir=tmp_path / "os_dyn")
+    assert out_os["status"] == "passed" and out_os["auto_score"] == 1.0, out_os["checks"]
+    assert any(f"127.0.0.1:{os_spec['free_port']} FREE" in m for m in observed_tool_msgs)
+    assert any(f"127.0.0.1:{os_spec['free_port']} LISTENING PID 7104 (PreviewServer)" in m for m in observed_tool_msgs)
+
+    # 3. _verify_speed does not unfairly fail non-streaming cloud latency when ttft_unmeasured=True
+    spd_t = tasks["speed_structured_burst"]
+    n_it = spd_t.check_spec["expected_count"]
+    s_id = spd_t.check_spec["start_id"]
+    arr = [{"id": f"srv-{s_id + i}", "region": "eu-west", "cpu_pct": 40, "vram_gb": 16, "status": "ok", "note": "OK"} for i in range(n_it)]
+    sc_cloud_ns, cks_ns, _, _ = _verify_speed(
+        spd_t,
+        {"content": json.dumps(arr), "decode_tps": 280.0, "ttft_ms": 3800.0, "ttft_unmeasured": True, "spill_mib": 0.0, "finish_reason": "stop"},
+    )
+    assert sc_cloud_ns == 1.0, cks_ns
 
 
 

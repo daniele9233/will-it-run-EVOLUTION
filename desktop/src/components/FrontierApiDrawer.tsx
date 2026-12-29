@@ -30,7 +30,7 @@ const PROVIDER_HINTS: Record<CloudProviderId, { placeholder: string; keyFormat: 
   deepseek: {
     placeholder: "sk-…",
     keyFormat: "DeepSeek API Platform (inizia con sk-)",
-    customExample: "deepseek-reasoner",
+    customExample: "deepseek-flash",
   },
   gemini: {
     placeholder: "AIza…",
@@ -182,7 +182,7 @@ export function FrontierApiDrawer({
           const isBusy = busyProvider === p.id;
           const isShown = !!revealed[p.id];
           const fb = feedback[p.id];
-          const customDraft = customModelDraft[p.id] ?? { id: "", label: "", vision: p.id !== "deepseek" };
+          const customDraft = customModelDraft[p.id] ?? { id: "", label: "", vision: true };
 
           return (
             <div key={p.id} className={`frontier-card${p.configured ? " configured" : ""}`}>

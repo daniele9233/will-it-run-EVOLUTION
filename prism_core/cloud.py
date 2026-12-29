@@ -120,10 +120,12 @@ CLOUD_PROVIDERS: dict[CloudProviderId, dict[str, Any]] = {
     "deepseek": {
         "name": "DeepSeek",
         "base_url": "https://api.deepseek.com/v1",
-        "test_model": "deepseek-chat",
+        "test_model": "deepseek-flash",
         "models": [
-            CloudModelSpec(key="cloud:deepseek:deepseek-chat", provider="deepseek", model_id="deepseek-chat", label="DeepSeek V3 Chat", context_length=128_000, vision=False, tool_use=True, input_usd_per_1m=0.27, output_usd_per_1m=1.10),
-            CloudModelSpec(key="cloud:deepseek:deepseek-reasoner", provider="deepseek", model_id="deepseek-reasoner", label="DeepSeek R1 Reasoner", context_length=128_000, vision=False, tool_use=True, input_usd_per_1m=0.55, output_usd_per_1m=2.19),
+            CloudModelSpec(key="cloud:deepseek:deepseek-flash", provider="deepseek", model_id="deepseek-flash", label="DeepSeek V4.1 Flash (1214)", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=0.30, output_usd_per_1m=1.20),
+            CloudModelSpec(key="cloud:deepseek:deepseek-v4-pro", provider="deepseek", model_id="deepseek-v4-pro", label="DeepSeek V4 Pro", context_length=1_000_000, vision=False, tool_use=True, input_usd_per_1m=1.32, output_usd_per_1m=3.96),
+            CloudModelSpec(key="cloud:deepseek:deepseek-reasoner", provider="deepseek", model_id="deepseek-reasoner", label="DeepSeek Reasoner (Thinking)", context_length=1_000_000, vision=False, tool_use=True, input_usd_per_1m=0.30, output_usd_per_1m=1.20),
+            CloudModelSpec(key="cloud:deepseek:deepseek-chat", provider="deepseek", model_id="deepseek-chat", label="DeepSeek V3 Chat (No-Think)", context_length=128_000, vision=False, tool_use=True, input_usd_per_1m=0.27, output_usd_per_1m=1.10),
         ],
     },
     "gemini": {
@@ -145,7 +147,15 @@ def _is_openai_reasoning_or_gpt5(model_id: str) -> bool:
 
 def _is_deepseek_reasoner(model_id: str) -> bool:
     low = (model_id or "").strip().lower()
-    return "reasoner" in low or "-r1" in low or low.endswith("r1")
+    return (
+        "reasoner" in low
+        or "-r1" in low
+        or low.endswith("r1")
+        or "deepseek-flash" in low
+        or "deepseek-v4" in low
+        or "v4-flash" in low
+        or "v4-pro" in low
+    )
 
 
 def _claude_content(content: Any) -> Any:
@@ -368,21 +378,119 @@ class CloudVault:
         max_tokens: int = 2048,
         timeout_s: float = 300.0,
         cancelled: threading.Event | None = None,
+        stream: bool = False,
     ) -> dict[str, Any]:
         """Normalized OpenAI-shaped completion response across Claude, OpenAI, DeepSeek, and Gemini."""
+        import time as _time
+
+        def _raise_http(resp: httpx.Response) -> None:
+            detail = ""
+            with contextlib.suppress(Exception):
+                detail = resp.text[:280].strip()
+            msg = f"HTTP {resp.status_code} ({provider}/{model_id}): {detail}" if detail else f"HTTP {resp.status_code} ({provider}/{model_id})"
+            req = getattr(resp, "request", None)
+            if req is not None:
+                raise httpx.HTTPStatusError(msg, request=req, response=resp)
+            resp.raise_for_status()
 
         def send(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
             def once(extensions: dict[str, Any]) -> dict[str, Any]:
                 with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
                     resp = client.post(url, headers=headers, json=body, extensions=extensions)
                 if resp.status_code >= 400:
-                    detail = resp.text[:280].strip()
-                    msg = f"HTTP {resp.status_code} ({provider}/{model_id}): {detail}" if detail else f"HTTP {resp.status_code} ({provider}/{model_id})"
-                    req = getattr(resp, "request", None)
-                    if req is not None:
-                        raise httpx.HTTPStatusError(msg, request=req, response=resp)
-                    resp.raise_for_status()
+                    _raise_http(resp)
                 return resp.json()
+
+            return persistent(lambda: while_wanted(once, cancelled), cancelled, attempts=4, busy_too=True)
+
+        def send_stream(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+            stream_body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+
+            def once(extensions: dict[str, Any]) -> dict[str, Any]:
+                t_start = _time.perf_counter()
+                t_first: float | None = None
+                text_parts: list[str] = []
+                reasoning_parts: list[str] = []
+                tc_map: dict[int, dict[str, Any]] = {}
+                finish_reason = "stop"
+                pt = 0
+                ct = 0
+                chunks_seen = 0
+                with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
+                    with client.stream("POST", url, headers=headers, json=stream_body, extensions=extensions) as resp:
+                        if resp.status_code >= 400:
+                            resp.read()
+                            _raise_http(resp)
+                        for raw_line in resp.iter_lines():
+                            line = (raw_line or "").strip()
+                            if not line or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                evt = json.loads(data_str)
+                            except Exception:
+                                continue
+                            usage = evt.get("usage")
+                            if isinstance(usage, dict):
+                                if usage.get("prompt_tokens"):
+                                    pt = int(usage["prompt_tokens"])
+                                if usage.get("completion_tokens"):
+                                    ct = int(usage["completion_tokens"])
+                            choices = evt.get("choices") or []
+                            if choices:
+                                c0 = choices[0] or {}
+                                if c0.get("finish_reason"):
+                                    finish_reason = str(c0["finish_reason"])
+                                delta = c0.get("delta") or {}
+                                rc = delta.get("reasoning_content") or ""
+                                if rc:
+                                    if t_first is None:
+                                        t_first = _time.perf_counter()
+                                    reasoning_parts.append(str(rc))
+                                    chunks_seen += 1
+                                piece = delta.get("content") or ""
+                                if piece:
+                                    if t_first is None:
+                                        t_first = _time.perf_counter()
+                                    text_parts.append(str(piece))
+                                    chunks_seen += 1
+                                for tc in delta.get("tool_calls") or []:
+                                    if t_first is None:
+                                        t_first = _time.perf_counter()
+                                    idx = int(tc.get("index", 0))
+                                    slot = tc_map.setdefault(
+                                        idx,
+                                        {"id": tc.get("id") or f"call_{idx + 1}", "type": "function", "function": {"name": "", "arguments": ""}},
+                                    )
+                                    if tc.get("id"):
+                                        slot["id"] = str(tc["id"])
+                                    fn = tc.get("function") or {}
+                                    if fn.get("name"):
+                                        slot["function"]["name"] += str(fn["name"])
+                                    if fn.get("arguments"):
+                                        slot["function"]["arguments"] += str(fn["arguments"])
+                                    chunks_seen += 1
+                t_end = _time.perf_counter()
+                out_ct = ct or max(0, chunks_seen)
+                ttft_ms = round((t_first - t_start) * 1000.0, 1) if t_first is not None else round((t_end - t_start) * 1000.0, 1)
+                gen_s = max(0.05, t_end - (t_first or t_start))
+                decode_tps = round(out_ct / gen_s, 1) if out_ct >= 8 else None
+                return {
+                    "content": "".join(text_parts),
+                    "reasoning": "".join(reasoning_parts),
+                    "tool_calls": [tc_map[k] for k in sorted(tc_map.keys()) if tc_map[k]["function"]["name"]],
+                    "finish_reason": finish_reason,
+                    "prompt_tokens": pt,
+                    "completion_tokens": out_ct,
+                    "ttft_ms": ttft_ms,
+                    "decode_tps": decode_tps,
+                    "streamed": True,
+                    "cost_usd": self.estimate_usd(provider, model_id, pt, out_ct),
+                    "provider": provider,
+                    "model": model_id,
+                }
 
             return persistent(lambda: while_wanted(once, cancelled), cancelled, attempts=4, busy_too=True)
 
@@ -481,19 +589,36 @@ class CloudVault:
 
         # OpenAI / DeepSeek / Gemini OpenAI-compatible wire
         base = CLOUD_PROVIDERS[provider]["base_url"]
+        wire_messages: list[dict[str, Any]] = []
+        for m in messages:
+            if provider == "deepseek":
+                wire_messages.append(dict(m))
+            else:
+                wire_messages.append({k: v for k, v in m.items() if k != "reasoning_content"})
+
+        effective_max = max_tokens
+        if provider == "deepseek" and _is_deepseek_reasoner(model_id) and effective_max > 64:
+            # DeepSeek thinking models count reasoning_tokens inside max_tokens; ensure enough room so content isn't starved
+            effective_max = max(effective_max, 8192)
+
         body = {
             "model": model_id,
-            "messages": messages,
+            "messages": wire_messages,
         }
         if provider == "openai" and _is_openai_reasoning_or_gpt5(model_id):
-            body["max_completion_tokens"] = max_tokens
+            body["max_completion_tokens"] = effective_max
         else:
-            body["max_tokens"] = max_tokens
+            body["max_tokens"] = effective_max
             if not (provider == "deepseek" and _is_deepseek_reasoner(model_id)):
                 body["temperature"] = temperature
         if tools:
             body["tools"] = tools
-        data = send(f"{base}/chat/completions", {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, body)
+
+        auth_headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        if stream:
+            return send_stream(f"{base}/chat/completions", auth_headers, body)
+
+        data = send(f"{base}/chat/completions", auth_headers, body)
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
         usage = data.get("usage") or {}
