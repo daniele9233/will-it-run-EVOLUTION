@@ -393,6 +393,8 @@ class CloudVault:
 
         def send_stream(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
             stream_body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+            first_token_limit = min(float(timeout_s), 90.0)
+            read_timeout = min(float(timeout_s), 90.0)
 
             def once(extensions: dict[str, Any]) -> dict[str, Any]:
                 t_start = _time.perf_counter()
@@ -404,12 +406,21 @@ class CloudVault:
                 pt = 0
                 ct = 0
                 chunks_seen = 0
-                with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=15.0)) as client:
+                with httpx.Client(timeout=httpx.Timeout(read_timeout, connect=15.0)) as client:
                     with client.stream("POST", url, headers=headers, json=stream_body, extensions=extensions) as resp:
                         if resp.status_code >= 400:
                             resp.read()
                             _raise_http(resp)
                         for raw_line in resp.iter_lines():
+                            elapsed = _time.perf_counter() - t_start
+                            if t_first is None and elapsed > first_token_limit:
+                                raise httpx.ReadTimeout(
+                                    f"Server cloud {provider}/{model_id} in coda/sovraccarico: nessun token ricevuto dopo {elapsed:.0f}s (solo keep-alive)."
+                                )
+                            if elapsed > float(timeout_s):
+                                raise httpx.ReadTimeout(
+                                    f"Timeout risposta cloud {provider}/{model_id} oltre {timeout_s:.0f}s."
+                                )
                             line = (raw_line or "").strip()
                             if not line or not line.startswith("data:"):
                                 continue
