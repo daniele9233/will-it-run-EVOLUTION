@@ -146,6 +146,23 @@ def _is_deepseek_reasoner(model_id: str) -> bool:
     )
 
 
+def _is_anthropic_adaptive_thinking(model_id: str) -> bool:
+    low = (model_id or "").strip().lower()
+    return any(
+        k in low
+        for k in (
+            "fable",
+            "claude-5",
+            "opus-5",
+            "sonnet-5",
+            "opus-4-6",
+            "sonnet-4-6",
+            "opus-4-5",
+            "sonnet-4-5",
+        )
+    )
+
+
 def _claude_content(content: Any) -> Any:
     if not isinstance(content, list):
         return content
@@ -329,8 +346,8 @@ class CloudVault:
                 resp = httpx.post(
                     "https://api.anthropic.com/v1/messages",
                     headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                    json={"model": test_model, "max_tokens": 8, "messages": [{"role": "user", "content": "ping"}]},
-                    timeout=15.0,
+                    json={"model": test_model, "max_tokens": 64, "messages": [{"role": "user", "content": "ping"}]},
+                    timeout=25.0,
                 )
                 ok = resp.status_code == 200
                 return {"ok": ok, "status": resp.status_code, "error": None if ok else resp.text[:240]}
@@ -341,14 +358,14 @@ class CloudVault:
                     "messages": [{"role": "user", "content": "ping"}],
                 }
                 if provider == "openai" and _is_openai_reasoning_or_gpt5(test_model):
-                    payload["max_completion_tokens"] = 16
+                    payload["max_completion_tokens"] = 64
                 else:
-                    payload["max_tokens"] = 8
+                    payload["max_tokens"] = 64
                 resp = httpx.post(
                     f"{base}/chat/completions",
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                     json=payload,
-                    timeout=15.0,
+                    timeout=25.0,
                 )
                 ok = resp.status_code == 200
                 return {"ok": ok, "status": resp.status_code, "error": None if ok else resp.text[:240]}
@@ -443,7 +460,7 @@ class CloudVault:
                                 if c0.get("finish_reason"):
                                     finish_reason = str(c0["finish_reason"])
                                 delta = c0.get("delta") or {}
-                                rc = delta.get("reasoning_content") or ""
+                                rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
                                 if rc:
                                     if t_first is None:
                                         t_first = _time.perf_counter()
@@ -465,6 +482,14 @@ class CloudVault:
                                     )
                                     if tc.get("id"):
                                         slot["id"] = str(tc["id"])
+                                    # Preserve provider extensions (e.g. Gemini 3/4 `extra_content.google.thought_signature`)
+                                    if isinstance(tc.get("extra_content"), dict):
+                                        existing_ec = slot.setdefault("extra_content", {})
+                                        for ek, ev in tc["extra_content"].items():
+                                            if isinstance(ev, dict) and isinstance(existing_ec.get(ek), dict):
+                                                existing_ec[ek].update(ev)
+                                            else:
+                                                existing_ec[ek] = ev
                                     fn = tc.get("function") or {}
                                     if fn.get("name"):
                                         slot["function"]["name"] += str(fn["name"])
@@ -481,6 +506,165 @@ class CloudVault:
                     "reasoning": "".join(reasoning_parts),
                     "tool_calls": [tc_map[k] for k in sorted(tc_map.keys()) if tc_map[k]["function"]["name"]],
                     "finish_reason": finish_reason,
+                    "prompt_tokens": pt,
+                    "completion_tokens": out_ct,
+                    "ttft_ms": ttft_ms,
+                    "decode_tps": decode_tps,
+                    "streamed": True,
+                    "cost_usd": self.estimate_usd(provider, model_id, pt, out_ct),
+                    "provider": provider,
+                    "model": model_id,
+                }
+
+            return persistent(lambda: while_wanted(once, cancelled), cancelled, attempts=4, busy_too=True)
+
+        def send_anthropic_stream(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+            stream_body = {**body, "stream": True}
+            first_token_limit = min(float(timeout_s), 90.0)
+            read_timeout = min(float(timeout_s), 90.0)
+
+            def once(extensions: dict[str, Any]) -> dict[str, Any]:
+                t_start = _time.perf_counter()
+                t_first: float | None = None
+                text_parts: list[str] = []
+                reasoning_parts: list[str] = []
+                blocks_state: dict[int, dict[str, Any]] = {}
+                stop_reason = "end_turn"
+                pt = 0
+                ct = 0
+                chunks_seen = 0
+                with httpx.Client(timeout=httpx.Timeout(read_timeout, connect=15.0)) as client:
+                    with client.stream("POST", url, headers=headers, json=stream_body, extensions=extensions) as resp:
+                        if resp.status_code >= 400:
+                            resp.read()
+                            _raise_http(resp)
+                        for raw_line in resp.iter_lines():
+                            elapsed = _time.perf_counter() - t_start
+                            if t_first is None and elapsed > first_token_limit:
+                                raise httpx.ReadTimeout(
+                                    f"Server cloud {provider}/{model_id} in coda/sovraccarico: nessun token ricevuto dopo {elapsed:.0f}s."
+                                )
+                            if elapsed > float(timeout_s):
+                                raise httpx.ReadTimeout(
+                                    f"Timeout risposta cloud {provider}/{model_id} oltre {timeout_s:.0f}s."
+                                )
+                            line = (raw_line or "").strip()
+                            if not line or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            try:
+                                evt = json.loads(data_str)
+                            except Exception:
+                                continue
+                            etype = str(evt.get("type") or "")
+                            if etype == "message_start":
+                                u = (evt.get("message") or {}).get("usage") or {}
+                                if u.get("input_tokens"):
+                                    pt = int(u["input_tokens"])
+                            elif etype == "content_block_start":
+                                idx = int(evt.get("index", 0))
+                                cb = evt.get("content_block") or {}
+                                btype = str(cb.get("type") or "")
+                                if btype == "thinking":
+                                    blocks_state[idx] = {
+                                        "type": "thinking",
+                                        "thinking": str(cb.get("thinking") or ""),
+                                        "signature": str(cb.get("signature") or ""),
+                                    }
+                                elif btype == "redacted_thinking":
+                                    blocks_state[idx] = {"type": "redacted_thinking", "data": str(cb.get("data") or "")}
+                                elif btype == "tool_use":
+                                    if t_first is None:
+                                        t_first = _time.perf_counter()
+                                    init_inp = cb.get("input")
+                                    blocks_state[idx] = {
+                                        "type": "tool_use",
+                                        "id": str(cb.get("id") or f"call_{idx + 1}"),
+                                        "name": str(cb.get("name") or ""),
+                                        "input_parts": [] if not init_inp else [json.dumps(init_inp, ensure_ascii=False)],
+                                    }
+                                else:
+                                    blocks_state[idx] = {"type": btype or "text"}
+                                    if cb.get("text"):
+                                        if t_first is None:
+                                            t_first = _time.perf_counter()
+                                        text_parts.append(str(cb["text"]))
+                                        chunks_seen += 1
+                            elif etype == "content_block_delta":
+                                idx = int(evt.get("index", 0))
+                                delta = evt.get("delta") or {}
+                                dtype = str(delta.get("type") or "")
+                                slot = blocks_state.setdefault(idx, {"type": "text"})
+                                if dtype == "text_delta":
+                                    piece = str(delta.get("text") or "")
+                                    if piece:
+                                        if t_first is None:
+                                            t_first = _time.perf_counter()
+                                        text_parts.append(piece)
+                                        chunks_seen += 1
+                                elif dtype == "thinking_delta":
+                                    piece = str(delta.get("thinking") or "")
+                                    if piece:
+                                        if t_first is None:
+                                            t_first = _time.perf_counter()
+                                        slot["thinking"] = str(slot.get("thinking") or "") + piece
+                                        reasoning_parts.append(piece)
+                                        chunks_seen += 1
+                                elif dtype == "signature_delta":
+                                    sig = str(delta.get("signature") or "")
+                                    if sig:
+                                        slot["signature"] = str(slot.get("signature") or "") + sig
+                                elif dtype == "input_json_delta":
+                                    pj = str(delta.get("partial_json") or "")
+                                    if pj:
+                                        if t_first is None:
+                                            t_first = _time.perf_counter()
+                                        slot.setdefault("input_parts", []).append(pj)
+                                        chunks_seen += 1
+                            elif etype == "message_delta":
+                                d = evt.get("delta") or {}
+                                if d.get("stop_reason"):
+                                    stop_reason = str(d["stop_reason"])
+                                u = evt.get("usage") or {}
+                                if u.get("output_tokens"):
+                                    ct = int(u["output_tokens"])
+                            elif etype == "error":
+                                err_info = evt.get("error") or {}
+                                raise RuntimeError(f"Anthropic stream error: {err_info.get('message') or evt}")
+
+                t_end = _time.perf_counter()
+                thinking_blocks: list[dict[str, Any]] = []
+                tool_calls_out: list[dict[str, Any]] = []
+                for idx in sorted(blocks_state.keys()):
+                    st_b = blocks_state[idx]
+                    if st_b.get("type") == "thinking":
+                        tb: dict[str, Any] = {"type": "thinking", "thinking": st_b.get("thinking") or ""}
+                        if st_b.get("signature"):
+                            tb["signature"] = st_b["signature"]
+                        thinking_blocks.append(tb)
+                    elif st_b.get("type") == "redacted_thinking":
+                        thinking_blocks.append({"type": "redacted_thinking", "data": st_b.get("data") or ""})
+                    elif st_b.get("type") == "tool_use" and st_b.get("name"):
+                        raw_json = "".join(st_b.get("input_parts") or []).strip() or "{}"
+                        tool_calls_out.append(
+                            {
+                                "id": st_b.get("id") or f"call_{idx + 1}",
+                                "type": "function",
+                                "function": {"name": st_b["name"], "arguments": raw_json},
+                            }
+                        )
+                out_ct = ct or max(0, chunks_seen)
+                ttft_ms = round((t_first - t_start) * 1000.0, 1) if t_first is not None else round((t_end - t_start) * 1000.0, 1)
+                gen_s = max(0.05, t_end - (t_first or t_start))
+                decode_tps = round(out_ct / gen_s, 1) if out_ct >= 8 else None
+                return {
+                    "content": "".join(text_parts),
+                    "reasoning": "".join(reasoning_parts),
+                    "thinking_blocks": thinking_blocks,
+                    "tool_calls": tool_calls_out,
+                    "finish_reason": "length" if stop_reason == "max_tokens" else "stop",
                     "prompt_tokens": pt,
                     "completion_tokens": out_ct,
                     "ttft_ms": ttft_ms,
@@ -520,25 +704,41 @@ class CloudVault:
                         anth_msgs[-1]["content"].append(tool_block)
                     else:
                         anth_msgs.append({"role": "user", "content": [tool_block]})
-                elif role == "assistant" and m.get("tool_calls"):
+                elif role == "assistant" and (m.get("tool_calls") or m.get("thinking_blocks")):
                     blocks: list[dict[str, Any]] = []
+                    for tb in m.get("thinking_blocks") or []:
+                        if isinstance(tb, dict) and tb.get("type") in ("thinking", "redacted_thinking"):
+                            blocks.append(dict(tb))
                     if content:
                         blocks.append({"type": "text", "text": str(content)})
-                    for tc in m["tool_calls"]:
+                    for tc in m.get("tool_calls") or []:
                         fn = tc.get("function") or {}
                         raw_args = fn.get("arguments") or "{}"
-                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                        if isinstance(raw_args, str):
+                            try:
+                                parsed_args = json.loads(raw_args)
+                            except Exception:
+                                parsed_args = {}
+                        else:
+                            parsed_args = raw_args
+                        if not isinstance(parsed_args, dict):
+                            parsed_args = {}
                         blocks.append({"type": "tool_use", "id": tc.get("id") or "call_1", "name": fn.get("name"), "input": parsed_args})
                     anth_msgs.append({"role": "assistant", "content": blocks})
                 else:
                     anth_msgs.append({"role": "assistant" if role == "assistant" else "user", "content": _claude_content(content)})
 
+            effective_claude_max = max_tokens
+            if _is_anthropic_adaptive_thinking(model_id) and effective_claude_max > 64:
+                effective_claude_max = max(effective_claude_max, 8192)
             body: dict[str, Any] = {
                 "model": model_id,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
+                "max_tokens": effective_claude_max,
                 "messages": anth_msgs,
             }
+            # Anthropic adaptive/extended thinking models reject non-default temperature (e.g. 0.0)
+            if not _is_anthropic_adaptive_thinking(model_id):
+                body["temperature"] = temperature
             if sys_parts:
                 body["system"] = "\n\n".join(sys_parts)
             if tools:
@@ -550,20 +750,28 @@ class CloudVault:
                     }
                     for t in tools
                 ]
-            data = send(
-                "https://api.anthropic.com/v1/messages",
-                {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                body,
-            )
+            anth_headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+            if stream or effective_claude_max > 21000:
+                return send_anthropic_stream("https://api.anthropic.com/v1/messages", anth_headers, body)
+
+            data = send("https://api.anthropic.com/v1/messages", anth_headers, body)
             text_out = ""
             reasoning_parts: list[str] = []
+            thinking_blocks_out: list[dict[str, Any]] = []
             tool_calls_out: list[dict[str, Any]] = []
             for blk in data.get("content") or []:
-                if blk.get("type") == "text":
+                btype = blk.get("type")
+                if btype == "text":
                     text_out += str(blk.get("text") or "")
-                elif blk.get("type") == "thinking":
+                elif btype == "thinking":
                     reasoning_parts.append(str(blk.get("thinking") or ""))
-                elif blk.get("type") == "tool_use":
+                    tb_item: dict[str, Any] = {"type": "thinking", "thinking": str(blk.get("thinking") or "")}
+                    if blk.get("signature"):
+                        tb_item["signature"] = str(blk["signature"])
+                    thinking_blocks_out.append(tb_item)
+                elif btype == "redacted_thinking":
+                    thinking_blocks_out.append({"type": "redacted_thinking", "data": str(blk.get("data") or "")})
+                elif btype == "tool_use":
                     tool_calls_out.append(
                         {
                             "id": blk.get("id") or "call_1",
@@ -577,6 +785,7 @@ class CloudVault:
             return {
                 "content": text_out,
                 "reasoning": "\n\n".join(p for p in reasoning_parts if p),
+                "thinking_blocks": thinking_blocks_out,
                 "tool_calls": tool_calls_out,
                 "finish_reason": "length" if data.get("stop_reason") == "max_tokens" else "stop",
                 "prompt_tokens": pt,
@@ -590,10 +799,15 @@ class CloudVault:
         base = CLOUD_PROVIDERS[provider]["base_url"]
         wire_messages: list[dict[str, Any]] = []
         for m in messages:
-            if provider == "deepseek":
-                wire_messages.append(dict(m))
-            else:
-                wire_messages.append({k: v for k, v in m.items() if k != "reasoning_content"})
+            cleaned = {k: v for k, v in m.items() if k != "thinking_blocks"}
+            if provider != "deepseek":
+                cleaned.pop("reasoning_content", None)
+            if provider != "gemini" and isinstance(cleaned.get("tool_calls"), list):
+                cleaned["tool_calls"] = [
+                    {tk: tv for tk, tv in tc.items() if tk != "extra_content"} if isinstance(tc, dict) else tc
+                    for tc in cleaned["tool_calls"]
+                ]
+            wire_messages.append(cleaned)
 
         effective_max = max_tokens
         if provider == "deepseek" and _is_deepseek_reasoner(model_id) and effective_max > 64:
@@ -625,7 +839,7 @@ class CloudVault:
         ct = int(usage.get("completion_tokens") or 0)
         return {
             "content": str(msg.get("content") or ""),
-            "reasoning": str(msg.get("reasoning_content") or ""),
+            "reasoning": str(msg.get("reasoning_content") or msg.get("reasoning") or ""),
             "tool_calls": msg.get("tool_calls") or [],
             "finish_reason": choice.get("finish_reason") or "stop",
             "prompt_tokens": pt,

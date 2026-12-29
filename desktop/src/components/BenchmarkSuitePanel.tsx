@@ -644,14 +644,35 @@ export function BenchmarkSuitePanel(w: PanelProps) {
               };
             }
             setLiveStatusMsg(`${mRow.display_name} → ${tMeta?.title_it ?? item.taskId}`);
-            const execRes = await executeBenchTask(sid, {
-              model_key: mRow.model_key,
-              task_id: item.taskId,
-              repeat_idx: item.repeatIdx,
-              runtime: runtimeHandle,
-            });
-            curReport = execRes.report;
-            setReport(curReport);
+            let taskDone = false;
+            for (let attempt = 0; attempt < 2 && !taskDone; attempt++) {
+              try {
+                const execRes = await executeBenchTask(sid, {
+                  model_key: mRow.model_key,
+                  task_id: item.taskId,
+                  repeat_idx: item.repeatIdx,
+                  runtime: runtimeHandle,
+                });
+                curReport = execRes.report;
+                setReport(curReport);
+                taskDone = true;
+              } catch (taskErr) {
+                const errTxt = String(taskErr ?? "");
+                const transient =
+                  attempt === 0 &&
+                  !pauseRef.current &&
+                  !stopRef.current &&
+                  (errTxt.includes("engine_timeout") || errTxt.includes("engine_unreachable"));
+                if (transient) {
+                  setLiveStatusMsg(`${mRow.display_name} → nuovo tentativo su ${tMeta?.title_it ?? item.taskId}…`);
+                  continue;
+                }
+                const taskMsg = `Errore task ${tMeta?.title_it ?? item.taskId} (${mRow.display_name}): ${formatBenchRuntimeError(taskErr)}`;
+                modelErrors.push(taskMsg);
+                setError(taskMsg);
+                taskDone = true;
+              }
+            }
           }
         } catch (err) {
           const msg = `Errore modello ${mRow.display_name}: ${formatBenchRuntimeError(err)}`;

@@ -56,6 +56,39 @@ def _bootstrap_ci(values: list[float], *, seed: int = 42, n_boot: int = 600) -> 
     return (round(lo, 1), round(hi, 1))
 
 
+def _bootstrap_pillar_ci(
+    pillar_values: dict[str, list[float]], *, seed: int = 42, n_boot: int = 600
+) -> tuple[float, float]:
+    """Stratified bootstrap 95% CI matching the exact pillar-weighted `overall_score` estimator."""
+    active_groups = [vals for vals in pillar_values.values() if vals]
+    if not active_groups:
+        return (0.0, 0.0)
+    k_pillars = len(active_groups)
+    point = round(sum(sum(g) / len(g) for g in active_groups) / k_pillars * 100.0, 1)
+    # When every active pillar has only 1 task (e.g. Quick 8-task pack), bootstrap across pillars
+    if all(len(g) == 1 for g in active_groups):
+        lo, hi = _bootstrap_ci([g[0] for g in active_groups], seed=seed, n_boot=n_boot)
+        return (min(point, lo), max(point, hi))
+    rng = random.Random(seed)
+    means: list[float] = []
+    for _ in range(n_boot):
+        p_sum = 0.0
+        for g in active_groups:
+            ng = len(g)
+            if ng == 1:
+                p_sum += g[0]
+            else:
+                gs = 0.0
+                for _ in range(ng):
+                    gs += g[rng.randrange(ng)]
+                p_sum += gs / ng
+        means.append((p_sum / k_pillars) * 100.0)
+    means.sort()
+    lo = min(point, round(means[max(0, int(0.025 * n_boot))], 1))
+    hi = max(point, round(means[min(n_boot - 1, int(0.975 * n_boot))], 1))
+    return (lo, hi)
+
+
 def _exact_two_sided_sign_p(wins: int, losses: int) -> float:
     n = wins + losses
     if n == 0:
@@ -225,8 +258,7 @@ def build_report(
         overall_score = round(sum(scored_pillar_vals) / len(scored_pillar_vals), 1) if scored_pillar_vals else 0.0
         scored_auto_vals = [v for v in pillar_auto_scores.values() if v is not None]
         auto_overall = round(sum(scored_auto_vals) / len(scored_auto_vals), 1) if scored_auto_vals else 0.0
-        ci_samples = list(all_eff)
-        ci_lo, ci_hi = _bootstrap_ci(ci_samples, seed=int(session.get("seed", 42)) + len(mk))
+        ci_lo, ci_hi = _bootstrap_pillar_ci(pillar_eff, seed=int(session.get("seed", 42)) + len(mk))
 
         mean_tps = round(sum(tps_vals) / len(tps_vals), 1) if tps_vals else None
         median_ttft = round(sorted(ttft_vals)[len(ttft_vals) // 2], 1) if ttft_vals else None

@@ -242,6 +242,12 @@ describe("benchmark client helpers", () => {
     const hl = pickHighlights(codingRank);
     expect(hl.map(h => h.role)).toEqual(["frontier", "daily", "efficient"]);
     expect(hl[0]!.model.row.model_key).toBe("local:qwen4");
+
+    // Category CI always brackets category score cleanly
+    for (const v of codingRank) {
+      expect(v.ciLow).toBeLessThanOrEqual(v.score);
+      expect(v.ciHigh).toBeGreaterThanOrEqual(v.score);
+    }
   });
 
   it("identifies unsolved tasks, exact failed checks, and chronological progress", () => {

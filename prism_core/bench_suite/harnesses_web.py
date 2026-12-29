@@ -160,8 +160,12 @@ def run_web_cdp_benchmark(
             browser.navigate(f"http://127.0.0.1:{port}/")
             ws = browser._require_ws()
 
-            def _eval(expr: str) -> Any:
-                r = ws.call("Runtime.evaluate", {"expression": expr, "returnByValue": True}, timeout_s=8.0)
+            def _eval(expr: str, *, await_promise: bool = False) -> Any:
+                r = ws.call(
+                    "Runtime.evaluate",
+                    {"expression": expr, "returnByValue": True, "awaitPromise": await_promise},
+                    timeout_s=10.0,
+                )
                 if r.get("exceptionDetails"):
                     return {"__eval_error__": str(r["exceptionDetails"])}
                 return (r.get("result") or {}).get("value")
@@ -172,9 +176,10 @@ def run_web_cdp_benchmark(
             if mode == "code_animation":
                 info = _eval(
                     """(() => {
-                      const c = document.querySelector('#stage, canvas');
-                      const btn = document.querySelector('#toggle-anim, button');
-                      const slider = document.querySelector('#speed-range, input[type="range"]');
+                      const qFirst = (root, sels) => { for (const s of sels) { const el = root.querySelector(s); if (el) return el; } return null; };
+                      const c = qFirst(document, ['#stage', 'canvas']);
+                      const btn = qFirst(document, ['#toggle-anim', '[data-toggle-anim]', 'button']);
+                      const slider = qFirst(document, ['#speed-range', 'input[type="range"]']);
                       const r = c ? c.getBoundingClientRect() : null;
                       return {
                         has_canvas: !!c,
@@ -210,13 +215,22 @@ def run_web_cdp_benchmark(
                 # Test interactive Play/Pause button & speed slider via DOM/CDP
                 ctrl_probe = _eval(
                     """(() => {
-                      const btn = document.querySelector('#toggle-anim, button');
-                      const slider = document.querySelector('#speed-range, input[type="range"]');
+                      const qFirst = (root, sels) => { for (const s of sels) { const el = root.querySelector(s); if (el) return el; } return null; };
+                      const btn = qFirst(document, ['#toggle-anim', '[data-toggle-anim]', 'button']);
+                      const slider = qFirst(document, ['#speed-range', 'input[type="range"]']);
                       let btnChanged = false;
                       if (btn) {
-                        const before = (btn.innerText || btn.textContent || '').trim() + '|' + (btn.getAttribute('aria-pressed') || '') + '|' + btn.className;
+                        const sig = (el) => [
+                          (el.innerText || el.textContent || '').trim(),
+                          el.getAttribute('aria-pressed') || '',
+                          el.getAttribute('aria-label') || '',
+                          el.className || '',
+                          JSON.stringify(el.dataset || {}),
+                          el.innerHTML || '',
+                        ].join('|');
+                        const before = sig(btn);
                         btn.click();
-                        const after = (btn.innerText || btn.textContent || '').trim() + '|' + (btn.getAttribute('aria-pressed') || '') + '|' + btn.className;
+                        const after = sig(btn);
                         btnChanged = before !== after;
                       }
                       let sliderOk = false;
@@ -320,14 +334,17 @@ def run_web_cdp_benchmark(
             contrast = _png_luma_stddev(preview_png.read_bytes())
 
             dom_probe = _eval(
-                """(() => {
+                """(async () => {
+                  const qFirst = (root, sels) => { for (const s of sels) { const el = root.querySelector(s); if (el) return el; } return null; };
+                  const waitTick = () => new Promise(r => setTimeout(r, 90));
                   const styleText = Array.from(document.querySelectorAll('style')).map(s => s.textContent || '').join('\\n');
                   const hasKeyframes = /@keyframes/i.test(styleText);
-                  const toggle = document.querySelector('#billing-toggle, [data-billing-toggle]');
+                  const toggle = qFirst(document, ['#billing-toggle', '[data-billing-toggle]']);
                   const bodyBefore = (document.body.innerText || '');
                   let toggleChanged = false;
                   if (toggle) {
                     toggle.click();
+                    await waitTick();
                     if ((document.body.innerText || '') !== bodyBefore) {
                       toggleChanged = true;
                     } else {
@@ -336,6 +353,7 @@ def run_web_cdp_benchmark(
                       const kids = Array.from(toggle.querySelectorAll('input, button, [role="tab"], [role="switch"], [data-period], [data-billing], .toggle-opt, label'));
                       for (const k of kids) {
                         k.click();
+                        await waitTick();
                         if ((document.body.innerText || '') !== bodyBefore) {
                           toggleChanged = true;
                           break;
@@ -362,7 +380,7 @@ def run_web_cdp_benchmark(
                     const allBtn = filters.find(f => (f.getAttribute('data-filter') || '').toLowerCase() === 'all');
                     if (allBtn) allBtn.click();
                   }
-                  const searchInp = document.querySelector('#plan-search, input[type="search"]');
+                  const searchInp = qFirst(document, ['#plan-search', 'input[type="search"]']);
                   let searchWorked = false;
                   if (searchInp) {
                     const beforeSearch = visCount();
@@ -374,8 +392,8 @@ def run_web_cdp_benchmark(
                     const restoredCount = visCount();
                     searchWorked = beforeSearch >= 2 && zeroCount === 0 && restoredCount >= beforeSearch;
                   }
-                  const openModal = document.querySelector('#open-modal, [data-open-modal]');
-                  const modal = document.querySelector('#modal, [role="dialog"]');
+                  const openModal = qFirst(document, ['#open-modal', '[data-open-modal]']);
+                  const modal = qFirst(document, ['#modal', '[role="dialog"]', 'dialog']);
                   let modalWorked = false;
                   let modalClosed = false;
                   if (openModal && modal) {
@@ -389,7 +407,15 @@ def run_web_cdp_benchmark(
                     const afterVis = isVisible(modal);
                     modalWorked = afterVis && !beforeVis;
                     if (modalWorked) {
-                      const closeBtn = modal.querySelector('#close-modal, [data-close-modal], .close, button[aria-label*="close" i], button');
+                      const closeBtn = qFirst(modal, [
+                        '#close-modal',
+                        '[data-close-modal]',
+                        'button[aria-label*="close" i]',
+                        'button[aria-label*="chiudi" i]',
+                        '.close',
+                        '.modal-close',
+                        'button',
+                      ]);
                       if (closeBtn) closeBtn.click();
                       if (isVisible(modal)) {
                         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -411,7 +437,8 @@ def run_web_cdp_benchmark(
                     modal_closed: modalClosed,
                     text_len: bodyBefore.trim().length,
                   };
-                })()"""
+                })()""",
+                await_promise=True,
             )
             if not isinstance(dom_probe, dict):
                 dom_probe = {}

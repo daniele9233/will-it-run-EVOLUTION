@@ -338,6 +338,10 @@ class BenchStore:
                     if r["created_at"] >= prev["created_at"]:
                         merged_results[key] = r
 
+        # Keep only models that actually have >= 1 recorded result (no 0%-pending ghosts from cancelled runs)
+        active_mkeys = {mk for (mk, _tid, _rep) in merged_results.keys()}
+        merged_models = {mk: m for mk, m in merged_models.items() if mk in active_mkeys}
+
         if not newest_sess or not merged_models or not merged_tasks:
             return None
 

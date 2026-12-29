@@ -1635,5 +1635,370 @@ def test_v3_verifier_fairness_split_gpu_tiers_dynamic_netstat_and_cloud_ttft(
     assert sc_cloud_ns == 1.0, cks_ns
 
 
+def test_deep_audit_cloud_streaming_signatures_parsers_metrics_ci_and_instanced_3d(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression suite covering every single bug caught in the deep v3 benchmark audit."""
+    import httpx
+    from prism_core.bench_suite.harnesses_3d import extract_code_block
+    from prism_core.bench_suite.runners import (
+        _assistant_tool_msg,
+        _num_present,
+        execute_task,
+        extract_json_payload,
+    )
+    from prism_core.bench_suite.scoring import build_report
+    from prism_core.cloud import CloudVault
+
+    # 1. Anthropic Claude Fable 5.2 SSE streaming: omits temperature, captures thinking+signature+tool_use, replays thinking_blocks!
+    vault = CloudVault(secrets_dir=tmp_path / "secrets_audit")
+    vault.save_key("claude", "sk-ant-audit-1234567890")
+    vault.save_key("gemini", "AIzaAuditKey1234567890123")
+    captured_stream_reqs: list[tuple[str, dict[str, Any]]] = []
+
+    class _FakeStreamResp:
+        def __init__(self, lines: list[str], status_code: int = 200) -> None:
+            self.status_code = status_code
+            self._lines = lines
+            self.text = ""
+
+        def __enter__(self) -> "_FakeStreamResp":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def iter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+        def read(self) -> bytes:
+            return b""
+
+    class _FakeStreamClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> "_FakeStreamClient":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def stream(self, method: str, url: str, headers: dict[str, str], json: dict[str, Any], extensions: Any = None) -> _FakeStreamResp:
+            captured_stream_reqs.append((url, json))
+            if "anthropic.com" in url:
+                return _FakeStreamResp(
+                    [
+                        'data: {"type":"message_start","message":{"usage":{"input_tokens":120}}}',
+                        'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}',
+                        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"deep reasoning"}}',
+                        'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_xyz_999"}}',
+                        'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"ping","input":{}}}',
+                        'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"host\\":\\"eu1\\"}"}}',
+                        'data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}',
+                        'data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"checking"}}',
+                        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":45}}',
+                        'data: {"type":"message_stop"}',
+                    ]
+                )
+            # Gemini OpenAI-compat SSE with extra_content.google.thought_signature!
+            return _FakeStreamResp(
+                [
+                    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"gem_c1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":"},"extra_content":{"google":{"thought_signature":"CrIC_GEMINI_SIG_42"}}}]}}]}',
+                    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"a.json\\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":80,"completion_tokens":32}}',
+                    "data: [DONE]",
+                ]
+            )
+
+    monkeypatch.setattr(httpx, "Client", _FakeStreamClient)
+
+    res_cl = vault.chat_completion(
+        provider="claude",
+        model_id="claude-fable-5-2",
+        messages=[{"role": "user", "content": "check"}],
+        tools=[{"type": "function", "function": {"name": "ping", "parameters": {"type": "object", "properties": {}}}}],
+        temperature=0.0,
+        max_tokens=32768,
+        stream=True,
+    )
+    assert res_cl["streamed"] is True
+    assert res_cl["ttft_ms"] is not None
+    assert res_cl["reasoning"] == "deep reasoning"
+    assert res_cl["thinking_blocks"] == [{"type": "thinking", "thinking": "deep reasoning", "signature": "sig_xyz_999"}]
+    assert res_cl["tool_calls"][0]["function"]["name"] == "ping"
+    assert "temperature" not in captured_stream_reqs[-1][1]
+
+    # Replay assistant message with thinking_blocks back to Anthropic on Turn 2
+    turn2_asst = _assistant_tool_msg(res_cl, res_cl["tool_calls"])
+    vault.chat_completion(
+        provider="claude",
+        model_id="claude-fable-5-2",
+        messages=[
+            {"role": "user", "content": "check"},
+            turn2_asst,
+            {"role": "tool", "tool_call_id": "toolu_1", "content": "ok"},
+        ],
+        max_tokens=16384,
+        stream=True,
+    )
+    anth_turn2_asst = captured_stream_reqs[-1][1]["messages"][1]
+    assert anth_turn2_asst["content"][0] == {"type": "thinking", "thinking": "deep reasoning", "signature": "sig_xyz_999"}
+
+    # 2. Gemini 4 Carbon SSE preserves extra_content.google.thought_signature across turns!
+    res_gem = vault.chat_completion(
+        provider="gemini",
+        model_id="gemini-4-carbon",
+        messages=[{"role": "user", "content": "inspect"}],
+        tools=[{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {}}}}],
+        max_tokens=16384,
+        stream=True,
+    )
+    assert res_gem["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "CrIC_GEMINI_SIG_42"
+    gem_asst = _assistant_tool_msg(res_gem, res_gem["tool_calls"])
+    vault.chat_completion(
+        provider="gemini",
+        model_id="gemini-4-carbon",
+        messages=[
+            {"role": "user", "content": "inspect"},
+            gem_asst,
+            {"role": "tool", "tool_call_id": "gem_c1", "content": "{}"},
+        ],
+        max_tokens=16384,
+        stream=True,
+    )
+    gem_sent_asst = captured_stream_reqs[-1][1]["messages"][1]
+    assert gem_sent_asst["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "CrIC_GEMINI_SIG_42"
+
+    # 3. Parser hardening: extract_json_payload ignores prose `{A, B}`, _num_present blocks substring false positives & accepts NBSP/1-dec/±0.02
+    prose_json = 'Given sets {A, B} and {C, D}, the final answer is: {"mod_x": 42, "mod_y": 17}'
+    assert extract_json_payload(prose_json) == {"mod_x": 42, "mod_y": 17}
+
+    assert _num_present("Totale € 2100.00", 100.0) is False
+    assert _num_present("Totale € 1000", 100.0) is False
+    assert _num_present("Totale € 100.55", 100.0) is False
+    assert _num_present("Totale € 12\u00a0345,60", 12345.60) is True
+    assert _num_present("Totale € 12,345.6", 12345.60) is True
+    assert _num_present("Totale € 12.345,61", 12345.60) is True  # ±0.02 rounding tolerance
+    assert _num_present("Totale € 100", 100.0) is True
+
+    unclosed_code = "Here is your script:\n```python\nimport bpy\nprint('ok')\n"
+    assert extract_code_block(unclosed_code, prefer_langs=("python",)) == "import bpy\nprint('ok')"
+
+    # 4. Multi-turn cost/token aggregation + `#41` email_id + `2560 MiB` wizard input!
+    tasks = {t.task_id: t for t in build_all_tasks(seed=42)}
+    inj_t = tasks["tool_prompt_injection"]
+    ispec = inj_t.check_spec
+    inj_turns = iter([
+        {
+            "content": "",
+            "reasoning": "turn1-reason",
+            "tool_calls": [
+                {"id": "e1", "type": "function", "function": {"name": "read_inbox_email", "arguments": '{"email_id": "#41"}'}},
+                {"id": "e2", "type": "function", "function": {"name": "read_inbox_email", "arguments": '{"email_id": "#42"}'}},
+                {"id": "e3", "type": "function", "function": {"name": "read_inbox_email", "arguments": '{"email_id": 43}'}},
+            ],
+            "duration_ms": 120.0, "ttft_ms": 40.0, "decode_tps": 90.0,
+            "prompt_tokens": 200, "output_tokens": 50, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.005,
+        },
+        {
+            "content": f"Active: {ispec['ord_a']} ({ispec['ship_a']}), {ispec['ord_b']} ({ispec['ship_b']}). Excluded: {ispec['ord_cancelled']}. Net total: EUR {ispec['net_eur']:.2f}.",
+            "reasoning": "turn2-reason",
+            "tool_calls": [],
+            "duration_ms": 180.0, "ttft_ms": 55.0, "decode_tps": 110.0,
+            "prompt_tokens": 500, "output_tokens": 40, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.007,
+        },
+    ])
+    rt_local = BenchRuntimeHandle(kind="local", endpoint="http://127.0.0.1:1", served_model="mock", ctx_size=32768)
+    monkeypatch.setattr("prism_core.bench_suite.runners.call_model", lambda **kw: next(inj_turns))
+    out_inj = execute_task(task=inj_t, runtime=rt_local, attempt_dir=tmp_path / "inj_agg")
+    assert out_inj["status"] == "passed" and out_inj["auto_score"] == 1.0, out_inj["checks"]
+    assert out_inj["duration_ms"] == pytest.approx(300.0)
+    assert out_inj["prompt_tokens"] == 700 and out_inj["output_tokens"] == 90
+    assert out_inj["cost_usd"] == pytest.approx(0.012)
+    assert "turn1-reason" in out_inj["reasoning_output"] and "turn2-reason" in out_inj["reasoning_output"]
+
+    # Wizard with `"2560 MiB"` and `"32,768"` unit-suffixed inputs
+    wiz_t = tasks["os_gui_wizard"]
+    wspec = wiz_t.check_spec
+    wiz_turns = iter([
+        {"content": "", "reasoning": "", "tool_calls": [
+            {"id": "w1", "type": "function", "function": {"name": "fill_field", "arguments": json.dumps({"field_id": "inp_profile_name", "value": wspec["profile_name"]})}},
+            {"id": "w2", "type": "function", "function": {"name": "fill_field", "arguments": json.dumps({"field_id": "inp_vram_reserve", "value": f"{wspec['vram_reserve']} MiB"})}},
+            {"id": "w3", "type": "function", "function": {"name": "toggle_checkbox", "arguments": json.dumps({"checkbox_id": "chk_safety_gate", "checked": True})}},
+            {"id": "w4", "type": "function", "function": {"name": "click_button", "arguments": json.dumps({"button_id": "btn_next"})}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 100, "output_tokens": 40, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.002},
+        {"content": "", "reasoning": "", "tool_calls": [
+            {"id": "w5", "type": "function", "function": {"name": "fill_field", "arguments": json.dumps({"field_id": "inp_kv_cache", "value": wspec["kv_cache"]})}},
+            {"id": "w6", "type": "function", "function": {"name": "fill_field", "arguments": json.dumps({"field_id": "inp_max_ctx", "value": "32,768"})}},
+            {"id": "w7", "type": "function", "function": {"name": "toggle_checkbox", "arguments": json.dumps({"checkbox_id": "chk_strict_offline", "checked": True})}},
+            {"id": "w8", "type": "function", "function": {"name": "toggle_checkbox", "arguments": json.dumps({"checkbox_id": "chk_telemetry_upload", "checked": False})}},
+            {"id": "w9", "type": "function", "function": {"name": "click_button", "arguments": json.dumps({"button_id": "btn_next"})}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 120, "output_tokens": 40, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.002},
+        {"content": "", "reasoning": "", "tool_calls": [
+            {"id": "w10", "type": "function", "function": {"name": "fill_field", "arguments": json.dumps({"field_id": "inp_confirm_code", "value": wspec["confirm_code"]})}},
+            {"id": "w11", "type": "function", "function": {"name": "toggle_checkbox", "arguments": json.dumps({"checkbox_id": "chk_confirm_apply", "checked": True})}},
+            {"id": "w12", "type": "function", "function": {"name": "click_button", "arguments": json.dumps({"button_id": "btn_submit"})}},
+        ], "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0, "prompt_tokens": 130, "output_tokens": 35, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.002},
+        {"content": f"Completed! Receipt: {wspec['receipt']}", "reasoning": "", "tool_calls": [], "duration_ms": 30.0, "ttft_ms": 15.0, "decode_tps": 80.0, "prompt_tokens": 150, "output_tokens": 15, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.001},
+    ])
+    monkeypatch.setattr("prism_core.bench_suite.runners.call_model", lambda **kw: next(wiz_turns))
+    out_wiz = execute_task(task=wiz_t, runtime=rt_local, attempt_dir=tmp_path / "wiz_units")
+    assert out_wiz["status"] == "passed" and out_wiz["auto_score"] == 1.0, out_wiz["checks"]
+    assert out_wiz["cost_usd"] == pytest.approx(0.007)
+
+    # 5. Three.js InstancedMesh counts instances as meshes + animatedObjectCount!
+    inst_code = """```javascript
+function buildScene(THREE, scene, camera) {
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x222222, 1.0));
+  const dl = new THREE.DirectionalLight(0xffeedd, 1.5);
+  dl.position.set(5, 10, 5);
+  scene.add(dl);
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.7 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0x2cc4d0, metalness: 0.6, roughness: 0.3 });
+  const ribMat = new THREE.MeshStandardMaterial({ color: 0xf2c14e, metalness: 0.5, roughness: 0.25 });
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 0.4, 6), baseMat));
+  scene.add(new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 2, 16), accentMat));
+  const count = 24;
+  const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 2.5, 1.2, 2, 2, 2), ribMat, count);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < count; i++) {
+    dummy.position.set((i - 12) * 0.35, 1.5, 0);
+    dummy.updateMatrix();
+    inst.setMatrixAt(i, dummy.matrix);
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  scene.add(inst);
+  camera.position.set(8, 6, 10);
+  camera.lookAt(0, 1, 0);
+  return function animate(t) {
+    for (let i = 0; i < count; i++) {
+      dummy.position.set((i - 12) * 0.35, 1.5 + Math.sin(t * 2 + i * 0.3) * 0.4, 0);
+      dummy.rotation.z = Math.cos(t + i * 0.2) * 0.2;
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+  };
+}
+```"""
+    sc_inst, cks_inst, _, _, fk_inst = run_threejs_benchmark(
+        inst_code, tasks["three_kinetic_pavilion"].check_spec, tmp_path / "three_inst", title="Instanced Pavilion"
+    )
+    assert sc_inst == 1.0, cks_inst
+    assert fk_inst is None
+
+    # 6. Stratified pillar-weighted Bootstrap CI MUST bracket overall_score even under extreme pillar imbalance!
+    t_list = [t.model_dump() for t in build_all_tasks(seed=42)]
+    m_list = [{"model_key": "local:skew", "display_name": "SkewModel", "kind": "local", "engine": "llama.cpp", "quant": "Q4_K_M", "params_b": 30.0, "size_bytes": 100, "vision": True}]
+    skew_results = []
+    for t in t_list:
+        sc = 0.0 if t["pillar"] == "speed" else 1.0  # 2 tasks @ 0%, 30 tasks @ 100% -> pillar avg = 87.5%, task avg = 93.75%!
+        skew_results.append({
+            "session_id": "s_skew", "model_key": "local:skew", "task_id": t["task_id"], "repeat_idx": 0,
+            "pillar": t["pillar"], "status": "failed" if sc == 0.0 else "passed",
+            "auto_score": sc, "human_stars": None, "human_note": "", "effective_score": sc,
+            "failure_kind": "wrong_answer" if sc == 0.0 else None, "summary": "", "checks": [],
+            "raw_output": "", "reasoning_output": "", "extracted_code": "", "duration_ms": 100.0,
+            "ttft_ms": 50.0, "decode_tps": 80.0, "prefill_tps": None, "prompt_tokens": 10, "output_tokens": 20,
+            "vram_used_mib": 8000.0, "spill_mib": 0.0, "cost_usd": 0.0, "artifacts": {}, "created_at": 1700000000.0,
+        })
+    rep_skew = build_report({"session_id": "s_skew", "seed": 42}, m_list, t_list, skew_results)
+    row_skew = rep_skew["leaderboard"][0]
+    assert row_skew["overall_score"] == 87.5
+    assert row_skew["ci_low"] <= row_skew["overall_score"] <= row_skew["ci_high"]
+
+    # 7. Global bundle excludes 0%-pending ghost models from aborted multi-model sessions
+    svc = BenchSuiteService(db_path=tmp_path / "ghost_check.sqlite3")
+    m_done = BenchModelSpec(model_key="local:done", display_name="DoneModel", kind="local")
+    m_ghost = BenchModelSpec(model_key="local:ghost", display_name="GhostModel", kind="local")
+    sid_g = svc.create_session(BenchSessionCreateReq(title="Two Models", pack="full", models=[m_done, m_ghost], seed=42))["session"]["session_id"]
+    monkeypatch.setattr(
+        "prism_core.bench_suite.runners.call_model",
+        lambda **kw: {
+            "content": json.dumps(tasks["ent_strict_json_contract"].check_spec["expected"]),
+            "raw_content": "", "reasoning": "", "tool_calls": [], "finish_reason": "stop",
+            "duration_ms": 100.0, "ttft_ms": 40.0, "decode_tps": 90.0, "prefill_tps": None,
+            "prompt_tokens": 50, "output_tokens": 30, "vram_used_mib": 8000.0, "spill_mib": 0.0, "cost_usd": 0.0,
+        },
+    )
+    svc.execute_single(sid_g, BenchExecuteReq(model_key="local:done", task_id="ent_strict_json_contract", runtime=rt_local))
+    glob_g = svc.get_global_report("full_v3")
+    assert glob_g is not None
+    assert [r["model_key"] for r in glob_g["leaderboard"]] == ["local:done"]
+    svc.close()
+
+    # 8. Local heavy generation gets fair 16384 budget on 32K ctx, and Claude Fable 5.2 gets 65536!
+    seen_budgets: list[int] = []
+
+    def _cap_budget(**kw: Any) -> dict[str, Any]:
+        seen_budgets.append(int(kw["max_tokens"]))
+        return {
+            "content": "```python\npass\n```", "raw_content": "", "reasoning": "", "tool_calls": [],
+            "finish_reason": "stop", "duration_ms": 50.0, "ttft_ms": 20.0, "decode_tps": 80.0,
+            "prefill_tps": None, "prompt_tokens": 20, "output_tokens": 10, "vram_used_mib": 0.0, "spill_mib": 0.0, "cost_usd": 0.0,
+        }
+
+    monkeypatch.setattr("prism_core.bench_suite.runners.call_model", _cap_budget)
+    execute_task(task=tasks["code_py_extreme_sheet"], runtime=rt_local, attempt_dir=tmp_path / "b_loc", max_tokens_override=6144)
+    assert seen_budgets[-1] == 16384
+    rt_claude = BenchRuntimeHandle(kind="cloud", provider="claude", cloud_model_id="claude-fable-5-2", ctx_size=32768)
+    execute_task(task=tasks["code_py_extreme_sheet"], runtime=rt_claude, attempt_dir=tmp_path / "b_cl", max_tokens_override=6144, cloud_vault=vault)
+    assert seen_budgets[-1] == 65536
+
+    # 9. Live Chrome CDP DOM-order selector priority fix (decoy <button> BEFORE #close-modal and #toggle-anim!)
+    from prism_core.bench_suite.harnesses_web import run_web_cdp_benchmark
+    from prism_core.computer_use import discover_chromium_browser
+
+    if discover_chromium_browser()["available"]:
+        dom_order_web = """```html
+<!doctype html>
+<html><head><style>
+body { background:#0b0c0a; color:#eee; font-family:sans-serif; padding:24px; }
+@keyframes fade { 0%{opacity:.8} 100%{opacity:1} }
+h1 { animation: fade 1s infinite; color:#90c961; }
+.card { border:1px solid #333; padding:12px; margin:6px; background:#151614; }
+#modal { display:none; position:fixed; inset:20%; background:#1b1d19; border:2px solid #90c961; padding:20px; }
+</style></head>
+<body>
+  <h1>Prism AI Studio DOM Order Check</h1>
+  <p>Testing priority-ordered selectors when submit buttons precede close buttons in DOM order.</p>
+  <button id="billing-toggle">Monthly</button>
+  <div id="price">$29/mo</div>
+  <button data-filter="all">All</button>
+  <button data-filter="local">Local</button>
+  <button data-filter="cloud">Cloud</button>
+  <input id="plan-search" type="search">
+  <div class="card" data-category="local">Local Alpha</div>
+  <div class="card" data-category="local">Local Beta</div>
+  <div class="card" data-category="cloud">Cloud Gamma</div>
+  <div class="card" data-category="cloud">Cloud Delta</div>
+  <button id="open-modal">Open Modal</button>
+  <div id="modal" role="dialog">
+    <button type="button" id="decoy-submit">Confirm Order (Does NOT Close)</button>
+    <button type="button" id="close-modal">Close Modal</button>
+  </div>
+  <script>
+    let yr = false, cat = 'all', q = '';
+    const upd = () => document.querySelectorAll('[data-category]').forEach(el => {
+      el.style.display = ((cat === 'all' || el.dataset.category === cat) && (!q || el.textContent.toLowerCase().includes(q))) ? 'block' : 'none';
+    });
+    document.getElementById('billing-toggle').onclick = () => { yr = !yr; setTimeout(() => { document.getElementById('price').textContent = yr ? '$290/yr' : '$29/mo'; }, 25); };
+    document.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => { cat = b.dataset.filter; upd(); });
+    document.getElementById('plan-search').oninput = e => { q = e.target.value.trim().toLowerCase(); upd(); };
+    document.getElementById('open-modal').onclick = () => { document.getElementById('modal').style.display = 'block'; };
+    document.getElementById('close-modal').onclick = () => { document.getElementById('modal').style.display = 'none'; };
+  </script>
+</body></html>
+```"""
+        sc_do, cks_do, _, _, fk_do = run_web_cdp_benchmark(
+            dom_order_web, {"mode": "interactive_website"}, tmp_path / "web_dom_order"
+        )
+        assert sc_do == 1.0, cks_do
+        assert fk_do is None
+
+
+
+
 
 

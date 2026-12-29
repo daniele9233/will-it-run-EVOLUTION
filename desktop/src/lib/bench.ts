@@ -585,11 +585,16 @@ export function computeCategoryRanking(report: BenchReport, category: BenchCateg
     }
 
     if (category !== "all" && taskScores.length > 0) {
-      const mean = taskScores.reduce((a, b) => a + b, 0) / taskScores.length;
-      const variance = taskScores.reduce((acc, v) => acc + (v - mean) ** 2, 0) / Math.max(1, taskScores.length);
-      const half = Math.min(25, (1.96 * Math.sqrt(variance)) / Math.sqrt(taskScores.length));
-      ciLow = Math.max(0, Math.round((score - half) * 10) / 10);
-      ciHigh = Math.min(100, Math.round((score + half) * 10) / 10);
+      if (taskScores.length === 1) {
+        ciLow = score;
+        ciHigh = score;
+      } else {
+        const mean = taskScores.reduce((a, b) => a + b, 0) / taskScores.length;
+        const variance = taskScores.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (taskScores.length - 1);
+        const half = Math.min(25, (1.96 * Math.sqrt(variance)) / Math.sqrt(taskScores.length));
+        ciLow = Math.max(0, Math.min(score, Math.round((score - half) * 10) / 10));
+        ciHigh = Math.min(100, Math.max(score, Math.round((score + half) * 10) / 10));
+      }
     }
 
     return {

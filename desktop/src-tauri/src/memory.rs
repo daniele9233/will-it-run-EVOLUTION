@@ -760,6 +760,9 @@ fn core_timeout(path: &str) -> Duration {
     Duration::from_secs(if matches!(path, "/v1/agent/turn" | "/v1/agent/resume") {
         // A long job can take the whole day; the user can stop it at any time from the chat.
         86_400
+    } else if path.starts_with("/v1/bench/") {
+        // Frontier thinking cloud models + Blender Cycles CPU / multi-turn agent loops can take >300s per task.
+        900
     } else if path.starts_with("/v1/cad3d/") || path.starts_with("/v1/studio3d/") {
         810
     } else {
@@ -809,6 +812,7 @@ mod tests {
         assert_eq!(core_timeout("/v1/agent/turn"), Duration::from_secs(86_400));
         assert_eq!(core_timeout("/v1/agent/resume"), Duration::from_secs(86_400));
         assert_eq!(core_timeout("/v1/agent/progress/run"), Duration::from_secs(300));
+        assert_eq!(core_timeout("/v1/bench/sessions/s1/execute"), Duration::from_secs(900));
         assert_eq!(core_timeout("/v1/studio3d/run"), Duration::from_secs(810));
         assert_eq!(core_timeout("/v1/models/files"), Duration::from_secs(300));
     }

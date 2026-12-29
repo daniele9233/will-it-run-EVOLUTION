@@ -45,14 +45,26 @@ def extract_code_block(text: str, *, prefer_langs: tuple[str, ...] = ()) -> str:
     """Extract the longest matching fenced code block, or return cleaned text."""
     if not text:
         return ""
-    blocks = list(re.finditer(r"```([a-zA-Z0-9_-]*)\s*\r?\n(.*?)\r?\n```", text, re.DOTALL))
+    blocks = list(re.finditer(r"```([a-zA-Z0-9_-]*)[ \t]*\r?\n(.*?)[ \t]*\r?\n?[ \t]*```", text, re.DOTALL))
     if blocks:
         if prefer_langs:
             preferred = [m.group(2).strip() for m in blocks if m.group(1).strip().lower() in prefer_langs]
             if preferred:
                 return max(preferred, key=len)
         return max((m.group(2).strip() for m in blocks), key=len)
-    # Fallback: strip leading/trailing triple backticks if unclosed
+    # Fallback: unclosed opening fence (even if preceded by brief prose)
+    unclosed = list(re.finditer(r"```([a-zA-Z0-9_-]*)[ \t]*\r?\n", text))
+    if unclosed:
+        pick = None
+        if prefer_langs:
+            for m in reversed(unclosed):
+                if m.group(1).strip().lower() in prefer_langs:
+                    pick = m
+                    break
+        pick = pick or unclosed[-1]
+        tail = text[pick.end() :]
+        tail = re.sub(r"\r?\n?[ \t]*```\s*$", "", tail)
+        return tail.strip()
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*\r?\n?", "", cleaned)
@@ -113,7 +125,8 @@ __MODEL_CODE__
 # --- END MODEL SCRIPT ---
 
 def _prism_scene_bounds():
-    pts = []
+    all_pts = []
+    hero_pts = []
     mesh_centers = []
     depsgraph = bpy.context.evaluated_depsgraph_get()
     total_verts = 0
@@ -123,6 +136,19 @@ def _prism_scene_bounds():
     modifier_count = 0
     used_materials = set()
     pbr_materials = 0
+
+    def _is_studio_backdrop(obj, corners):
+        if not corners:
+            return False
+        nm = (obj.name or "").lower()
+        xs = [p.x for p in corners]
+        ys = [p.y for p in corners]
+        zs = [p.z for p in corners]
+        dx, dy, dz = max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)
+        xy = max(dx, dy)
+        is_flat_huge = xy >= 6.0 and dz <= 0.25 and (xy / max(0.01, dz)) >= 25.0
+        is_named_bg = any(k in nm for k in ("floor", "ground", "backdrop", "cyclorama", "studio_bg", "stage_floor", "plinth_floor")) and xy >= 5.0
+        return is_flat_huge or is_named_bg
 
     for obj in bpy.data.objects:
         if obj.type == "MESH":
@@ -145,7 +171,9 @@ def _prism_scene_bounds():
                     except Exception:
                         pass
             corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-            pts.extend(corners)
+            all_pts.extend(corners)
+            if not _is_studio_backdrop(obj, corners):
+                hero_pts.extend(corners)
             if corners:
                 c_avg = sum(corners, Vector((0, 0, 0))) / len(corners)
                 mesh_centers.append((float(c_avg.x), float(c_avg.y), float(c_avg.z)))
@@ -156,10 +184,13 @@ def _prism_scene_bounds():
             curve_count += 1
             modifier_count += len(obj.modifiers)
             corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-            pts.extend(corners)
+            all_pts.extend(corners)
+            hero_pts.extend(corners)
             for mat in getattr(obj.data, "materials", []):
                 if mat is not None:
                     used_materials.add(mat.name)
+
+    pts = hero_pts if hero_pts else all_pts
 
     for mat in bpy.data.materials:
         if mat.use_nodes and mat.node_tree:
@@ -780,11 +811,14 @@ const animTrackObjects = [];
 
 scene.traverse((obj) => {
   if (obj.isMesh) {
-    meshCount++;
+    const instCount = obj.isInstancedMesh ? Math.max(1, Number(obj.count || 1)) : 1;
+    meshCount += instCount;
     const geom = obj.geometry;
     if (geom) {
-      if (geom.index) triangles += Math.floor(geom.index.count / 3);
-      else if (geom.attributes && geom.attributes.position) triangles += Math.floor(geom.attributes.position.count / 3);
+      let baseTris = 0;
+      if (geom.index) baseTris = Math.floor(geom.index.count / 3);
+      else if (geom.attributes && geom.attributes.position) baseTris = Math.floor(geom.attributes.position.count / 3);
+      triangles += baseTris * instCount;
     }
     const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
     for (const m of mats) {
@@ -840,6 +874,7 @@ const hasAnimate = typeof sandbox.__result_animate === 'function';
 let animateOk = false;
 let animateErr = null;
 const movedUuids = new Set();
+let instancedMovedCount = 0;
 const tracks = {};
 const sampleTimes = [0.0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1, 2.4, 2.7, 3.0, 3.3, 3.6, 3.9, 4.2, 4.5];
 const snap = (o) => [
@@ -847,11 +882,26 @@ const snap = (o) => [
   Number(o.rotation.x.toFixed(4)), Number(o.rotation.y.toFixed(4)), Number(o.rotation.z.toFixed(4)),
   Number(o.scale.x.toFixed(4)), Number(o.scale.y.toFixed(4)), Number(o.scale.z.toFixed(4)),
 ];
+const snapInst = (o) => (o.isInstancedMesh && o.instanceMatrix && o.instanceMatrix.array)
+  ? Float32Array.from(o.instanceMatrix.array)
+  : null;
+const snapPts = (o) => (o.isPoints && o.geometry && o.geometry.attributes && o.geometry.attributes.position && o.geometry.attributes.position.array)
+  ? Float32Array.from(o.geometry.attributes.position.array.slice(0, 90))
+  : null;
 
 if (hasAnimate) {
   try {
     const initial = new Map();
-    for (const o of animTrackObjects) initial.set(o.uuid, snap(o));
+    const initialInst = new Map();
+    const movedInstPerObj = new Map();
+    const initialPts = new Map();
+    for (const o of animTrackObjects) {
+      initial.set(o.uuid, snap(o));
+      const im = snapInst(o);
+      if (im) { initialInst.set(o.uuid, im); movedInstPerObj.set(o.uuid, new Set()); }
+      const pm = snapPts(o);
+      if (pm) initialPts.set(o.uuid, pm);
+    }
     for (const t of sampleTimes) {
       sandbox.__result_animate(t);
       scene.updateMatrixWorld(true);
@@ -866,8 +916,36 @@ if (hasAnimate) {
         if (diff > 1e-3) movedUuids.add(o.uuid);
         if (!tracks[o.uuid]) tracks[o.uuid] = [];
         tracks[o.uuid].push(cur);
+
+        if (initialInst.has(o.uuid) && o.instanceMatrix && o.instanceMatrix.array) {
+          const baseArr = initialInst.get(o.uuid);
+          const curArr = o.instanceMatrix.array;
+          const cnt = Math.min(Number(o.count || 0), Math.floor(curArr.length / 16));
+          const movedSet = movedInstPerObj.get(o.uuid);
+          for (let ii = 0; ii < cnt; ii++) {
+            const off = ii * 16;
+            let idiff = 0;
+            for (let j = 0; j < 16; j++) {
+              const v = curArr[off + j];
+              if (!Number.isFinite(v)) throw new Error('NaN/Infinity instanceMatrix during animate(' + t + ')');
+              idiff += Math.abs(v - baseArr[off + j]);
+            }
+            if (idiff > 1e-3) movedSet.add(ii);
+          }
+        }
+        if (initialPts.has(o.uuid) && o.geometry && o.geometry.attributes && o.geometry.attributes.position) {
+          const basePts = initialPts.get(o.uuid);
+          const curPts = o.geometry.attributes.position.array;
+          let pdiff = 0;
+          for (let j = 0; j < Math.min(basePts.length, curPts.length); j++) {
+            if (!Number.isFinite(curPts[j])) throw new Error('NaN/Infinity Points position during animate(' + t + ')');
+            pdiff += Math.abs(curPts[j] - basePts[j]);
+          }
+          if (pdiff > 1e-3) movedUuids.add(o.uuid);
+        }
       }
     }
+    for (const s of movedInstPerObj.values()) instancedMovedCount += s.size;
     // Reset to t=0 before serializing base scene
     sandbox.__result_animate(0.0);
     scene.updateMatrixWorld(true);
@@ -923,7 +1001,7 @@ fs.writeFileSync(outMetaPath, JSON.stringify({
   hasAnimate,
   animateOk,
   animateErr,
-  animatedObjectCount: movedUuids.size,
+  animatedObjectCount: movedUuids.size + instancedMovedCount,
   sceneJsonOk,
   logs: logs.slice(0, 20),
 }));

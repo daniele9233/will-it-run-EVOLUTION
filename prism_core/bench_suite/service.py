@@ -31,7 +31,7 @@ from .models import (
     CheckDetail,
     ExportFormat,
 )
-from .runners import call_model, execute_task
+from .runners import _is_cloud_thinking_model, call_model, execute_task
 from .scoring import build_duel, build_quant_analysis, build_report, compute_effective_score, export_report
 from .store import BenchStore
 from .tasks import build_all_tasks, select_tasks
@@ -455,6 +455,15 @@ class BenchSuiteService:
         else:
             user_content = user_text
 
+        req_max = max(2048, int(req.max_tokens))
+        if _is_cloud_thinking_model(req.runtime):
+            effective_v3d_max = max(req_max, 65536)
+            v3d_timeout = 240.0
+        else:
+            ctx_budget = max(4096, int(req.runtime.ctx_size or 16384) - 4096)
+            effective_v3d_max = min(16384, ctx_budget, max(req_max, 8192))
+            v3d_timeout = 240.0
+
         met = call_model(
             runtime=req.runtime,
             messages=[
@@ -462,9 +471,9 @@ class BenchSuiteService:
                 {"role": "user", "content": user_content},
             ],
             temperature=req.temperature,
-            max_tokens=max(2048, min(8192, int(req.max_tokens))),
+            max_tokens=effective_v3d_max,
             seed=int(req.seed),
-            timeout_s=180.0,
+            timeout_s=v3d_timeout,
             cloud_vault=self.cloud_vault,
             hardware=self.hardware,
         )
