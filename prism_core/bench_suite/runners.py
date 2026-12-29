@@ -153,7 +153,7 @@ def call_model(
         if cloud_vault is None or not runtime.provider or not runtime.cloud_model_id:
             raise RuntimeError("Cloud provider non configurato.")
         want_stream = runtime.provider in ("deepseek", "openai", "gemini")
-        call_timeout = max(timeout_s, 180.0) if _is_cloud_thinking_model(runtime) else timeout_s
+        call_timeout = max(timeout_s, 240.0) if _is_cloud_thinking_model(runtime) else timeout_s
         try:
             res = cloud_vault.chat_completion(
                 provider=runtime.provider,  # type: ignore[arg-type]
@@ -2592,8 +2592,9 @@ def execute_task(
     if task.kind in ("web_cdp", "web_anim_cdp") or task.task_id == "code_py_extreme_sheet":
         effective_max = max(effective_max, 8192)
     if _is_cloud_thinking_model(runtime):
-        # Thinking/reasoning cloud models share max_tokens between reasoning_content and final content
-        effective_max = max(effective_max, 16384)
+        # Frontier thinking/reasoning cloud models (DeepSeek V4.1 Flash, GPT-6.3, Gemini 4 Carbon)
+        # can spend 16K-30K reasoning_tokens on hard 3D/compiler tasks before emitting the final code!
+        effective_max = max(effective_max, 65536)
 
     # Multi-turn / specialized tool & computer-use tasks
     if task.kind == "tool_agent":
