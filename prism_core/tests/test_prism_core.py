@@ -202,7 +202,7 @@ def test_cloud_dpapi_encryption_roundtrip(tmp_path: Path) -> None:
     assert vault.load_key("claude") == "sk-ant-demo-key-1234567890ABCD"
     st = vault.status()
     assert any(p["id"] == "claude" and p["configured"] for p in st["providers"])
-    assert any(m["key"] == "cloud:claude:claude-sonnet-4-5" for m in st["models"])
+    assert any(m["key"] == "cloud:claude:claude-fable-5-2" for m in st["models"])
     vault.delete_key("claude")
     assert vault.load_key("claude") is None
 

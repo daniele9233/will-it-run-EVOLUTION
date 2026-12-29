@@ -1382,18 +1382,17 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
     vault.save_key("openai", "sk-proj-test-1234567890")
     vault.save_key("deepseek", "sk-ds-test-1234567890")
 
-    # 1. Custom frontier model add/list/delete
-    added = vault.add_custom_model("claude", "claude-opus-4-7", label="Claude Opus 4.7", vision=True)
-    assert added["key"] == "cloud:claude:claude-opus-4-7" and added["custom"] is True
+    # 1. Custom frontier model add/list/delete — each provider exposes ONLY its #1 flagship by default!
+    added = vault.add_custom_model("claude", "claude-opus-5-6", label="Claude Opus 5.6", vision=True)
+    assert added["key"] == "cloud:claude:claude-opus-5-6" and added["custom"] is True
     st = vault.status()
-    assert any(m["model_id"] == "claude-opus-4-7" and m["custom"] for m in st["models"])
-    assert any(m["model_id"] == "claude-opus-4-6" for m in st["models"])
-    assert any(m["model_id"] == "gpt-5.4" for m in st["models"])
+    assert any(m["model_id"] == "claude-opus-5-6" and m["custom"] for m in st["models"])
+    assert any(m["model_id"] == "claude-fable-5-2" for m in st["models"])
+    assert any(m["model_id"] == "gpt-6.3-astra" for m in st["models"])
+    assert [m["model_id"] for m in st["models"] if m["provider"] == "deepseek"] == ["deepseek-flash"]
     assert any(m["model_id"] == "deepseek-flash" and m["vision"] is True for m in st["models"])
-    assert any(m["model_id"] == "deepseek-v4-pro" for m in st["models"])
-    assert any(m["model_id"] == "deepseek-reasoner" for m in st["models"])
-    assert vault.delete_custom_model("claude", "claude-opus-4-7") is True
-    assert not any(m["model_id"] == "claude-opus-4-7" for m in vault.status()["models"])
+    assert vault.delete_custom_model("claude", "claude-opus-5-6") is True
+    assert not any(m["model_id"] == "claude-opus-5-6" for m in vault.status()["models"])
 
     # 2. Wire compatibility: Anthropic consecutive tool_result coalescing + OpenAI GPT-5 max_completion_tokens + DeepSeek R1 reasoning_content
     captured: list[tuple[str, dict[str, Any]]] = []
@@ -1476,10 +1475,10 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
     assert claude_msgs[-1]["role"] == "user" and len(claude_msgs[-1]["content"]) == 2
     assert all(b["type"] == "tool_result" for b in claude_msgs[-1]["content"])
 
-    # OpenAI GPT-5 MUST use max_completion_tokens, omit temperature=0.0, and strip reasoning_content
+    # OpenAI GPT-6.3 Astra MUST use max_completion_tokens, omit temperature=0.0, and strip reasoning_content
     r_openai = vault.chat_completion(
         provider="openai",
-        model_id="gpt-5.4",
+        model_id="gpt-6.3-astra",
         messages=[
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": "ok", "reasoning_content": "internal"},
@@ -1537,11 +1536,11 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
         },
     )
     cm = BenchModelSpec(
-        model_key="cloud:claude:claude-opus-4-6",
-        display_name="Claude Opus 4.6",
+        model_key="cloud:claude:claude-fable-5-2",
+        display_name="Claude Fable 5.2",
         kind="cloud",
         provider="claude",
-        cloud_model_id="claude-opus-4-6",
+        cloud_model_id="claude-fable-5-2",
         engine="cloud:claude",
         quant="API",
         vision=True,
@@ -1552,7 +1551,7 @@ def test_frontier_api_vault_custom_models_wire_compatibility_and_benchmark(tmp_p
         BenchExecuteReq(
             model_key=cm.model_key,
             task_id="ent_strict_json_contract",
-            runtime=BenchRuntimeHandle(kind="cloud", provider="claude", cloud_model_id="claude-opus-4-6", engine="cloud:claude", ctx_size=32768, vision=True),
+            runtime=BenchRuntimeHandle(kind="cloud", provider="claude", cloud_model_id="claude-fable-5-2", engine="cloud:claude", ctx_size=32768, vision=True),
         ),
     )
     assert out["result"]["status"] == "passed"

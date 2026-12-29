@@ -20,22 +20,22 @@ const PROVIDER_HINTS: Record<CloudProviderId, { placeholder: string; keyFormat: 
   claude: {
     placeholder: "sk-ant-api03-…",
     keyFormat: "Anthropic Console (inizia con sk-ant-)",
-    customExample: "claude-opus-4-6",
+    customExample: "claude-opus-5-6",
   },
   openai: {
     placeholder: "sk-proj-…",
     keyFormat: "OpenAI Platform (inizia con sk-)",
-    customExample: "gpt-5.4",
+    customExample: "gpt-6.3-astra",
   },
   deepseek: {
     placeholder: "sk-…",
     keyFormat: "DeepSeek API Platform (inizia con sk-)",
-    customExample: "deepseek-flash",
+    customExample: "deepseek-v4-pro",
   },
   gemini: {
     placeholder: "AIza…",
     keyFormat: "Google AI Studio (API key Gemini)",
-    customExample: "gemini-2.5-pro",
+    customExample: "gemini-4-neon",
   },
 };
 

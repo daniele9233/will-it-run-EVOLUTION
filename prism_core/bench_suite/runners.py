@@ -112,7 +112,9 @@ def _is_cloud_thinking_model(runtime: BenchRuntimeHandle) -> bool:
     if runtime.provider == "deepseek":
         return any(k in mid for k in ("reasoner", "-r1", "deepseek-flash", "deepseek-v4", "v4-flash", "v4-pro")) or mid.endswith("r1")
     if runtime.provider == "openai":
-        return mid.startswith(("o1", "o3", "o4", "gpt-5"))
+        return mid.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
+    if runtime.provider == "gemini":
+        return mid.startswith(("gemini-4", "gemini-3", "gemini-2.5"))
     return False
 
 

@@ -96,25 +96,17 @@ CLOUD_PROVIDERS: dict[CloudProviderId, dict[str, Any]] = {
     "claude": {
         "name": "Anthropic Claude",
         "base_url": "https://api.anthropic.com/v1",
-        "test_model": "claude-haiku-4-5",
+        "test_model": "claude-fable-5-2",
         "models": [
-            CloudModelSpec(key="cloud:claude:claude-opus-4-6", provider="claude", model_id="claude-opus-4-6", label="Claude Opus 4.6", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=5.0, output_usd_per_1m=25.0),
-            CloudModelSpec(key="cloud:claude:claude-sonnet-4-6", provider="claude", model_id="claude-sonnet-4-6", label="Claude Sonnet 4.6", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=3.0, output_usd_per_1m=15.0),
-            CloudModelSpec(key="cloud:claude:claude-sonnet-4-5", provider="claude", model_id="claude-sonnet-4-5", label="Claude Sonnet 4.5", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=3.0, output_usd_per_1m=15.0),
-            CloudModelSpec(key="cloud:claude:claude-haiku-4-5", provider="claude", model_id="claude-haiku-4-5", label="Claude Haiku 4.5", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=1.0, output_usd_per_1m=5.0),
+            CloudModelSpec(key="cloud:claude:claude-fable-5-2", provider="claude", model_id="claude-fable-5-2", label="Claude Fable 5.2", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=8.0, output_usd_per_1m=40.0),
         ],
     },
     "openai": {
         "name": "OpenAI ChatGPT",
         "base_url": "https://api.openai.com/v1",
-        "test_model": "gpt-4.1-mini",
+        "test_model": "gpt-6.3-astra",
         "models": [
-            CloudModelSpec(key="cloud:openai:gpt-5.4", provider="openai", model_id="gpt-5.4", label="GPT-5.4", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=2.5, output_usd_per_1m=15.0),
-            CloudModelSpec(key="cloud:openai:gpt-5", provider="openai", model_id="gpt-5", label="GPT-5", context_length=400_000, vision=True, tool_use=True, input_usd_per_1m=1.25, output_usd_per_1m=10.0),
-            CloudModelSpec(key="cloud:openai:gpt-5-mini", provider="openai", model_id="gpt-5-mini", label="GPT-5 Mini", context_length=400_000, vision=True, tool_use=True, input_usd_per_1m=0.25, output_usd_per_1m=2.0),
-            CloudModelSpec(key="cloud:openai:gpt-4.1", provider="openai", model_id="gpt-4.1", label="GPT-4.1", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=2.0, output_usd_per_1m=8.0),
-            CloudModelSpec(key="cloud:openai:gpt-4.1-mini", provider="openai", model_id="gpt-4.1-mini", label="GPT-4.1 Mini", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=0.4, output_usd_per_1m=1.6),
-            CloudModelSpec(key="cloud:openai:o4-mini", provider="openai", model_id="o4-mini", label="o4-mini (Reasoning)", context_length=200_000, vision=True, tool_use=True, input_usd_per_1m=1.1, output_usd_per_1m=4.4),
+            CloudModelSpec(key="cloud:openai:gpt-6.3-astra", provider="openai", model_id="gpt-6.3-astra", label="GPT-6.3 Astra", context_length=1_050_000, vision=True, tool_use=True, input_usd_per_1m=8.0, output_usd_per_1m=40.0),
         ],
     },
     "deepseek": {
@@ -123,18 +115,14 @@ CLOUD_PROVIDERS: dict[CloudProviderId, dict[str, Any]] = {
         "test_model": "deepseek-flash",
         "models": [
             CloudModelSpec(key="cloud:deepseek:deepseek-flash", provider="deepseek", model_id="deepseek-flash", label="DeepSeek V4.1 Flash (1214)", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=0.30, output_usd_per_1m=1.20),
-            CloudModelSpec(key="cloud:deepseek:deepseek-v4-pro", provider="deepseek", model_id="deepseek-v4-pro", label="DeepSeek V4 Pro", context_length=1_000_000, vision=False, tool_use=True, input_usd_per_1m=1.32, output_usd_per_1m=3.96),
-            CloudModelSpec(key="cloud:deepseek:deepseek-reasoner", provider="deepseek", model_id="deepseek-reasoner", label="DeepSeek Reasoner (Thinking)", context_length=1_000_000, vision=False, tool_use=True, input_usd_per_1m=0.30, output_usd_per_1m=1.20),
-            CloudModelSpec(key="cloud:deepseek:deepseek-chat", provider="deepseek", model_id="deepseek-chat", label="DeepSeek V3 Chat (No-Think)", context_length=128_000, vision=False, tool_use=True, input_usd_per_1m=0.27, output_usd_per_1m=1.10),
         ],
     },
     "gemini": {
         "name": "Google Gemini",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "test_model": "gemini-2.5-flash",
+        "test_model": "gemini-4-carbon",
         "models": [
-            CloudModelSpec(key="cloud:gemini:gemini-2.5-pro", provider="gemini", model_id="gemini-2.5-pro", label="Gemini 2.5 Pro", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=1.25, output_usd_per_1m=10.0),
-            CloudModelSpec(key="cloud:gemini:gemini-2.5-flash", provider="gemini", model_id="gemini-2.5-flash", label="Gemini 2.5 Flash", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=0.15, output_usd_per_1m=0.60),
+            CloudModelSpec(key="cloud:gemini:gemini-4-carbon", provider="gemini", model_id="gemini-4-carbon", label="Gemini 4 Carbon", context_length=1_000_000, vision=True, tool_use=True, input_usd_per_1m=4.0, output_usd_per_1m=20.0),
         ],
     },
 }
@@ -142,7 +130,7 @@ CLOUD_PROVIDERS: dict[CloudProviderId, dict[str, Any]] = {
 
 def _is_openai_reasoning_or_gpt5(model_id: str) -> bool:
     low = (model_id or "").strip().lower()
-    return low.startswith(("o1", "o3", "o4", "gpt-5"))
+    return low.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
 
 
 def _is_deepseek_reasoner(model_id: str) -> bool:
