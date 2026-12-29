@@ -574,6 +574,27 @@ export interface EnsuredRuntime {
   launchSummary?: string | null;
 }
 
+export interface RuntimeUpdateItem {
+  id: string;
+  name: string;
+  repo: string;
+  installed: boolean;
+  installed_version: string | null;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string | null;
+  published_at: string | null;
+}
+
+export interface RuntimeUpdatesResponse {
+  checked_at: number | null;
+  next_check_at: number | null;
+  interval_seconds: number;
+  from_cache: boolean;
+  runtimes: RuntimeUpdateItem[];
+  updates: RuntimeUpdateItem[];
+}
+
 export async function coreRequest<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
   if (!isTauri()) {
     throw new Error("Prism Desktop required");
@@ -1221,6 +1242,18 @@ export async function changeToolServer(name: string, change: { enabled?: boolean
 
 export async function removeToolServer(name: string): Promise<ToolServer[]> {
   return (await coreRequest<{ servers: ToolServer[] }>("DELETE", `/v1/mcp/servers/${encodeURIComponent(name)}`)).servers;
+}
+
+export async function getRuntimeUpdates(force = false): Promise<RuntimeUpdatesResponse | null> {
+  if (!isTauri()) return null;
+  try {
+    return await coreRequest<RuntimeUpdatesResponse>(
+      "GET",
+      `/v1/runtimes/updates${force ? "?force=true" : ""}`,
+    );
+  } catch {
+    return null;
+  }
 }
 
 // --- Pure helpers (unit-testable) ---

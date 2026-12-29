@@ -20,6 +20,9 @@ pub struct LaunchConfig {
     pub from_autotune: bool,
     /// Keep the vision part in the memory of the computer, so the card is left to the model and its window.
     pub vision_in_ram: bool,
+    /// Let llama.cpp size its dynamic VRAM LRU cache for oversized MoE models (`--moe-cache-fit`).
+    #[serde(default)]
+    pub moe_cache_fit: bool,
 }
 
 impl LaunchConfig {
@@ -76,6 +79,9 @@ impl LaunchConfig {
         } else if self.spec_type != "draft-mtp" && self.draft_model.is_none() {
             self.spec_type = "none".to_owned();
         }
+        if self.gpu_layers != "auto" {
+            self.moe_cache_fit = false;
+        }
         self
     }
 
@@ -98,6 +104,9 @@ impl LaunchConfig {
             format!("FA {}", self.flash_attn),
             format!("Ctx {ctx_tag}"),
         ];
+        if self.moe_cache_fit {
+            parts.push("MoE Cache".to_owned());
+        }
         if self.spec_type != "none" {
             let label = self
                 .draft_model
@@ -273,7 +282,11 @@ impl Runtime {
     }
 
     pub fn spawn(executable: &Path, model: PathBuf, projector: Option<&Path>, config: LaunchConfig) -> Result<Self, String> {
-        let cfg = config.sanitized();
+        let cpu_only = processor_is_faster(executable);
+        let mut cfg = config.sanitized();
+        if cpu_only {
+            cfg.moe_cache_fit = false;
+        }
         let ctx = if cfg.ctx_size == window::AUTO { window::LEAST } else { cfg.ctx_size };
         let port = free_port()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
@@ -303,7 +316,7 @@ impl Runtime {
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
             .kill_on_drop(true);
         command.args(window::engine_args(&cfg));
-        if processor_is_faster(executable) {
+        if cpu_only {
             command.args(["--device", "none"]);
         }
         if let Some(projector) = projector {
@@ -448,6 +461,7 @@ impl Runtime {
                 spec_draft_n_max: 4,
                 from_autotune,
                 vision_in_ram: false,
+                moe_cache_fit: false,
             },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
@@ -525,7 +539,7 @@ impl Runtime {
             if let Some(ref log) = stderr_log {
                 let _ = fs::remove_file(log);
             }
-            format!("Cannot start Strata 0.2.44 NemoChonk server: {e}")
+            format!("Cannot start Strata NemoChonk server: {e}")
         })?;
         crate::guard::tie(&child);
         Ok(Self {
@@ -546,6 +560,7 @@ impl Runtime {
                 spec_draft_n_max: 5,
                 from_autotune,
                 vision_in_ram: vision_pack.is_some(),
+                moe_cache_fit: false,
             },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
@@ -555,6 +570,42 @@ impl Runtime {
             ready: false,
             endpoint: Endpoint { url: format!("http://127.0.0.1:{port}"), token },
         })
+    }
+
+    fn basalt_server_args(
+        pack_path: &Path,
+        engine_exe: &Path,
+        port: u16,
+        token: &str,
+        ctx: u32,
+        ple_io_ram: bool,
+        has_vision: bool,
+    ) -> Vec<std::ffi::OsString> {
+        let ple_io = if ple_io_ram { "ram" } else { "direct" };
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "-m".into(), "serve.server".into(),
+            "--model".into(), pack_path.as_os_str().to_owned(),
+            "--alias".into(), MODEL_ALIAS.into(),
+            "--engine-bin".into(), engine_exe.as_os_str().to_owned(),
+            "--host".into(), "127.0.0.1".into(),
+            "--port".into(), port.to_string().into(),
+            "--api-key".into(), token.into(),
+            "--kv".into(), "int8".into(),
+            "--max-context".into(), ctx.to_string().into(),
+            "--ple-io".into(), ple_io.into(),
+            "--reasoning-effort".into(), "low".into(),
+            "--reasoning-budget-tokens".into(), "512".into(),
+            "--health-loading".into(), "503".into(),
+            "--fit-max-tokens".into(),
+        ];
+        if has_vision {
+            args.push("--vision".into());
+            args.push("dynamic".into());
+        }
+        if ple_io_ram {
+            args.push("--resident-experts".into());
+        }
+        args
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -572,33 +623,11 @@ impl Runtime {
         let ctx = ctx_size.clamp(8192, 102_400);
         let port = free_port()?;
         let token = uuid::Uuid::new_v4().simple().to_string();
-        let ple_io = if ple_io_ram { "ram" } else { "direct" };
         let (stderr_stdio, stderr_log) = open_stderr_capture("prism-basalt-stderr", port);
         let mut command = Command::new(python);
         command
             .current_dir(basalt_root)
-            .args(["-m", "serve.server", "--model"])
-            .arg(pack_path)
-            .args(["--alias", MODEL_ALIAS, "--engine-bin"])
-            .arg(engine_exe)
-            .args([
-                "--host", "127.0.0.1",
-                "--port", &port.to_string(),
-                "--api-key", &token,
-                "--kv", "int8",
-                "--max-context", &ctx.to_string(),
-                "--ple-io", ple_io,
-                "--reasoning-effort", "low",
-                "--reasoning-budget-tokens", "512",
-                "--health-loading", "503",
-            ]);
-        if has_vision {
-            command.args(["--vision", "dynamic"]);
-        }
-        if ple_io_ram {
-            command.arg("--resident-experts");
-        }
-        command
+            .args(Self::basalt_server_args(pack_path, engine_exe, port, &token, ctx, ple_io_ram, has_vision))
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr_stdio)
             .kill_on_drop(true);
         #[cfg(windows)]
@@ -628,6 +657,7 @@ impl Runtime {
                 spec_draft_n_max: 8,
                 from_autotune,
                 vision_in_ram: false,
+                moe_cache_fit: false,
             },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
@@ -743,6 +773,7 @@ impl Runtime {
                 spec_draft_n_max: 4,
                 from_autotune,
                 vision_in_ram: false,
+                moe_cache_fit: false,
             },
             actual_ctx: Some(ctx),
             supports_logprobs: false,
@@ -795,6 +826,7 @@ mod tests {
             spec_draft_n_max: 99,
             from_autotune: true,
             vision_in_ram: false,
+            moe_cache_fit: true,
         }
         .sanitized();
         assert_eq!(cfg.gpu_layers, "auto");
@@ -803,6 +835,8 @@ mod tests {
         assert_eq!(cfg.ctx_size, 4096);
         assert_eq!(cfg.spec_type, "none");
         assert_eq!(cfg.spec_draft_n_max, 16);
+        assert!(cfg.moe_cache_fit);
+        assert!(cfg.summary().contains("MoE Cache"));
     }
 
     #[test]
@@ -817,6 +851,7 @@ mod tests {
             spec_draft_n_max: 6,
             from_autotune: true,
             vision_in_ram: false,
+            moe_cache_fit: true,
         }
         .sanitized();
         assert_eq!(cfg.gpu_layers, "36");
@@ -825,6 +860,7 @@ mod tests {
         assert_eq!(cfg.ctx_size, 32768);
         assert_eq!(cfg.spec_type, "draft-simple");
         assert_eq!(cfg.spec_draft_n_max, 6);
+        assert!(!cfg.moe_cache_fit);
         assert_eq!(cfg.summary(), "GPU 36L · KV q4_0 · FA on · Ctx 32K · Draft Qwen3-0.6B");
     }
 
@@ -840,9 +876,30 @@ mod tests {
             spec_draft_n_max: 4,
             from_autotune: true,
             vision_in_ram: false,
+            moe_cache_fit: false,
         }
         .sanitized();
         assert_eq!(cfg.spec_type, "draft-mtp");
         assert_eq!(cfg.summary(), "GPU 100% · KV q8_0 · FA on · Ctx 16K · Draft draft-mtp");
+    }
+
+    #[test]
+    fn basalt_launch_args_clamp_max_tokens_to_remaining_context() {
+        let args: Vec<String> = Runtime::basalt_server_args(
+            Path::new("model.basalt"),
+            Path::new("basalt.exe"),
+            8080,
+            "tok",
+            32_768,
+            false,
+            true,
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        assert!(args.contains(&"--fit-max-tokens".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["--max-context", "32768"]));
+        assert!(args.windows(2).any(|w| w == ["--vision", "dynamic"]));
+        assert!(!args.contains(&"--resident-experts".to_owned()));
     }
 }

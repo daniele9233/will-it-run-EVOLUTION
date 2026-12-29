@@ -1,15 +1,15 @@
 # Prism — passaggio di consegne
 
-Aggiornato il 28 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
+Aggiornato il 29 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
 
-## Stato al 28 dicembre 2026
+## Stato al 29 dicembre 2026
 
-Versione attuale: **v0.9.2** ([note](docs/RELEASE_v0.9.2.md), [changelog](CHANGELOG.md)), sul ramo principale `main`: ridisegno completo del **Benchmark** in stile Arena a 3 schede (**Classifica**, **Errori & Analisi**, **Laboratorio 3D**), suite **Prova Unica v3.0 "Frontier-Hard"** anti-saturazione (32 task, profilo `full_v3` separato da `Archivio v2`), **benchmark modelli di frontiera via API** (Anthropic, OpenAI, DeepSeek, Gemini, chiavi cifrate DPAPI + ID personalizzati), **Laboratorio 3D** con 5 Master Prompt progressivi + foto di riferimento → 3D, e fix definitivo dell'errore `runtime_missing` (`start_lock` + `LoadingGuard` + `take_if(|rt| rt.ready)`). Su GitHub sono pubblicate le release fino a `v0.9.2`. L'obiettivo di roadmap resta portare l'agente al livello di Claude Code e opencode.
+Versione attuale: **v0.9.3** ([note](docs/RELEASE_v0.9.3.md), [changelog](CHANGELOG.md)), sul ramo principale `main`: **cache dinamica expert MoE** in `llama.cpp` (`--moe-cache-fit --cache-ram 0`, badge `MoE Cache`) + aggiornamento a **`llama-server b13799`** (CUDA 13.5 + Vulkan), **discovery semantico automatico per Strata Engine** con condivisione cross-version di `nemochonk-assets` e supporto **`Strata v0.2.45`** (`engine 0.1.97`), **fix context-overflow HTTP 400 su Basalt-RTX40** (`--fit-max-tokens` + retry difensivo), **controllo automatico ogni 24 ore in sola lettura** (`prism_core/runtime_updates.py` + `GET /v1/runtimes/updates` + `RuntimeUpdateNotice.tsx`) con avviso verde discreto per aggiornamenti di `llama.cpp`, `Strata` e `Basalt`, e audit completo dei 4 connettori API Frontiera + classifica canonica Benchmark v3.0.0 su 5 modelli (160/160 prove). Su GitHub sono pubblicate le release fino a `v0.9.3`. L'obiettivo di roadmap resta portare l'agente al livello di Claude Code e opencode.
 
 | Area | Che cosa c'è adesso |
 | --- | --- |
-| Benchmark v3.0 Hard & API Frontiera | Interfaccia Arena pulita a 3 schede (**Classifica**, **Errori & Analisi** con controllo esatto dei punti falliti e progresso cronologico, **Laboratorio 3D** con 5 Master Prompt progressivi + foto → 3D). Prova Unica da 32 task (`32K`, `T = 0`, `Seed 42`) anti-saturazione su Agentica, Computer Use, Long Context, Reasoning e Chrome CDP, con confronto diretto tra modelli locali e API di frontiera (`FrontierApiDrawer.tsx`, `cloud.py`, DPAPI, costi `$USD`). Profilo `full_v3` separato da `Archivio v2`. |
-| Runtime e Visione | `llama-server b13494` (CUDA 13), **Basalt-RTX40 v0.3.19** (`.basalt`, DFlash2, `--kv int8`, `--ple-io direct` su NVMe / `ram --resident-experts` su HDD, `--vision dynamic`), **Strata 0.2.44** (`NemoChonk-Nano-95B` a 64K con `DMTP-5` e `Vision.strata` su CPU a 0 VRAM extra) e `qwen4_fast`. Avvio serializzato con `start_lock` + `LoadingGuard` e auto-unload protetto da `take_if(|rt| rt.ready)` (`chat/mod.rs`). Tutti e 4 i modelli locali principali espongono la Visione nativa in Chat, Modelli e Lab 3D. |
+| Benchmark v3.0 Hard & API Frontiera | Interfaccia Arena pulita a 3 schede (**Classifica**, **Errori & Analisi** con controllo esatto dei punti falliti e progresso cronologico, **Laboratorio 3D** con 5 Master Prompt progressivi + foto → 3D). Prova Unica da 32 task (`32K`, `T = 0`, `Seed 42`) anti-saturazione con audit completo dei 4 connettori API Frontiera (**DeepSeek V4.1 Flash `1214`**, **Claude Fable 5.2**, **GPT-6.3 Astra**, **Gemini 4 Carbon**, SSE con wall-clock deadline, budget thinking `65K`, IC 95% stratificato, costi `$USD`). Classifica `global:full_v3` completata su 5 modelli (160/160 celle) separata da `Archivio v2`. |
+| Runtime, MoE Cache & Avvisi 24h | `llama-server b13799` (CUDA 13.5 + Vulkan) con **`--moe-cache-fit --cache-ram 0`** automatico sui MoE GGUF più grandi della VRAM (+ fallback retrocompatibile e somma multi-shard), **Basalt-RTX40** (`.basalt`, DFlash2, `--kv int8`, `--fit-max-tokens`, `--ple-io direct|ram`, `--vision dynamic`), **Strata Engine** rilevato dinamicamente per versione semantica (`Strata v0.2.45` / `0.1.97` + `DMTP-5` + condivisione cross-version `nemochonk-assets` + `Vision.strata` su CPU a 0 VRAM extra) e `qwen4_fast`. Controllo automatico ogni 24 ore in sola lettura (`runtime_updates.py` + `RuntimeUpdateNotice.tsx`) con avviso verde discreto se `llama.cpp`, `Strata` o `Basalt` pubblicano una nuova release. Avvio serializzato (`start_lock` + `LoadingGuard`) e auto-unload protetto da `take_if(|rt| rt.ready)`. |
 | Memoria | Una sola, automatica, per progetto. Capisce i cambi di idea detti con parole proprie; una frase del modello non sostituisce mai una scelta della persona. Unico comando: **Elimina memoria**. |
 | Agente in ogni chat | Con un modello locale gli strumenti ci sono sempre, web e app compresi (`web.py`, `open_on_pc.py`). Il lavoro resta noto da un messaggio all'altro (`follow_up.py`, `agent_history`), gli output lunghi si possono riaprire (`long_output.py`) e le regole del progetto comprendono `CLAUDE.md` e le sottocartelle (`rules.py`). |
 | Permessi e domande | Un sì può valere per sempre per un solo comando, cartella o strumento, in un solo progetto (`permissions.py`, elenco in **Impostazioni**). I file fuori dal progetto si raggiungono con il consenso (`outside.py`). Il modello può fare domande a scelta (`asking.py`) e apre le guide dalla descrizione (`workspace_skills.py`). |
@@ -33,6 +33,22 @@ Versione attuale: **v0.9.2** ([note](docs/RELEASE_v0.9.2.md), [changelog](CHANGE
 L'installer creato in locale finisce in `release/installer/`, fuori dal repository; lo stesso file è nella release su GitHub.
 
 Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`, `desktop/src-tauri/tauri.conf.json`, `Cargo.toml` e `Cargo.lock`. Un test (`installer/tests/`) controlla che siano uguali fra loro e nei documenti.
+
+### Verifiche del 29 dicembre (v0.9.3)
+
+- **Test automatici:** **999 test Python** (`memory_engine`, `prism_core`, `installer`, inclusi `test_runtime_updates.py`, discovery semantico Strata e retry HTTP 400), **218 Vitest** (20 file) e **52 Rust** superati; TypeScript ed ESLint senza errori.
+- **Benchmark canonico completo v3.0.0 (`global:full_v3`, 160/160 celle in `prism_core.sqlite3`, RTX 4080 SUPER 16 GB · `ctx=32768`, `T=0.0`, `Seed 42`):**
+  - `DeepSeek V4.1 Flash (1214)` (`cloud:deepseek`): **97,5%** (IC `92,5–100,0`), `256,6 tok/s`, `31/0/1/0`, `$0,2995`
+  - `Muse-Glimmer-1.5-30B-Ora-3.1bpw` (`llama.cpp`): **95,4%** (IC `90,0–100,0`), `53,2 tok/s`, `30/0/2/0`
+  - `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XS` (`strata`): **94,5%** (IC `88,2–99,0`), `37,5 tok/s`, `28/3/1/0`
+  - `Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS` (`basalt`): **85,0%** (IC `75,2–94,2`), `356,2 tok/s`, `25/3/3/1` *(pre-fix `--fit-max-tokens`)*
+  - `Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp` (`llama.cpp`): **79,8%** (IC `72,5–86,8`), `48,3 tok/s`, `21/6/5/0`
+- **Verifiche dal vivo motori (RTX 4080 SUPER 16 GB · 32 GB RAM):**
+  - `llama.cpp b13799` + `--moe-cache-fit --cache-ram 0` su `NemoChonk-Nano-95B IQ2_XS` (4.526 tok prompt, 32K ctx): caricamento `19,2 s → 10,6 s`, prefill `146,8 → 844,0 tok/s` (`5,75×`), decode `45,8 → 53,2 tok/s` (`+16%`). Nessuna regressione su `Muse-Glimmer-1.5-30B-Ora` (`721,4 pp / 55,9 tg`) e `Qwen3.8-27B-mtp` (`120,5 pp / 48,7 tg`).
+  - `Strata v0.2.45` (`0.1.97`) su `NemoChonk-Nano-95B IQ2_XS`: prefill 4,5K `1.262,1 → 1.673,8 tok/s` (`+33%`), decode `41,0–46,6 tok/s`, riutilizzo automatico di `D:\Models-Runtime\Strata-0.2.44\nemochonk-assets`.
+  - `Basalt-RTX40` + `--fit-max-tokens` su `long_cross_file_bug` (29.350 token): da HTTP 400 a **`5/5` (`100%`) a `366,2 tok/s`**.
+  - Controllo aggiornamenti 24h dal vivo: rilevati `llama.cpp b13799 → b13801`, `Strata v0.2.45` (aggiornato) e `Basalt-RTX40 v0.3.19 → v0.3.20`.
+- **Installer Windows v0.9.3:** compilato con `llama-server b13799` (CUDA 13.5 + Vulkan) + `multilingual-e5-small` e installato in-place sul PC.
 
 ### Verifiche del 28 dicembre (v0.9.2)
 
@@ -78,7 +94,7 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 - Lanciando 12 gruppi di test insieme, 2 volte su circa 140 Python si è interrotto alla chiusura (`0xc0000409`) con tutti i test già superati. Causa non trovata; non si ripete a comando.
 - `test_hot_swap_and_async_background_write_path` misura un tempo (meno di 50 ms) e può fallire quando il computer è carico; da solo passa.
 - L'installer non è firmato, quindi Windows avvisa al primo avvio.
-- `Strata 0.2.44` e `Basalt-RTX40` sono rilevati via `PRISM_STRATA_RUNTIME_DIR` / `PRISM_BASALT_RUNTIME_DIR` con fallback su `D:\Models-Runtime\`. Altre ricerche (`qwen4_fast`, Sculta, Blender, modelli per la memoria, Three.js nel benchmark) tengono percorsi `D:\` come ultimo tentativo: da togliere per rispettare [`AGENTS.md`](AGENTS.md).
+- `Strata` (discovery semantico automatico su `Strata*`) e `Basalt-RTX40` sono rilevati via `PRISM_STRATA_RUNTIME_DIR` / `PRISM_BASALT_RUNTIME_DIR` con fallback su `D:\Models-Runtime\`. Altre ricerche (`qwen4_fast`, Sculta, Blender, modelli per la memoria, Three.js nel benchmark) tengono percorsi `D:\` come ultimo tentativo: da togliere per rispettare [`AGENTS.md`](AGENTS.md).
 - Dopo un riavvio Prism non può rileggere le immagini allegate prima, se non erano state copiate nel progetto. Modificare un messaggio non annulla i file già scritti: per quello c'è **Annulla le modifiche** sotto la risposta.
 - **Annulla le modifiche** non copre i file oltre 20 MB, né, per ciò che cambia un comando, i file oltre 1 MB o i progetti con più di 3.000 file.
 - Un archivio appena creato non ha ancora una copia di riserva: nasce al secondo avvio.

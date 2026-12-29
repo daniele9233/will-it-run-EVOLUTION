@@ -2,7 +2,7 @@
 
 Tutte le rotte del sidecar Python sono esposte esclusivamente su `127.0.0.1:<ephemeral_port>` e protette da `Authorization: Bearer <ephemeral_token>` (eccetto `GET /health`). Il frontend React **non** accede mai direttamente al token: tutte le chiamate passano attraverso i comandi Rust `core_request`, `core_binary` (streaming binario senza Base64 per `.glb`/`.png`) o i wrapper tipizzati `memory_*`.
 
-**Totale API verificate:** **133 endpoint HTTP** (`13` Memory Engine + `81` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **41 comandi IPC Rust/Tauri**.
+**Totale API verificate:** **134 endpoint HTTP** (`13` Memory Engine + `82` Prism Core & Benchmark Suite + `9` CAD3D + `19` Studio 3D + `11` Computer Use 2.0) e **41 comandi IPC Rust/Tauri**.
 
 ---
 
@@ -28,9 +28,9 @@ Definiti in [`memory_engine/server.py`](../memory_engine/server.py):
 
 ---
 
-## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (120 rotte)
+## 2. Endpoint HTTP Sidecar — Prism Core, Benchmark Suite, CAD3D, Studio 3D, Computer Use 2.0 (121 rotte)
 
-Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`81` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
+Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`82` rotte), [`prism_core/cad3d.py`](../prism_core/cad3d.py) (`9` rotte), [`prism_core/studio3d.py`](../prism_core/studio3d.py) (`19` rotte) e [`prism_core/computer_use.py`](../prism_core/computer_use.py) (`11` rotte):
 
 ### Hardware & Benchmark Reali
 
@@ -62,6 +62,7 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`81` rotte), [`pr
 | `GET` | `/v1/models/search` | Ricerca live modelli GGUF su Hugging Face con filtro architettura/quantizzazione |
 | `GET` | `/v1/models/files` | Lista file `.gguf` scaricabili di un repository Hugging Face con dimensioni e stime |
 | `GET` | `/v1/models/qwen4_fast` | Rileva disponibilità e percorso del runtime locale `qwen4_fast` |
+| `GET` | `/v1/runtimes/updates` | Controllo in sola lettura (cache 24h in `runtime_updates_cache.json`, opzionale `?force=true`) di eventuali release GitHub più recenti per i motori installati `llama.cpp`, `Strata` e `Basalt`/`Basalt-RTX40` |
 
 ### Download Manager & Disk-Safety Gate
 

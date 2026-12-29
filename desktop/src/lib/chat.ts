@@ -77,6 +77,7 @@ export interface Model {
   architecture?: string | null;
   layers?: number | null;
   maxContext?: number | null;
+  expertCount?: number | null;
 }
 
 interface Catalog {
@@ -247,7 +248,7 @@ const backendKey = "prism.chat.backend";
 
 export const DEFAULT_BACKENDS: BackendInfo[] = [
   { id: "llama.cpp", label: "llama.cpp (GGUF)", available: true, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["gguf"] },
-  { id: "strata", label: "Strata Engine 0.2.44", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["strata", "gguf"] },
+  { id: "strata", label: "Strata Engine", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["strata", "gguf"] },
   { id: "basalt", label: "Basalt-RTX40 (CUDA)", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["basalt"] },
   { id: "qwen4_fast", label: "qwen4_fast (CUDA)", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["q4iq", "gguf"] },
   { id: "mlx", label: "MLX (Apple Silicon)", available: false, defaultUrl: "http://127.0.0.1:8080/v1", formats: ["mlx", "safetensors"] },

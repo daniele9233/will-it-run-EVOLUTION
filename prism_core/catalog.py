@@ -341,32 +341,76 @@ def _basalt_has_vision(path: Path) -> bool:
     return False
 
 
+def _version_sort_key(name: str) -> tuple[tuple[int, ...], str]:
+    nums = tuple(int(m) for m in re.findall(r"\d+", name))
+    return (nums, name.lower())
+
+
+def _discover_strata_roots(parent: Path) -> list[Path]:
+    if not parent.is_dir():
+        return []
+    found: list[Path] = []
+    try:
+        for child in parent.iterdir():
+            if not child.is_dir():
+                continue
+            low = child.name.lower()
+            if low == "strata" or low.startswith("strata-"):
+                found.append(child)
+    except OSError:
+        return []
+    found.sort(key=lambda p: _version_sort_key(p.name), reverse=True)
+    return found
+
+
+def _strata_nemochonk_roots() -> list[Path]:
+    env_dir = os.environ.get("PRISM_STRATA_RUNTIME_DIR")
+    if env_dir:
+        return [Path(env_dir).expanduser()]
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = str(p).lower() if os.name == "nt" else str(p)
+        if key not in seen:
+            seen.add(key)
+            roots.append(p)
+
+    if os.name == "nt":
+        for base in (Path(r"D:\Models-Runtime"), Path(r"C:\Models-Runtime")):
+            for cand in _discover_strata_roots(base):
+                _add(cand)
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            la = Path(local_app)
+            for cand in _discover_strata_roots(la):
+                _add(cand)
+            _add(la / "Strata")
+    else:
+        home = Path.home()
+        for base in (home / "Models-Runtime", home / ".local" / "share", home / "Library" / "Application Support"):
+            for cand in _discover_strata_roots(base):
+                _add(cand)
+    return roots
+
+
 def _nemochonk_strata_info(model_path: Path) -> tuple[bool, bool]:
     """Return `(has_strata_runtime, has_vision_pack)` for a NemoChonk model file."""
     low = model_path.name.lower()
     if "nemochonk" not in low:
         return False, False
-    roots: list[Path] = []
-    env_dir = os.environ.get("PRISM_STRATA_RUNTIME_DIR")
-    if env_dir:
-        roots.append(Path(env_dir).expanduser())
-    if os.name == "nt":
-        roots.extend([Path(r"D:\Models-Runtime\Strata-0.2.44"), Path(r"D:\Models-Runtime\Strata")])
+    roots = _strata_nemochonk_roots()
+    exe = "strata-nemochonk.exe" if os.name == "nt" else "strata-nemochonk"
     for root in roots:
         if not root.is_dir():
             continue
         has_ctrl = any((d / "serve" / "server.py").is_file() for d in root.glob("control-*") if d.is_dir())
-        exe = "strata-nemochonk.exe" if os.name == "nt" else "strata-nemochonk"
         has_eng = any((d / exe).is_file() for d in root.glob("nemochonk-*") if d.is_dir())
         if has_ctrl and has_eng:
-            has_vision = any(
-                cand.is_file()
-                for cand in (
-                    model_path.parent / "NemoChonk-Nano-95B-A7B-Vision.strata",
-                    root / "nemochonk-assets" / "NemoChonk-Nano-95B-A7B-Vision.strata",
-                    root / "NemoChonk-Nano-95B-A7B-Vision.strata",
-                )
-            )
+            asset_dirs = [model_path.parent, root / "nemochonk-assets", root, root.parent / "nemochonk-assets"]
+            for other in roots:
+                asset_dirs.extend([other / "nemochonk-assets", other])
+            has_vision = any((d / "NemoChonk-Nano-95B-A7B-Vision.strata").is_file() for d in asset_dirs)
             return True, has_vision
     return False, False
 

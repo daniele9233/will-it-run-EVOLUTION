@@ -8,7 +8,7 @@ pub mod computer;
 pub mod github;
 pub mod project;
 
-pub(crate) use self::catalog::{configured_model_libraries, model_directory};
+pub(crate) use self::catalog::{configured_model_libraries, model_directory, runtime as active_llama_runtime};
 
 use std::{
     collections::HashMap,
@@ -125,7 +125,7 @@ impl ChatEngine {
         self.touch();
         let engine_kind = catalog::resolve_engine(&model).ok_or("model_needs_external")?;
         let model_key = model.file_stem().and_then(|s| s.to_str()).unwrap_or("local-model").to_owned();
-        let file_bytes = std::fs::metadata(&model).ok().map(|m| m.len());
+        let file_bytes = catalog::total_model_bytes(&model);
         let is_trial = override_cfg.is_some();
 
         let autotune_prof = if override_cfg.is_none() && !strict_ctx {
@@ -214,6 +214,7 @@ impl ChatEngine {
                 spec_draft_n_max: ov.spec_draft_n_max.unwrap_or(4),
                 from_autotune: false,
                 vision_in_ram: false,
+                moe_cache_fit: false,
             }
             .sanitized()
         } else if let Some(prof) = autotune_prof {
@@ -235,6 +236,7 @@ impl ChatEngine {
                 spec_draft_n_max: prof.spec_draft_n_max,
                 from_autotune: true,
                 vision_in_ram: false,
+                moe_cache_fit: false,
             }
             .sanitized()
         } else {
@@ -249,6 +251,8 @@ impl ChatEngine {
                 most
             };
             let free = catalog::nvidia_free_vram_mib();
+            let is_moe = on_llama && catalog::is_moe_gguf(&model);
+            let moe_cache_fit = window::use_moe_cache_fit(is_moe, "auto", file_bytes, free);
             let speeds_up = on_llama && self.speed_up_allowed(&model, ctx_size, free);
             let draft = (on_llama && projector.is_none()).then(|| catalog::dflash_draft(&model)).flatten()
                 .filter(|_| speeds_up || ctx_size != window::AUTO);
@@ -272,6 +276,7 @@ impl ChatEngine {
                 spec_draft_n_max: 4,
                 from_autotune: false,
                 vision_in_ram,
+                moe_cache_fit,
             }
             .sanitized()
         };
@@ -339,6 +344,7 @@ impl ChatEngine {
                     spec_draft_n_max: 4,
                     from_autotune: false,
                     vision_in_ram: false,
+                    moe_cache_fit: false,
                 };
                 let tried = resolved_launch.spec_type == "draft-mtp"
                     || (resolved_launch.spec_type != "none" && target_ctx == window::AUTO);
@@ -346,6 +352,16 @@ impl ChatEngine {
                     let plain = LaunchConfig { draft_model: None, spec_type: "none".to_owned(), ..resolved_launch.clone() };
                     fallbacks.push_back((executable.clone(), model.clone(), projector.map(Path::to_path_buf), plain));
                     speeding_up = Some(model.clone());
+                }
+                if !is_trial && resolved_launch.moe_cache_fit {
+                    // Older llama-server builds or unsupported drivers reject `--moe-cache-fit`: fall back cleanly.
+                    let without_moe_cache = LaunchConfig { moe_cache_fit: false, ..resolved_launch.clone() };
+                    fallbacks.push_back((
+                        executable.clone(),
+                        model.clone(),
+                        projector.map(Path::to_path_buf),
+                        without_moe_cache,
+                    ));
                 }
                 if !is_trial && (resolved_launch.from_autotune || resolved_launch.spec_type != "none") {
                     fallbacks.push_back((

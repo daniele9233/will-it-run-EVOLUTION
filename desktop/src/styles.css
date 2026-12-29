@@ -42,6 +42,52 @@ i,b,em,strong {font-style:normal}
 .palette nav button[aria-current] {color:var(--green)}
 .p-hint {border-top:1px solid var(--line);justify-content:space-between;font-size:.94em}
 kbd {font-family:inherit}
+.runtime-update-notice {
+  position:fixed;
+  right:1.2rem;
+  bottom:2.75rem;
+  z-index:900;
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:.45rem .65rem;
+  max-width:min(44rem,calc(100vw - 2.4rem));
+  padding:.42rem .68rem;
+  border:1px solid rgba(166,209,124,.55);
+  border-radius:4px;
+  background:rgba(13,20,11,.94);
+  color:var(--green);
+  font:500 .82rem/1.3 var(--mono);
+  box-shadow:0 8px 28px rgba(0,0,0,.62);
+}
+.runtime-update-dot {color:var(--green);font-size:.78em;flex:none}
+.runtime-update-label {color:#d8f2bc;white-space:nowrap}
+.runtime-update-items {display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
+.runtime-update-link {
+  display:inline-flex;
+  align-items:center;
+  gap:.34rem;
+  padding:.14rem .42rem;
+  border:1px solid rgba(166,209,124,.4);
+  border-radius:3px;
+  background:rgba(166,209,124,.12);
+  color:#e7fad2;
+  font-size:.95em;
+}
+.runtime-update-link:hover {
+  background:rgba(166,209,124,.24);
+  border-color:var(--green);
+  color:#fff;
+}
+.runtime-update-link strong {color:var(--green);font-weight:600}
+.runtime-update-close {
+  margin-left:.1rem;
+  padding:.14rem;
+  border-radius:3px;
+  color:var(--green);
+  opacity:.8;
+}
+.runtime-update-close:hover {opacity:1;color:#fff;background:rgba(166,209,124,.16)}
 @keyframes startup {from{opacity:0;filter:brightness(.5)}to{opacity:1;filter:none}}
 @keyframes paint {from{clip-path:inset(0 100% 0 0)} to{clip-path:inset(0)}}
 @media (prefers-reduced-motion:reduce) {

@@ -19,6 +19,8 @@ const MARGIN_MIB: u64 = 1024;
 const ROOMY_MIB: f64 = 1700.0;
 /// A heavier vision part is too slow on the processor: the 1.6 GB one of Muse Glimmer takes 25 seconds for a picture.
 const LIGHT_VISION_MIB: u64 = 1200;
+/// Headroom beyond raw weights (KV cache + `--fit-target` margin) before an oversized MoE benefits from `--moe-cache-fit`.
+const MOE_CACHE_HEADROOM_MIB: f64 = 2048.0;
 const MIB: u64 = 1024 * 1024;
 
 pub fn requested(asked: Option<u32>) -> u32 {
@@ -67,6 +69,19 @@ pub fn speed_up_pays(cfg: &LaunchConfig, actual: Option<u32>, free_mib: Option<f
     }
 }
 
+/// Whether an oversized MoE GGUF should enable llama.cpp's dynamic LRU GPU expert cache (`--moe-cache-fit`).
+/// Dense models and small MoEs that comfortably fit in VRAM leave the flag off; on platforms without
+/// NVIDIA VRAM telemetry (AMD Vulkan, macOS Metal, Linux) MoE models delegate the fit check to llama.cpp.
+pub fn use_moe_cache_fit(is_moe: bool, gpu_layers: &str, model_bytes: Option<u64>, free_mib: Option<f64>) -> bool {
+    if !is_moe || gpu_layers != "auto" {
+        return false;
+    }
+    match (model_bytes, free_mib) {
+        (Some(bytes), Some(free)) => (bytes as f64 / MIB as f64) + MOE_CACHE_HEADROOM_MIB >= free,
+        _ => true,
+    }
+}
+
 /// The options for the window and for how much of the model goes on the card.
 pub fn engine_args(cfg: &LaunchConfig) -> Vec<String> {
     let mut args = Vec::new();
@@ -83,6 +98,11 @@ pub fn engine_args(cfg: &LaunchConfig) -> Vec<String> {
         size => size.min(8192),
     };
     args.extend(["--fit", "on", "--fit-ctx", &least.to_string()].map(str::to_owned));
+    if cfg.moe_cache_fit {
+        // Hand llama-server's default 8 GiB RAM prompt-cache budget (`--cache-ram`) back to
+        // `--moe-cache-host-mib` so oversized MoEs pin their experts in RAM instead of thrashing SSD.
+        args.extend(["--moe-cache-fit", "--cache-ram", "0"].map(str::to_owned));
+    }
     if let Some(draft) = cfg.draft_model.as_deref().filter(|_| cfg.ctx_size == AUTO) {
         // The engine does not count the draft model: a quarter more than its file covers its own window.
         let size = draft.metadata().map_or(0, |info| info.len()) / MIB;
@@ -98,7 +118,8 @@ mod tests {
     fn config(ctx_size: u32, spec_type: &str) -> LaunchConfig {
         LaunchConfig {
             gpu_layers: "auto".into(), kv_cache: "q8_0".into(), flash_attn: "auto".into(), ctx_size,
-            draft_model: None, spec_type: spec_type.into(), spec_draft_n_max: 4, from_autotune: false, vision_in_ram: false,
+            draft_model: None, spec_type: spec_type.into(), spec_draft_n_max: 4, from_autotune: false,
+            vision_in_ram: false, moe_cache_fit: false,
         }
     }
 
@@ -191,5 +212,21 @@ mod tests {
         assert!(!vision_in_ram(AUTO, Some(15_886.0), 5 * GB, GB), "a small model leaves room");
         assert!(!vision_in_ram(AUTO, None, 12 * GB, GB));
         assert!(!vision_in_ram(AUTO, Some(15_886.0), 12 * GB, 1_664_293_760), "the processor would take half a minute for a picture");
+    }
+
+    #[test]
+    fn oversized_moe_models_enable_dynamic_expert_cache() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert!(!use_moe_cache_fit(false, "auto", Some(29 * GIB), Some(15_000.0)), "dense models never use MoE cache");
+        assert!(!use_moe_cache_fit(true, "all", Some(29 * GIB), Some(15_000.0)), "fixed layer count disables auto MoE cache");
+        assert!(!use_moe_cache_fit(true, "auto", Some(6 * GIB), Some(15_000.0)), "small MoE already fits in VRAM");
+        assert!(use_moe_cache_fit(true, "auto", Some(29 * GIB), Some(15_000.0)), "oversized MoE enables --moe-cache-fit");
+        assert!(use_moe_cache_fit(true, "auto", Some(14 * GIB), Some(15_000.0)), "tight VRAM leaves no headroom for KV");
+        assert!(use_moe_cache_fit(true, "auto", Some(29 * GIB), None), "unknown VRAM delegates fit check to llama.cpp");
+
+        let moe_cfg = LaunchConfig { moe_cache_fit: true, ..config(32_768, "none") };
+        assert_eq!(engine_args(&moe_cfg).join(" "), "--ctx-size 32768 --fit on --fit-ctx 8192 --moe-cache-fit --cache-ram 0");
+        let fixed_cfg = LaunchConfig { gpu_layers: "36".into(), moe_cache_fit: true, ..config(32_768, "none") }.sanitized();
+        assert_eq!(engine_args(&fixed_cfg).join(" "), "--ctx-size 32768 --n-gpu-layers 36 --fit off");
     }
 }

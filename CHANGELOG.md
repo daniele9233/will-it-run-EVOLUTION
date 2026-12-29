@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.9.3 · 29 dicembre 2026
+
+Potenziamento dei motori di inferenza locali — **cache dinamica expert MoE** (`--moe-cache-fit --cache-ram 0`) + **`llama-server b13799`** (CUDA 13.5 + Vulkan), **discovery semantico automatico di Strata Engine** (`Strata v0.2.45` / engine `0.1.97` con condivisione asset cross-version), **fix HTTP 400 su prompt lunghi di Basalt-RTX40** (`--fit-max-tokens` + retry difensivo) — nuovo **controllo automatico ogni 24 ore in sola lettura** per aggiornamenti di `llama.cpp`, `Strata` e `Basalt` con avviso verde nell'interfaccia, e consolidamento dell'audit dei 4 connettori API Cloud e della classifica canonica **Benchmark v3.0.0** su 5 modelli (160/160 prove).
+
+### Motori Locali (`llama.cpp b13799`, `Strata v0.2.45`, `Basalt-RTX40`)
+
+- **Cache dinamica expert MoE in `llama.cpp` (`chat/catalog.rs`, `chat/window.rs`, `chat/runtime.rs`, `chat/mod.rs`, `lib/chat.ts`).** `read_gguf_meta()` estrae `*.expert_count` (`is_moe_gguf()`) e `total_model_bytes()` somma tutti gli shard `-00001-of-NNNNN.gguf`. In modalità `GPU auto`, sui modelli MoE che superano la VRAM libera meno `2.048 MiB` di margine (o su macOS/AMD/Linux dove la VRAM libera è ignota), Prism attiva automaticamente `--moe-cache-fit --cache-ram 0` (badge `MoE Cache`) con fallback automatico `without_moe_cache` per binari precedenti. Azzerare `--cache-ram` evita che gli 8 GiB riservati di default da `b13799` soffochino `--moe-cache-host-mib` su sistemi da 32 GB RAM causando thrash su SSD (`20,9 tok/s`).
+  - *Misure dal vivo (RTX 4080 SUPER 16 GB · 32 GB RAM, `NemoChonk-Nano-95B IQ2_XS`, 4.526 tok prompt, ctx 32K, `b13799`):* caricamento **`19,2 s → 10,6 s`**, prefill **`146,8 → 844,0 tok/s` (`5,75×`)**, decode **`45,8 → 53,2 tok/s` (`+16%`)**. Zero regressioni su `Muse-Glimmer-1.5-30B-Ora` (`721,4 pp / 55,9 tg`) e `Qwen3.8-27B-mtp` (`120,5 pp / 48,7 tg`).
+- **Aggiornamento `llama-server` a `b13799` (CUDA 13.5 + Vulkan x64, commit `4855beff5`).** Incluso nell'installer Windows v0.9.3 insieme alle DLL CUDA 13.5 e al backend Vulkan della stessa build.
+- **Discovery semantico automatico Strata Engine & condivisione asset cross-version (`chat/catalog.rs`, `chat/runtime.rs`, `prism_core/catalog.py`, `lib/chat.ts`).** Rimossi tutti i riferimenti hardcoded a `Strata-0.2.44`; ordinamento semantico (`version_sort_key`) su `D:\Models-Runtime\Strata*`, `C:\Models-Runtime\Strata*`, `%LOCALAPPDATA%` e percorsi macOS/Linux (con `PRISM_STRATA_RUNTIME_DIR` come override esclusivo), etichetta dinamica `strata_version_label()` (`Strata Engine 0.2.45`) e ricerca automatica di `nemochonk-assets` (tokenizer, `DMTP-5`, `Vision.strata`) anche nelle versioni precedenti installate.
+  - *Verifica dal vivo `Strata v0.2.45` (`0.1.97`) su `NemoChonk-Nano-95B IQ2_XS`:* prefill 4,5K salito da `1.262,1` (`v0.2.44`) a **`1.673,8 tok/s` (`+33%`)**, decode `41,0–46,6 tok/s`.
+- **Fix overflow HTTP 400 su Basalt-RTX40 (`chat/runtime.rs`, `prism_core/bench_suite/runners.py`).** Estratto `Runtime::basalt_server_args()` con `--fit-max-tokens` per adattare `max_tokens` allo spazio residuo nella finestra, affiancato da un retry difensivo (fino a 2 tentativi) in `call_model()` su HTTP 400 di context-overflow. Su `Qwen4-35B-A3B.basalt` nel task `long_cross_file_bug` (29.350 token): da errore HTTP 400 a **`5/5` (`100%`) a `366,2 tok/s`**.
+
+### Controllo Automatico Aggiornamenti Motori (24 Ore · Sola Lettura)
+
+- **Backend 24h (`prism_core/runtime_updates.py`, `prism_core/routes.py`, `desktop/src-tauri/src/memory.rs`).** Nuovo endpoint autenticato `GET /v1/runtimes/updates` (totale **134 endpoint HTTP**) e passaggio di `PRISM_ACTIVE_LLAMA_SERVER` da Rust al sidecar. Interroga le GitHub Releases ufficiali di **`llama.cpp`** (`ggml-org/llama.cpp`, tag `b<N>`), **`Strata`** (`Niko1221/Strata`) e **`Basalt`** (`FahadAlAlawi/Basalt-RTX40` o `jesdga95/basalt` in base alla variante installata) al massimo una volta ogni 24 ore (`runtime_updates_cache.json`), in sola lettura, senza auto-download e con gestione silenziosa offline. Aggiornando un motore in locale, l'avviso si azzera subito senza attendere le 24 ore.
+- **Avviso verde discreto nell'UI (`RuntimeUpdateNotice.tsx`, `App.tsx`, `styles.css`, `lib/core.ts`, `locales/it.txt`).** Toast/barra verde statica (0 RAF) visibile in basso a destra solo quando almeno un motore installato ha una versione più recente disponibile, con link diretto alla pagina GitHub Release e chiusura `×` per la sessione.
+
+### Audit Benchmark v3.0 Frontier-Hard, API Cloud & Classifica Reale (5 Modelli)
+
+- **Hardening connettori API Cloud & verificatori (`prism_core/cloud.py`, `prism_core/bench_suite/`, `FrontierApiDrawer.tsx`).** Catalogo API Frontiera focalizzato sul modello #1 per provider (**DeepSeek V4.1 Flash `1214`**, **Claude Fable 5.2**, **GPT-6.3 Astra**, **Gemini 4 Carbon** + modelli custom), streaming SSE con deadline wall-clock sul primo token anche con keep-alive, cap `max_tokens` a `65.536` per modelli thinking, IC 95% con bootstrap stratificato e audit completo dei parser/harness 3D e Web CDP.
+- **Classifica canonica `global:full_v3` completata (160/160 prove, `ctx=32768`, `T=0.0`, `Seed 42`, RTX 4080 SUPER):**
+  1. `DeepSeek V4.1 Flash (1214)` (`cloud:deepseek`): **97,5%** (IC `92,5–100,0`), `256,6 tok/s`, `31/0/1/0`, `$0,2995`
+  2. `Muse-Glimmer-1.5-30B-Ora-3.1bpw` (`llama.cpp`): **95,4%** (IC `90,0–100,0`), `53,2 tok/s`, `30/0/2/0`
+  3. `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XS` (`strata`): **94,5%** (IC `88,2–99,0`), `37,5 tok/s`, `28/3/1/0`
+  4. `Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS` (`basalt`): **85,0%** (IC `75,2–94,2`), `356,2 tok/s`, `25/3/3/1` *(pre-fix `--fit-max-tokens`; dopo il fix `long_cross_file_bug` passa 5/5 100% a `366,2 tok/s`)*
+  5. `Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp` (`llama.cpp`): **79,8%** (IC `72,5–86,8`), `48,3 tok/s`, `21/6/5/0`
+
+Verifiche: **999 test Python**, **218 Vitest** e **52 Rust** superati; TypeScript ed ESLint senza errori.
+
+[Note di rilascio v0.9.3](docs/RELEASE_v0.9.3.md).
+
 ## v0.9.2 · 28 dicembre 2026
 
 Nuova interfaccia **Benchmark Arena** pulita a 3 schede (**Classifica**, **Errori & Analisi**, **Laboratorio 3D**), suite **Prova Unica v3.0 "Frontier-Hard"** anti-saturazione (32 task a ambiente bloccato), **benchmark testa-a-testa con modelli di frontiera via API** (Anthropic, OpenAI, DeepSeek, Gemini), **Laboratorio 3D** con 5 Master Prompt progressivi + foto di riferimento → 3D, e risoluzione definitiva dell'errore `runtime_missing`.

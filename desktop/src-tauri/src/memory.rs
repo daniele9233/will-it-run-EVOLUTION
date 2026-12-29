@@ -241,6 +241,11 @@ impl MemorySidecar {
                 cmd.env("PRISM_RESOURCE_DIR", resource_dir);
             }
         }
+        if env::var_os("PRISM_ACTIVE_LLAMA_SERVER").is_none() {
+            if let Some(llama_bin) = crate::chat::active_llama_runtime(app) {
+                cmd.env("PRISM_ACTIVE_LLAMA_SERVER", llama_bin);
+            }
+        }
         let model_libraries = crate::chat::configured_model_libraries();
         if let Some(libraries) = &model_libraries {
             cmd.env("PRISM_MODEL_LIBRARIES", serde_json::to_string(libraries).map_err(|e| e.to_string())?);

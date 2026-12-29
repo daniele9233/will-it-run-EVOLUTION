@@ -6,23 +6,25 @@
 [![Stack](https://img.shields.io/badge/Stack-Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019%20%C2%B7%20Python%20FastAPI-111111?style=flat-square)](#architettura-ad-alto-livello)
 [![Memory](https://img.shields.io/badge/Memory-automatica%2C%20locale-111111?style=flat-square)](#2-memoria-automatica-dei-progetti)
 [![Tests](https://img.shields.io/badge/Tests-pytest%20%2B%20Vitest-111111?style=flat-square)](#test-e-benchmark)
-[![Version](https://img.shields.io/badge/Release-v0.9.2-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.9.2)
+[![Version](https://img.shields.io/badge/Release-v0.9.3-111111?style=flat-square)](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/tag/v0.9.3)
 
 ---
 
-## Versione 0.9.2
+## Versione 0.9.3
 
-![Prism v0.9.2](assets/prism-v0.9.2.svg)
+![Prism v0.9.3](assets/prism-v0.9.3.svg)
 
-- **Benchmark Arena pulito a 3 schede & Prova Unica v3.0 "Frontier-Hard":** UI semplificata in **Classifica** (filtri Generale / Coding / Agentica / Reasoning / 3D & Web / Velocità, IC 95%, Frontiera Pareto), **Errori & Analisi** (diagnosi esatta dei punti falliti, task irrisolti `0 OK` e progresso cronologico dei modelli nel tempo) e **Laboratorio 3D**; suite v3.0 anti-saturazione (32 task, zero `# BUG:` o hint, isolamento profilo `full_v3` vs `Archivio v2`).
-- **Modelli di Frontiera via API nel Benchmark (0 VRAM):** confronto testa-a-testa dei modelli locali con **Anthropic Claude**, **OpenAI ChatGPT / GPT-5**, **DeepSeek** e **Google Gemini** (+ ID modello personalizzati), chiavi cifrate **Windows DPAPI** inline e tracking costi `$USD`.
-- **Laboratorio 3D Interattivo:** menu con **5 Master Prompt 3D progressivi** (Livello 1 → 5) + ricostruzione 3D da **foto di riferimento** (modelli con visione), anteprima WebGL 60 FPS ed export HTML.
-- **Fix definitivo `runtime_missing` (`chat/mod.rs`):** serializzazione avvii con `start_lock` + `LoadingGuard` e protezione di `maybe_auto_unload` (`take_if(|rt| rt.ready)`) per impedire lo spegnimento dei server durante il caricamento pesi.
+- **Cache dinamica expert MoE (`--moe-cache-fit --cache-ram 0`) & `llama-server b13799` (CUDA 13.5 + Vulkan):** rilevamento automatico di `*.expert_count` e shard GGUF (`catalog.rs`, `window.rs`, `runtime.rs`) con attivazione automatica della cache dinamica sugli expert MoE e fallback retrocompatibile; su `NemoChonk-Nano-95B IQ2_XS` (RTX 4080 SUPER 16 GB / 32 GB RAM, 4,5K prompt @ 32K ctx) il caricamento scende da `19,2 s` a **`10,6 s`**, il prefill sale da `146,8` a **`844,0 tok/s` (`5,75×`)** e il decode sale da `45,8` a **`53,2 tok/s` (`+16%`)**.
+- **Discovery semantico dinamico per Strata Engine & supporto `Strata v0.2.45` (`engine 0.1.97`):** rimossi i percorsi `Strata-0.2.44` hardcoded, ordinamento semantico automatico su `Strata*`, condivisione cross-version di `nemochonk-assets` (tokenizer, `DMTP-5`, `Vision.strata`) ed etichetta versione live; su `Strata v0.2.45` il prefill 4,5K di NemoChonk sale a **`1.673,8 tok/s` (`+33%` vs `v0.2.44`)**.
+- **Fix context-overflow HTTP 400 di Basalt-RTX40 (`--fit-max-tokens` + retry difensivo):** clamp automatico di `max_tokens` allo spazio residuo nella finestra; `Qwen4-35B-A3B.basalt` sul task `long_cross_file_bug` (29.350 token) passa da errore HTTP 400 a **`5/5` (`100%`) a `366,2 tok/s`**.
+- **Controllo automatico ogni 24 ore per `llama.cpp`, `Strata` e `Basalt` (sola lettura):** `prism_core/runtime_updates.py` (`GET /v1/runtimes/updates`) + avviso verde discreto in basso a destra (`RuntimeUpdateNotice.tsx`) con link alla pagina GitHub Release e zero auto-download.
+- **Audit Benchmark v3.0 Frontier-Hard & classifica canonica 5 modelli (160/160 prove):** hardening dei 4 connettori API Frontiera (DeepSeek V4.1 Flash `1214`, Claude Fable 5.2, GPT-6.3 Astra, Gemini 4 Carbon), SSE con deadline wall-clock, budget thinking `65K`, IC 95% stratificato e classifica reale completa (DeepSeek V4.1 Flash **97,5%**, Muse-Glimmer 30B **95,4%**, NemoChonk 95B **94,5%**, Qwen4 35B **85,0%** a `356,2 tok/s`, Qwen3.8 27B **79,8%**).
 
-Tutti i dettagli sono nelle [note della v0.9.2](docs/RELEASE_v0.9.2.md) e nel [changelog](CHANGELOG.md).
+Tutti i dettagli sono nelle [note della v0.9.3](docs/RELEASE_v0.9.3.md) e nel [changelog](CHANGELOG.md).
 
 ### Versioni precedenti
 
+- **0.9.2:** Benchmark Arena a 3 schede, suite Prova Unica v3.0 "Frontier-Hard", confronto API Frontiera (DPAPI), Laboratorio 3D e fix `runtime_missing` ([note](docs/RELEASE_v0.9.2.md)).
 - **0.9.1:** Basalt-RTX40 (`v0.3.19`) + DFlash2 + Visione dinamica, Strata `0.2.44` + DMTP-5 + Visione CPU, `llama-server b13494` (CUDA 13), Muse Glimmer Ora e nuova intro ([note](docs/RELEASE_v0.9.1.md)).
 - **0.9.0:** agente in ogni chat, lavoro ricordato, permessi ricordati, file fuori dal progetto, domande a scelta, finestra di contesto automatica e MTP ([note](docs/RELEASE_v0.9.0.md)).
 
@@ -38,7 +40,7 @@ Tutti i dettagli sono nelle [note della v0.9.2](docs/RELEASE_v0.9.2.md) e nel [c
 **kikkoderiso (`will-it-run-EVOLUTION`)** è l'evoluzione architetturale completa di [**will-it-run**](https://github.com/daniele9233/will-it-run) (v0.4.23): trasforma uno strumento diagnostico hardware/modelli in un **ambiente desktop autonomo e All-in-One** per eseguire, misurare, orchestrare e visualizzare LLM locali senza dover installare né configurare server esterni o software di terze parti.
 
 ### Principi fondanti
-1. **Zero dipendenza da LM Studio (non negoziabile):** i modelli vengono cercati, scaricati direttamente nella libreria locale di kikkoderiso e caricati dai suoi runtime nativi gestiti (`llama.cpp`, `Basalt-RTX40`, `Strata 0.2.44`, `qwen4_fast`, con astrazione predisposta per Metal/MLX su macOS Apple Silicon).
+1. **Zero dipendenza da LM Studio (non negoziabile):** i modelli vengono cercati, scaricati direttamente nella libreria locale di kikkoderiso e caricati dai suoi runtime nativi gestiti (`llama.cpp b13799`, `Basalt-RTX40`, `Strata` con discovery semantico dinamico, `qwen4_fast`, con astrazione predisposta per Metal/MLX su macOS Apple Silicon).
 2. **Metriche reali e igiene VRAM assoluta:** i modelli installati mostrano esclusivamente velocità `tok/s` **realmente misurate** (persistite in SQLite `model_benchmarks` o misurate dal decode live). Ogni benchmark o cambio modello svuota automaticamente la VRAM (`chat_unload` in `finally`), azzerando i processi `llama-server` orfani.
 3. **Memoria automatica dei progetti:** Prism ricorda da solo obiettivi, regole e decisioni di ogni progetto e li ritrova in qualsiasi chat aperta su quella cartella. Non c'è nulla da scegliere o impostare; l'unico comando è **Elimina memoria**, progetto per progetto. Conosce anche il codice: una mappa di file, funzioni e collegamenti che si aggiorna da sola. Tutto resta sul computer, con **0 MB di VRAM**.
 4. **Local-First & Privacy-by-Design:** un unico sidecar loopback autenticato per avvio (nessun bearer token esposto al frontend JS), CSP rigorosa, vault chiavi cloud cifrato con **Windows DPAPI** (predisposto per macOS Keychain) e confinamento del workspace su tutti i tool agentici.
@@ -57,12 +59,12 @@ flowchart TB
     end
 
     subgraph Rust["Host Nativo · Tauri 2 + Rust (41 Comandi IPC)"]
-        Runtime["ChatEngine & Runtime Manager\nllama-server b13494 · Basalt-RTX40 · Strata 0.2.44 · qwen4_fast · Draft DFlash/DMTP · Watchdog VRAM"]
+        Runtime["ChatEngine & Runtime Manager\nllama-server b13799 (MoE Cache) · Basalt-RTX40 · Strata (auto semver) · qwen4_fast · Draft DFlash/DMTP · Watchdog VRAM"]
         NativeTools["Toolkit Nativo\nPDF 1.4 multipagina · Drag&Drop Universale · Python 1-clic · Computer Use 2.0 (UIA/AX) · GitHub CLI · Blender MCP"]
         Proxy["Bridge Autenticato core_request / core_binary / memory_*\nBearer Token effimero in RAM (mai esposto al JS) · GPU Lease · start_lock anti-race"]
     end
 
-    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (133 Endpoint HTTP)"]
+    subgraph Sidecar["Sidecar Unico Loopback · Python FastAPI (134 Endpoint HTTP)"]
         Mem["memory_engine/ · Memoria automatica unica (13 rotte)\nSQLite WAL + FTS5 · E5-small INT8 ONNX · Jina Reranker v2 INT8 · Idle Reflection · Overview"]
         Core["prism_core/ · Hardware · Fit Engine · Model Auto-Tune · Benchmark Suite v3.0 Frontier-Hard (32 Task + Lab 3D + API Cloud)\nComputer Use 2.0 (Browser CDP · Desktop UIA/AX · Set-of-Mark · Focus Lock · Kill-Switch) · Mappa del codice · Guardia sul modello\nStudio 3D (Blender 5.3 · SolidCraft 0-VRAM · uv AI Runtimes · Auto-Rigging · Vision Critic)\nCAD3D FreeCAD · Sculta/Bob CLI · Download Gate (15 GiB) · Smart VRAM Gateway · Agent Loop · DPAPI Vault"]
     end
@@ -75,7 +77,7 @@ flowchart TB
 Per l'architettura dettagliata di ogni strato e i contratti completi vedi:
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — Topologia completa a 3 livelli, sicurezza, igiene VRAM, cross-platform e mappa integrale dei file.
 - **[`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md)** — Come funziona dentro la memoria automatica: architettura, confronto misurato fra i motori, ricerca per significato a 0 MB di VRAM.
-- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **133 endpoint HTTP** del sidecar e dei **41 comandi IPC Rust/Tauri**.
+- **[`docs/API_REFERENCE.md`](docs/API_REFERENCE.md)** — Riferimento completo di tutti i **134 endpoint HTTP** del sidecar e dei **41 comandi IPC Rust/Tauri**.
 - **[`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md)** — Specifica tecnica, invarianti VRAM/coordinate e contratti di **Studio 3D**.
 
 ---
@@ -154,7 +156,7 @@ Implementato in [`prism_core/`](prism_core/) e montato sul sidecar unico:
 
 ### 4. Prism Benchmark Suite v3.0 "Frontier-Hard" & Laboratorio 3D (`prism_core/bench_suite/`)
 
-Interfaccia Arena pulita a **3 schede** (**Classifica**, **Errori & Analisi**, **Laboratorio 3D**) attorno a una **Prova Unica canonica da 32 task** con ambiente identico e bloccato (`32K` contesto, `T = 0`, `Seed 42`, `6144` max token) per confrontare sullo stesso terreno modelli locali (`llama.cpp`, `Basalt-RTX40`, `Strata 0.2.44`, `qwen4_fast`) e **modelli di frontiera via API** (**Anthropic Claude**, **OpenAI ChatGPT / GPT-5**, **DeepSeek**, **Google Gemini**, con chiavi cifrate **Windows DPAPI** e supporto a ID modello personalizzati):
+Interfaccia Arena pulita a **3 schede** (**Classifica**, **Errori & Analisi**, **Laboratorio 3D**) attorno a una **Prova Unica canonica da 32 task** con ambiente identico e bloccato (`32K` contesto, `T = 0`, `Seed 42`, `6144` max token) per confrontare sullo stesso terreno modelli locali (`llama.cpp`, `Basalt-RTX40`, `Strata`, `qwen4_fast`) e **modelli di frontiera via API** (**Anthropic Claude**, **OpenAI ChatGPT**, **DeepSeek**, **Google Gemini**, con chiavi cifrate **Windows DPAPI** e supporto a ID modello personalizzati):
 
 - **8 Pilastri / 32 Task anti-saturazione (v3.0 Hard):**
   1. **Velocità & Stabilità (`speed`)**: burst strutturato JSON, TTFT, decode `tok/s`, stabilità anti-spill.
@@ -195,7 +197,7 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 | Area | Will It Run v0.4.23 | kikkoderiso (`will-it-run-EVOLUTION`) |
 | :--- | :--- | :--- |
 | **Dipendenza LM Studio** | Presente per inferenza/catalogo | **Zero (rimossa al 100%)** — libreria e runtime gestiti nativamente |
-| **Runtime Locali** | Singolo backend | **`llama.cpp b13494` + `Basalt-RTX40` + `Strata 0.2.44` + `qwen4_fast`** + multi-backend (`MLX`, `vLLM`, `Ollama`, `OpenAI-compatible`) |
+| **Runtime Locali** | Singolo backend | **`llama.cpp b13799` (MoE Cache) + `Basalt-RTX40` + `Strata` (auto semver) + `qwen4_fast`** + controllo aggiornamenti 24h + multi-backend (`MLX`, `vLLM`, `Ollama`, `OpenAI-compatible`) |
 | **Benchmark & Arena** | Test separati e basici | **Benchmark Suite v3.0 Frontier-Hard** (UI Arena 3 schede, 32 task anti-saturazione, **API Frontiera DPAPI**, **Errori & Analisi** cronologica, **Laboratorio 3D** con 5 Master Prompt + foto → 3D, Blender 3D 3-viste, Chrome CDP live) |
 | **Memoria Persistente** | Episodica base | **Automatica**: una per progetto, senza impostazioni, con mappa del codice e 0 MB di VRAM |
 | **Velocità `tok/s` Modelli Installati** | Stime statiche | **Solo misure reali** persistite in SQLite + `Misura installati` con auto-unload VRAM |
@@ -208,7 +210,7 @@ Sezione dedicata pensata anche per utenti non esperti di Blender, che gestisce l
 
 ### Windows, pronta all'uso
 
-Dalla pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/latest) scarica `KikkoderisoPrism_0.9.2_x64-setup.exe`, aprilo e poi scarica un modello dalla pagina **Modelli**. Non servono diritti di amministratore, Python o altri programmi. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio. `SHA256SUMS.txt` serve a controllare il file scaricato.
+Dalla pagina [**Releases**](https://github.com/daniele9233/will-it-run-EVOLUTION/releases/latest) scarica `KikkoderisoPrism_0.9.3_x64-setup.exe`, aprilo e poi scarica un modello dalla pagina **Modelli**. Non servono diritti di amministratore, Python o altri programmi. L'installer non è firmato, quindi Windows SmartScreen avvisa al primo avvio. `SHA256SUMS.txt` serve a controllare il file scaricato.
 
 Chat, memoria, chiavi e modelli stanno fuori dalla cartella del programma: aggiornare o disinstallare non li tocca, a meno che nel programma di disinstallazione non si scelga di eliminarli.
 
@@ -275,13 +277,13 @@ Crea in `release/installer/` un unico `-setup.exe` che si installa senza diritti
 ## Test e Benchmark
 
 ```bash
-# Suite completa Python (991 test su 53 file: memoria, mappa del codice, Prism Core, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Benchmark Suite v3.0 Frontier-Hard & Frontier API, Agent E2E)
+# Suite completa Python (999 test su 54 file: memoria, mappa del codice, Prism Core, controllo aggiornamenti 24h, installer, Blender MCP portabile, Computer Use 2.0 E2E reale, Auto-Tune, CAD3D, Studio 3D M1–M4 su Blender reale, Benchmark Suite v3.0 Frontier-Hard & Frontier API, Agent E2E)
 python -m pytest memory_engine/tests/ prism_core/tests/ installer/tests/ -v
 
-# Suite completa Frontend (217 test su 20 file: agente, permessi, lavoro ricordato, chat, attività, ripetizioni, errori, pdf, memoria, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
+# Suite completa Frontend (218 test su 20 file: agente, permessi, lavoro ricordato, chat, attività, ripetizioni, errori, pdf, memoria, core, computerUse, bench, studio3d, decoder, media, nav, atlas, i18n)
 npm --prefix desktop test
 
-# Test nativi Rust (47 test: strumenti di Visual Studio e Rust richiesti)
+# Test nativi Rust (52 test: strumenti di Visual Studio e Rust richiesti)
 cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
 # Benchmark della memoria su 65 turni: il motore di Prism (hybrid_bc) contro i tre più semplici
@@ -306,9 +308,9 @@ Tutta la logica di business in `memory_engine/`, `prism_core/` e `desktop/src/` 
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Architettura completa, sicurezza, igiene VRAM, UI e mappa integrale dei moduli.
 - [`docs/MEMORY_ENGINE.md`](docs/MEMORY_ENGINE.md) — Come funziona dentro la memoria automatica.
-- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **133 endpoint REST** loopback e dei **41 comandi Tauri IPC**.
+- [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — Catalogo completo di tutti i **134 endpoint REST** loopback e dei **41 comandi Tauri IPC**.
 - [`STUDIO3D_SKILL.md`](STUDIO3D_SKILL.md) — Regole tecniche, isolamento runtime e contratti di **Studio 3D**.
-- [`docs/RELEASE_v0.9.2.md`](docs/RELEASE_v0.9.2.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.9.2 e cronologia di tutte le versioni.
+- [`docs/RELEASE_v0.9.3.md`](docs/RELEASE_v0.9.3.md) e [`CHANGELOG.md`](CHANGELOG.md) — Note di rilascio v0.9.3 e cronologia di tutte le versioni.
 - [`CHAT_ARCHITECTURE.md`](CHAT_ARCHITECTURE.md) — Come la chat trova modelli e runtime e prepara il contesto.
 - [`PRISM_HANDOFF.md`](PRISM_HANDOFF.md) — Stato del progetto, verifiche dal vivo e limiti noti.
 - [`AGENTS.md`](AGENTS.md) — Invarianti architetturali e standard ingegneristici del progetto.

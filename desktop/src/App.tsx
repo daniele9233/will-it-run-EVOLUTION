@@ -7,6 +7,7 @@ import { TokenLab } from "./components/TokenLab";
 import { GraphLab } from "./components/GraphLab";
 import { Prism } from "./components/Prism";
 import { usePanelActivity } from "./components/RightPanel";
+import { RuntimeUpdateNotice } from "./components/RuntimeUpdateNotice";
 import { Terminal } from "./components/Terminal";
 import { useChat } from "./lib/chat";
 import { setLang, getLang, t, type Lang } from "./lib/i18n";
@@ -285,6 +286,7 @@ export function App() {
           <GraphLab {...panel} /> : <Terminal {...panel} />}
     </ViewErrorBoundary>
     {open && <Palette workspace={w} close={() => setOpen(false)} />}
+    <RuntimeUpdateNotice active={!boot} />
     {media.overlays}
   </div>;
 }

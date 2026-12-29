@@ -13,14 +13,24 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
    - Nessun accesso diretto al filesystem, ai token del sidecar o ai processi locali: ogni operazione privilegiata passa tramite `invoke()` verso Rust/Tauri.
    - Supporta sia la modalità desktop nativa (`nativeChat === true`) sia la preview statica sandboxed.
 2. **Livello Host Nativo (`desktop/src-tauri/src/`) — Rust + Tauri 2**
-   - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server b13494`, `Basalt-RTX40`, `Strata 0.2.44`, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
-   - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust.
+   - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server b13799` con MoE Cache dinamica, `Basalt-RTX40` con `--fit-max-tokens`, `Strata` con discovery semantico automatico, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
+   - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust e passando `PRISM_ACTIVE_LLAMA_SERVER` al sidecar per la rilevazione della build attiva.
    - Espone **41 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
-   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **133 endpoint HTTP** (`132` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
-   - Ospita sia la memoria automatica dei progetti (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Benchmark Suite v3.0 Frontier-Hard + Laboratorio 3D + API Cloud**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **mappa del codice** (`code_map.py`), Tools con Sculta, Bob, **Blender MCP portabile** e **Computer Use 2.0 sempre attivo**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
+   - Un unico demone HTTP loopback (`127.0.0.1:<ephemeral_port>`) con **134 endpoint HTTP** (`133` rotte `/v1/*` protette da `Authorization: Bearer <token>` + `GET /health` per il readiness probe di Rust).
+   - Ospita sia la memoria automatica dei progetti (`memory_engine/`) sia tutti i sottosistemi `prism_core/` (Hardware, **Model Auto-Tune**, **Benchmark Suite v3.0 Frontier-Hard + Laboratorio 3D + API Cloud**, **Controllo aggiornamenti motori 24h**, Fit Engine, HF Explorer, Download Manager, Smart VRAM Gateway, Agent Loop + **mappa del codice** (`code_map.py`), Tools con Sculta, Bob, **Blender MCP portabile** e **Computer Use 2.0 sempre attivo**, **Studio 3D** + CAD3D FreeCAD + Runtime AI isolati, Workspace Skills, Cloud DPAPI Vault).
 
 ---
+
+## Percorsi aggiunti nella v0.9.3
+
+| Flusso | Componenti |
+| --- | --- |
+| Cache dinamica expert MoE (`--moe-cache-fit --cache-ram 0`) & `llama.cpp b13799` | `chat/catalog.rs` (`*.expert_count`, `is_moe_gguf`, `total_model_bytes` multi-shard), `chat/window.rs` (`use_moe_cache_fit`, `engine_args`), `chat/runtime.rs` (`moe_cache_fit`, pill `MoE Cache`), `chat/mod.rs` (fallback `without_moe_cache`), `lib/chat.ts`. Attivato in `GPU auto` per MoE GGUF oltre la VRAM libera (`-2048 MiB`), evitando l'erosione della cache RAM host su PC da 32 GB. |
+| Discovery semantico Strata & asset cross-version (`Strata v0.2.45`) | `chat/catalog.rs` (`version_sort_key`, `discover_strata_roots_in`, `nemochonk_asset_roots`, `strata_version_label`), `prism_core/catalog.py` (`_version_sort_key`, `_discover_strata_roots`, `_strata_nemochonk_roots`). Rileva automaticamente la versione più recente in `Strata*` (con `PRISM_STRATA_RUNTIME_DIR` override esclusivo) e condivide `nemochonk-assets` tra versioni. |
+| Fix overflow HTTP 400 Basalt-RTX40 | `chat/runtime.rs` (`Runtime::basalt_server_args` con `--fit-max-tokens`) e `prism_core/bench_suite/runners.py` (retry difensivo con clamp di `max_tokens` su HTTP 400 di context-overflow). |
+| Controllo aggiornamenti motori 24h (sola lettura) | `prism_core/runtime_updates.py` (`check_runtime_updates`, cache 24h `runtime_updates_cache.json`, GitHub Releases di `ggml-org/llama.cpp`, `Niko1221/Strata`, `FahadAlAlawi/Basalt-RTX40` / `jesdga95/basalt`), `prism_core/routes.py` (`GET /v1/runtimes/updates`), `memory.rs` (`PRISM_ACTIVE_LLAMA_SERVER`), `lib/core.ts` (`getRuntimeUpdates`), `RuntimeUpdateNotice.tsx`, `App.tsx`, `styles.css`. Avviso verde statico (0 RAF) solo se un motore installato ha una nuova release. |
+| Hardening API Frontiera & Benchmark v3.0 | `prism_core/cloud.py` (4 flagship #1, SSE con wall-clock deadline sul primo token), `prism_core/bench_suite/runners.py` (budget thinking `65K`, parser/harness audit), `scoring.py` (bootstrap stratificato IC 95%). |
 
 ## Percorsi aggiunti nella v0.9.2
 
@@ -149,8 +159,8 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 ### Runtime Gestiti Nativamente (Zero LM Studio)
 - **Catalogo locale (`desktop/src-tauri/src/chat/catalog.rs`):** scansiona ricorsivamente la libreria modelli (escludendo proiettori `mmproj`, draft model e shard successivi al primo), rileva automaticamente supporto visione, architettura, numero di layer e runtime ottimale.
 - **Runtime diretti supportati:**
-  - `llama-server` (`llama.cpp`) con `--fit on`, KV-cache `q8_0`, finestra **Automatica** (scelta dal motore, fino a 128K) oppure `8K / 16K / 32K / 64K / 128K`, MTP quando conviene (`chat/window.rs`, dettagli in [`CHAT_ARCHITECTURE.md`](../CHAT_ARCHITECTURE.md)) e supporto `top_logprobs` per guidare in diretta `Backbone 3D` e `Token Lab`.
-  - **Basalt-RTX40 (`v0.3.19`)** (`.basalt` con `DFlash2`, `--vision dynamic`, `--kv int8`, `--ple-io direct|ram`), **Strata Engine `0.2.44`** (`NemoChonk-Nano-95B` + `DMTP-5` + Visione CPU e `Qwen4-35B-A3B-PLE`) e **`qwen4_fast` CUDA** (`Qwen4-35B-A3B-ngram`) avviati on-demand e terminati in modo pulito (`taskkill /F /T` su Windows) allo scaricamento.
+  - `llama-server` (`llama.cpp b13799`) con `--fit on`, `--moe-cache-fit --cache-ram 0` automatico sui MoE oversized, KV-cache `q8_0`, finestra **Automatica** (scelta dal motore, fino a 128K) oppure `8K / 16K / 32K / 64K / 128K`, MTP quando conviene (`chat/window.rs`, dettagli in [`CHAT_ARCHITECTURE.md`](../CHAT_ARCHITECTURE.md)) e supporto `top_logprobs` per guidare in diretta `Backbone 3D` e `Token Lab`.
+  - **Basalt-RTX40** (`.basalt` con `DFlash2`, `--fit-max-tokens`, `--vision dynamic`, `--kv int8`, `--ple-io direct|ram`), **Strata Engine** rilevato automaticamente alla versione semantica più recente (es. `v0.2.45` / `0.1.97`, `NemoChonk-Nano-95B` + `DMTP-5` + condivisione asset cross-version + Visione CPU e `Qwen4-35B-A3B-PLE`) e **`qwen4_fast` CUDA** (`Qwen4-35B-A3B-ngram`) avviati on-demand e terminati in modo pulito (`taskkill /F /T` su Windows) allo scaricamento.
   - Connettore multi-backend opzionale per endpoint OpenAI-compatible locali (`MLX`, `vLLM`, `ExLlamaV2 / TabbyAPI`, `Ollama`).
 
 ### Anti-Spill VRAM & Apprendimento `VRAM(ctx)`
@@ -184,7 +194,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 | :--- | :--- | :--- |
 | **Directory dati** | `%LOCALAPPDATA%\com.kikkoderiso.prism` | `~/Library/Application Support/com.kikkoderiso.prism` |
 | **Telemetria GPU** | `nvidia-smi` + WMI/PDH spill probe | `system_profiler` / Unified Memory (`sysctl hw.memsize`) |
-| **Runtime Nativo** | `llama-server.exe` (CUDA 13 / Vulkan), `Basalt-RTX40`, `Strata 0.2.44`, `qwen4_fast` | `llama-server` (Metal), `MLX` |
+| **Runtime Nativo** | `llama-server.exe` (`b13799` CUDA 13.5 / Vulkan), `Basalt-RTX40`, `Strata` (auto semver), `qwen4_fast` | `llama-server` (Metal), `MLX` |
 | **Key Vault Cloud** | Windows DPAPI (`CryptProtectData`) | macOS Keychain (`security` / `Security.framework`) |
 | **Shell Agent** | PowerShell | `zsh` |
 | **Reveal File** | `explorer.exe /select` | `open -R` |
@@ -197,7 +207,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 ```text
 will-it-run-EVOLUTION/
 ├── README.md                              # Panoramica completa, metriche e quickstart
-├── CHANGELOG.md                           # Cronologia release (v0.5.1–v0.9.2)
+├── CHANGELOG.md                           # Cronologia release (v0.5.1–v0.9.3)
 ├── AGENTS.md                              # Invarianti architetturali e regole del progetto
 ├── STUDIO3D_SKILL.md                      # Specifica tecnica e invarianti Studio 3D (Milestone 1–4)
 ├── CHAT_ARCHITECTURE.md                   # Come la chat trova modelli e runtime e prepara il contesto
@@ -212,7 +222,8 @@ will-it-run-EVOLUTION/
 │   ├── prism-v0.8.0.svg                   # Copertina release v0.8.0
 │   ├── prism-v0.9.0.svg                   # Copertina release v0.9.0
 │   ├── prism-v0.9.1.svg                   # Copertina release v0.9.1
-│   └── prism-v0.9.2.svg                   # Copertina release v0.9.2
+│   ├── prism-v0.9.2.svg                   # Copertina release v0.9.2
+│   └── prism-v0.9.3.svg                   # Copertina release v0.9.3
 ├── benchmark_memory.py                    # Benchmark della memoria su 65 turni (4 motori a confronto)
 ├── benchmark_ultra_long.py                # Stress-test contesti ultra-lunghi (Blender + Codebase)
 ├── stress_suite_d_plus.py                 # 6 prove estreme della memoria (fino a 157K token)
@@ -221,7 +232,7 @@ will-it-run-EVOLUTION/
 ├── docs/
 │   ├── ARCHITECTURE.md                    # Questo documento
 │   ├── MEMORY_ENGINE.md                   # La memoria automatica da dentro: motori a confronto e KV-Cache
-│   ├── API_REFERENCE.md                   # Riferimento completo 133 rotte HTTP + 41 comandi IPC
+│   ├── API_REFERENCE.md                   # Riferimento completo 134 rotte HTTP + 41 comandi IPC
 │   ├── RELEASE_v0.5.1.md                  # Note di rilascio v0.5.1 (Muse Glimmer, Chat, CAD3D)
 │   ├── RELEASE_v0.6.0.md                  # Note di rilascio v0.6.0 (Studio 3D M1–M4, Auto-Tune, Bob)
 │   ├── RELEASE_v0.7.0.md                  # Note di rilascio v0.7.0 (Computer Use 2.0 Nativo + Build Windows)
@@ -230,7 +241,8 @@ will-it-run-EVOLUTION/
 │   ├── RELEASE_v0.8.0.md                  # Note di rilascio v0.8.0 (affidabilità, piano e annulla, installer Windows)
 │   ├── RELEASE_v0.9.0.md                  # Note di rilascio v0.9.0 (agente in ogni chat, permessi, finestra automatica)
 │   ├── RELEASE_v0.9.1.md                  # Note di rilascio v0.9.1 (Basalt-RTX40, Strata 0.2.44, Visione, llama.cpp b13494)
-│   └── RELEASE_v0.9.2.md                  # Note di rilascio v0.9.2 (Benchmark v3.0 Hard, API Frontiera, Lab 3D, fix runtime_missing)
+│   ├── RELEASE_v0.9.2.md                  # Note di rilascio v0.9.2 (Benchmark v3.0 Hard, API Frontiera, Lab 3D, fix runtime_missing)
+│   └── RELEASE_v0.9.3.md                  # Note di rilascio v0.9.3 (MoE Cache Fit, Strata dinamico v0.2.45, Basalt fix, avviso update 24h)
 ├── examples/cad3d/                        # Piano di esempio per la facciata architettonica
 ├── installer/                             # Installer Windows: build_windows.py, tauri.windows.json, versioni delle librerie (requirements.txt), 12 test
 ├── memory_engine/                         # Memoria automatica dei progetti (un motore in uso, tre per confronto)
@@ -305,14 +317,16 @@ will-it-run-EVOLUTION/
 │   ├── computer_use.py                    # Computer Use 2.0 Nativo (11 rotte /v1/computer/*, CDP, UIA/AX, Focus Lock, Kill-Switch)
 │   ├── computer_use_som.py                # Codec PNG & Set-of-Mark pure-Python (0 PIL, 0 MB VRAM)
 │   ├── code_map.py                        # Mappa del codice: file, funzioni e chi le usa (find_code + grafo)
-│   ├── routes.py                          # Router FastAPI (81 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 120)
-│   └── tests/                             # Suite unitaria ed E2E (inclusi agente, mappa del codice, Computer Use 2.0, Studio 3D e Benchmark v3.0)
+│   ├── runtime_updates.py                 # Controllo 24h in sola lettura per aggiornamenti llama.cpp, Strata e Basalt
+│   ├── routes.py                          # Router FastAPI (82 rotte + mount cad3d/9 + studio3d/19 + computer_use/11 = 121)
+│   └── tests/                             # Suite unitaria ed E2E (inclusi agente, mappa del codice, Computer Use 2.0, Studio 3D, Benchmark v3.0 e runtime_updates)
 └── desktop/                               # App Desktop Tauri 2 + React 19
-    ├── package.json & pack.mjs            # Dipendenze (v0.9.2) e bundler offline
+    ├── package.json & pack.mjs            # Dipendenze (v0.9.3) e bundler offline
     ├── src/
-    │   ├── App.tsx & main.tsx             # Root app, routing 15 sezioni, drag&drop universale, zoom
+    │   ├── App.tsx & main.tsx             # Root app, routing 15 sezioni, drag&drop universale, zoom, avviso update 24h
     │   ├── components/
     │   │   ├── AppVersion.tsx             # Badge versione dinamico letto da tauri.conf.json
+    │   │   ├── RuntimeUpdateNotice.tsx    # Avviso verde statico (0 RAF) per aggiornamenti motori ogni 24 ore
     │   │   ├── Boot.tsx & boot.css        # Intro Full Autoregressive Pipeline + W3 Argmax Slot-Lock
     │   │   ├── Lab.tsx & Terminal.tsx     # Layout unificati + barra inferiore con icona Home
     │   │   ├── Prism.tsx & TokenLab.tsx   # Backbone 3D Three.js + Dentro un LLM
@@ -338,10 +352,10 @@ will-it-run-EVOLUTION/
     │   │   ├── Media.tsx & Scope.tsx      # Allegati visivi e segnale dei token
     │   │   ├── PixelLogo.tsx              # Logo e disegni a punti
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
-    │   ├── lib/                           # Client IPC, chat, allegati (chat-attachments, media), computerUse, studio3d, cad3d, bench, decoder, backbone, flow, atlas, constellation, nav, i18n, turni e file delle chat (chat-turns, chat-store), attività (activity), ripetizioni (repetition, rescue), errori (errors) + 217 test Vitest (20 file)
-    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 668 stringhe)
+    │   ├── lib/                           # Client IPC, chat, allegati (chat-attachments, media), computerUse, studio3d, cad3d, bench, decoder, backbone, flow, atlas, constellation, nav, i18n, turni e file delle chat (chat-turns, chat-store), attività (activity), ripetizioni (repetition, rescue), errori (errors) + 218 test Vitest (20 file)
+    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 706 stringhe)
     └── src-tauri/
-        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.9.2)
+        ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.9.3)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate
         └── src/
             ├── main.rs                    # Entrypoint Tauri + registrazione 41 comandi IPC + shutdown

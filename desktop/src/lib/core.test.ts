@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { updateSignature } from "../components/RuntimeUpdateNotice";
 import { formatEta, isCloudModelId, parseCloudModelId, verdictBadgeClass } from "./core";
 
 describe("core.ts helpers", () => {
@@ -37,5 +38,32 @@ describe("core.ts helpers", () => {
     expect(formatEta(42)).toBe("42s");
     expect(formatEta(125)).toBe("2m 5s");
     expect(formatEta(3720)).toBe("1h 2m");
+  });
+
+  it("builds a stable runtime update signature independent of item order", () => {
+    const a = {
+      id: "llama.cpp",
+      name: "llama.cpp",
+      repo: "ggml-org/llama.cpp",
+      installed: true,
+      installed_version: "b13799",
+      latest_version: "b13801",
+      update_available: true,
+      release_url: "https://github.com/ggml-org/llama.cpp/releases/tag/b13801",
+      published_at: null,
+    };
+    const b = {
+      id: "basalt",
+      name: "Basalt-RTX40",
+      repo: "FahadAlAlawi/Basalt-RTX40",
+      installed: true,
+      installed_version: "v0.3.19",
+      latest_version: "v0.3.20",
+      update_available: true,
+      release_url: "https://github.com/FahadAlAlawi/Basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.20",
+      published_at: null,
+    };
+    expect(updateSignature([a, b])).toBe(updateSignature([b, a]));
+    expect(updateSignature([a, b])).toBe("basalt:v0.3.19->v0.3.20|llama.cpp:b13799->b13801");
   });
 });

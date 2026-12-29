@@ -326,69 +326,76 @@ def call_model(
     server_prefill_tps: float | None = None
 
     with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=20.0)) as client:
-        with client.stream("POST", url, headers=headers, json=payload) as resp:
-            resp.raise_for_status()
-            for raw_line in resp.iter_lines():
-                line = (raw_line or "").strip()
-                if not line or not line.startswith("data:"):
-                    continue
-                data_str = line[5:].strip()
-                if data_str == "[DONE]":
-                    break
-                try:
-                    evt = json.loads(data_str)
-                except Exception:
-                    continue
-                choices = evt.get("choices") or []
-                if choices:
-                    c0 = choices[0] or {}
-                    if c0.get("finish_reason"):
-                        finish_reason = str(c0["finish_reason"])
-                    delta = c0.get("delta") or {}
-                    rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                    if rc:
-                        if t_first is None:
-                            t_first = time.perf_counter()
-                        reasoning_parts.append(str(rc))
-                        chunks_with_text += 1
-                    piece = delta.get("content") or ""
-                    if piece:
-                        if t_first is None:
-                            t_first = time.perf_counter()
-                        text_parts.append(str(piece))
-                        chunks_with_text += 1
-                    for tc in delta.get("tool_calls") or []:
-                        if t_first is None:
-                            t_first = time.perf_counter()
-                        idx = int(tc.get("index", 0))
-                        slot = tc_map.setdefault(
-                            idx,
-                            {"id": tc.get("id") or f"call_{idx + 1}", "type": "function", "function": {"name": "", "arguments": ""}},
-                        )
-                        if tc.get("id"):
-                            slot["id"] = str(tc["id"])
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            slot["function"]["name"] += str(fn["name"])
-                        if fn.get("arguments"):
-                            slot["function"]["arguments"] += str(fn["arguments"])
-                        chunks_with_text += 1
-                usage = evt.get("usage")
-                if isinstance(usage, dict):
-                    if usage.get("prompt_tokens"):
-                        prompt_tokens = int(usage["prompt_tokens"])
-                    if usage.get("completion_tokens"):
-                        completion_tokens = int(usage["completion_tokens"])
-                timings = evt.get("timings")
-                if isinstance(timings, dict):
-                    if timings.get("predicted_per_second"):
-                        server_decode_tps = float(timings["predicted_per_second"])
-                    if timings.get("prompt_per_second"):
-                        server_prefill_tps = float(timings["prompt_per_second"])
-                    if timings.get("predicted_n") and not completion_tokens:
-                        completion_tokens = int(timings["predicted_n"])
-                    if timings.get("prompt_n") and not prompt_tokens:
-                        prompt_tokens = int(timings["prompt_n"])
+        for _ctx_try in range(3):
+            with client.stream("POST", url, headers=headers, json=payload) as resp:
+                if resp.status_code == 400 and payload["max_tokens"] > 512 and _ctx_try < 2:
+                    err_body = resp.read().decode("utf-8", errors="replace").lower()
+                    if any(k in err_body for k in ("max_tokens", "max_new", "context", "overflow", "exceed", "room")):
+                        payload["max_tokens"] = max(512, min(payload["max_tokens"] // 2, 2048 if _ctx_try == 0 else 1024))
+                        continue
+                resp.raise_for_status()
+                for raw_line in resp.iter_lines():
+                    line = (raw_line or "").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        evt = json.loads(data_str)
+                    except Exception:
+                        continue
+                    choices = evt.get("choices") or []
+                    if choices:
+                        c0 = choices[0] or {}
+                        if c0.get("finish_reason"):
+                            finish_reason = str(c0["finish_reason"])
+                        delta = c0.get("delta") or {}
+                        rc = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                        if rc:
+                            if t_first is None:
+                                t_first = time.perf_counter()
+                            reasoning_parts.append(str(rc))
+                            chunks_with_text += 1
+                        piece = delta.get("content") or ""
+                        if piece:
+                            if t_first is None:
+                                t_first = time.perf_counter()
+                            text_parts.append(str(piece))
+                            chunks_with_text += 1
+                        for tc in delta.get("tool_calls") or []:
+                            if t_first is None:
+                                t_first = time.perf_counter()
+                            idx = int(tc.get("index", 0))
+                            slot = tc_map.setdefault(
+                                idx,
+                                {"id": tc.get("id") or f"call_{idx + 1}", "type": "function", "function": {"name": "", "arguments": ""}},
+                            )
+                            if tc.get("id"):
+                                slot["id"] = str(tc["id"])
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["function"]["name"] += str(fn["name"])
+                            if fn.get("arguments"):
+                                slot["function"]["arguments"] += str(fn["arguments"])
+                            chunks_with_text += 1
+                    usage = evt.get("usage")
+                    if isinstance(usage, dict):
+                        if usage.get("prompt_tokens"):
+                            prompt_tokens = int(usage["prompt_tokens"])
+                        if usage.get("completion_tokens"):
+                            completion_tokens = int(usage["completion_tokens"])
+                    timings = evt.get("timings")
+                    if isinstance(timings, dict):
+                        if timings.get("predicted_per_second"):
+                            server_decode_tps = float(timings["predicted_per_second"])
+                        if timings.get("prompt_per_second"):
+                            server_prefill_tps = float(timings["prompt_per_second"])
+                        if timings.get("predicted_n") and not completion_tokens:
+                            completion_tokens = int(timings["predicted_n"])
+                        if timings.get("prompt_n") and not prompt_tokens:
+                            prompt_tokens = int(timings["prompt_n"])
+                break
 
     t_end = time.perf_counter()
     raw_text = "".join(text_parts)

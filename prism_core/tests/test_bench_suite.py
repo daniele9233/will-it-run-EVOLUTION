@@ -1998,6 +1998,69 @@ h1 { animation: fade 1s infinite; color:#90c961; }
         assert fk_do is None
 
 
+def test_call_model_retries_with_smaller_max_tokens_on_400_context_overflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Local servers without auto-clamp return HTTP 400 when prompt + max_tokens > ctx; call_model retries safely."""
+    import contextlib
+    import httpx
+    from prism_core.bench_suite.models import BenchRuntimeHandle
+    from prism_core.bench_suite.runners import call_model
+
+    seen_max_tokens: list[int] = []
+
+    class _FakeResp:
+        def __init__(self, status: int, body: bytes = b"", lines: list[str] | None = None) -> None:
+            self.status_code = status
+            self._body = body
+            self._lines = lines or []
+
+        def read(self) -> bytes:
+            return self._body
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                req = httpx.Request("POST", "http://127.0.0.1:9999/v1/chat/completions")
+                raise httpx.HTTPStatusError("err", request=req, response=httpx.Response(self.status_code, request=req))
+
+        def iter_lines(self):
+            yield from self._lines
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            pass
+
+        @contextlib.contextmanager
+        def stream(self, method: str, url: str, headers=None, json=None):
+            mt = int((json or {}).get("max_tokens") or 0)
+            seen_max_tokens.append(mt)
+            if mt > 2048:
+                yield _FakeResp(400, b'{"error":{"message":"prompt + max_tokens exceeds max_context 32768"}}')
+            else:
+                yield _FakeResp(
+                    200,
+                    lines=[
+                        'data: {"choices":[{"delta":{"content":"OK_CLAMPED"},"finish_reason":"stop"}],"usage":{"prompt_tokens":29000,"completion_tokens":12}}',
+                        "data: [DONE]",
+                    ],
+                )
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    res = call_model(
+        runtime=BenchRuntimeHandle(kind="local", endpoint="http://127.0.0.1:9999", served_model="prism-local", ctx_size=32768),
+        messages=[{"role": "user", "content": "big prompt"}],
+        max_tokens=6144,
+    )
+    assert seen_max_tokens == [6144, 2048]
+    assert res["content"] == "OK_CLAMPED"
+    assert res["prompt_tokens"] == 29000
+
+
+
 
 
 

@@ -311,3 +311,29 @@ def test_basalt_header_vision_detection_and_strata_nemochonk_info(tmp_path: Path
 
     (strata_root / "nemochonk-assets" / "NemoChonk-Nano-95B-A7B-Vision.strata").write_bytes(b"VIS")
     assert _nemochonk_strata_info(model) == (True, True)
+
+
+def test_strata_dynamic_discovery_orders_semver_and_shares_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    from prism_core.catalog import _discover_strata_roots, _nemochonk_strata_info
+    import prism_core.catalog as cat_mod
+
+    for name in ("Strata-0.2.9", "Strata-0.2.44", "Strata-0.2.45", "Strata", "Basalt-RTX40"):
+        (tmp_path / name).mkdir()
+    ordered = _discover_strata_roots(tmp_path)
+    assert [p.name for p in ordered] == ["Strata-0.2.45", "Strata-0.2.44", "Strata-0.2.9", "Strata"]
+
+    # Put engine+control in 0.2.45, vision asset only in sibling 0.2.44
+    exe = "strata-nemochonk.exe" if os.name == "nt" else "strata-nemochonk"
+    (tmp_path / "Strata-0.2.45" / "control-0.1.97" / "serve").mkdir(parents=True)
+    (tmp_path / "Strata-0.2.45" / "control-0.1.97" / "serve" / "server.py").write_text("", encoding="utf-8")
+    (tmp_path / "Strata-0.2.45" / "nemochonk-0.1.97").mkdir(parents=True)
+    (tmp_path / "Strata-0.2.45" / "nemochonk-0.1.97" / exe).write_text("", encoding="utf-8")
+    (tmp_path / "Strata-0.2.44" / "nemochonk-assets").mkdir(parents=True)
+    (tmp_path / "Strata-0.2.44" / "nemochonk-assets" / "NemoChonk-Nano-95B-A7B-Vision.strata").write_bytes(b"VIS")
+
+    monkeypatch.delenv("PRISM_STRATA_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr(cat_mod, "_strata_nemochonk_roots", lambda: ordered)
+    model = tmp_path / "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XS.gguf"
+    model.write_bytes(b"GGUF")
+    assert _nemochonk_strata_info(model) == (True, True)

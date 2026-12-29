@@ -868,3 +868,6 @@ Read in this folder ||| Leggere in questa cartella
 Read and write in this folder ||| Leggere e scrivere in questa cartella
 No ||| No
 Confirm ||| Conferma
+Engine update available ||| Aggiornamento motore disponibile
+Engine updates available ||| Aggiornamenti motori disponibili
+Open release page for {name} ||| Apri pagina rilascio di {name}

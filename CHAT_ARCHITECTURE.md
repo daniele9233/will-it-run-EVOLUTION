@@ -1,13 +1,13 @@
 # Chat locale di Prism
 
-Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato al 28 dicembre 2026. Per il quadro completo vedi [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato al 29 dicembre 2026. Per il quadro completo vedi [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 | Componente | Responsabilità |
 | --- | --- |
-| React (`LocalChat.tsx`, `lib/chat.ts`) | Selezione del modello, conversazioni, allegati, invio e stop, testo in arrivo in diretta. |
-| Catalogo Rust (`chat/catalog.rs`) | Ricerca dei GGUF e dei pacchetti `.basalt` nella libreria e riconoscimento di visione (`mmproj`, header `BASALTMF`, `Vision.strata`), livelli e contesto massimo. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
-| Gestore Rust (`chat/runtime.rs`, `chat/window.rs`, `chat/mod.rs`) | Avvio su richiesta serializzato con `start_lock` e `LoadingGuard`, scelta della finestra e dell'accelerazione, controllo readiness JSON `/health`, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (protetto da `take_if(\|rt\| rt.ready)` per non interrompere mai un caricamento in corso). |
-| Runtime | `llama-server` (`b13494`), `Basalt-RTX40` (`v0.3.19`), `Strata 0.2.44` (`nemochonk-0.1.96`) o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
+| React (`LocalChat.tsx`, `lib/chat.ts`, `RuntimeUpdateNotice.tsx`) | Selezione del modello, conversazioni, allegati, invio e stop, testo in arrivo in diretta, avviso verde ogni 24 ore se un motore locale ha una nuova release. |
+| Catalogo Rust (`chat/catalog.rs`) | Ricerca dei GGUF e dei pacchetti `.basalt` nella libreria, riconoscimento di visione (`mmproj`, header `BASALTMF`, `Vision.strata`), `*.expert_count` per modelli MoE, somma degli shard multi-parte, discovery semantico automatico di `Strata*` con asset cross-version, livelli e contesto massimo. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
+| Gestore Rust (`chat/runtime.rs`, `chat/window.rs`, `chat/mod.rs`) | Avvio su richiesta serializzato con `start_lock` e `LoadingGuard`, scelta della finestra, di `--moe-cache-fit --cache-ram 0` sui MoE oversized e dell'accelerazione, `--fit-max-tokens` su Basalt-RTX40, controllo readiness JSON `/health`, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (protetto da `take_if(\|rt\| rt.ready)` per non interrompere mai un caricamento in corso). |
+| Runtime | `llama-server` (`b13799` CUDA 13.5 + Vulkan), `Basalt-RTX40`, `Strata` (rilevamento automatico versione più recente, es. `v0.2.45` / `0.1.97`) o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
 | Sidecar Python | Agente con strumenti, memoria automatica, mappa del codice, documenti, browser. |
 
 ## Due strade per una risposta
@@ -59,6 +59,7 @@ Un modello che ha bisogno di un altro motore si collega da **Runtime del modello
 
 - Finestra **Automatica** di partenza, oppure fissa da `8K` a `128K`. In automatico Prism non passa `--ctx-size`: `llama-server` (`--fit on`) prende la finestra più grande che lascia tutto il modello sulla scheda video, da 16K in su; oltre 128K Prism si ferma a 128K. La misura ottenuta si legge da `/props` e viene ricordata per ogni modello. KV-cache `q8_0`. Senza scheda video si usa 16K, con un server esterno al massimo 32K.
 - Con una finestra fissa il motore tiene la misura chiesta e, se non ci sta, sposta una parte del modello sul processore: la risposta rallenta. Un 27B su 16 GiB ha misurato nell'app 80–88 token al secondo in automatico (58K), 83 a 32K e 45 a 64K. Con la finestra automatica quasi piena (50.000 token, solo motore) ne scrive 52 al secondo.
+- **Cache dinamica MoE (`--moe-cache-fit --cache-ram 0`):** in modalità `GPU auto`, quando un modello MoE GGUF (`*.expert_count > 1`) supera la VRAM libera meno 2.048 MiB di margine (sommando tutti gli shard multi-parte), Prism attiva lo swapping dinamico degli expert in VRAM/RAM e azzera `--cache-ram` così la cache host pinned in RAM non viene erosa dagli 8 GiB di default di `llama-server` su PC da 32 GB RAM. Se un binario precedente non supporta il flag, Prism riprova automaticamente senza.
 - **MTP:** i modelli con `-mtp` nel nome partono con l'accelerazione incorporata. Prism la toglie, riavviando il motore una volta, se in automatico la finestra scende al minimo di 24K o se con una finestra fissa restano meno di 1.700 MiB liberi sulla scheda. Lo ricorda finché la scheda non ha almeno 1 GiB libero in più. Il motore non conta la memoria del draft DFlash, quindi Prism la mette da parte (`--fit-target`).
 - Risposte fino a 8192 token; 4096 con un server esterno.
 - Ordine fisso del prompt: istruzioni, memoria stabile del progetto, conversazione, e in coda ciò che cambia a ogni turno (allegati, ricordi ritrovati). Così il runtime riusa la parte già letta.

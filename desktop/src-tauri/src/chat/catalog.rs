@@ -28,6 +28,8 @@ pub struct Model {
     architecture: Option<String>,
     layers: Option<u32>,
     max_context: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expert_count: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -45,6 +47,7 @@ struct GgufMeta {
     architecture: Option<String>,
     layers: Option<u32>,
     max_context: Option<u32>,
+    expert_count: Option<u32>,
     needs_external: bool,
 }
 
@@ -135,6 +138,8 @@ fn read_gguf_meta(model: &Path) -> GgufMeta {
             meta.layers = num.and_then(|n| u32::try_from(n).ok());
         } else if key.ends_with(".context_length") {
             meta.max_context = num.and_then(|n| u32::try_from(n).ok());
+        } else if key.ends_with(".expert_count") {
+            meta.expert_count = num.and_then(|n| u32::try_from(n).ok());
         }
     }
     // Check fallback marker for strata-ple / auxiliary split even if KV parse stopped early.
@@ -306,7 +311,12 @@ pub fn detect_backends(app: &AppHandle) -> Vec<BackendInfo> {
     let strata_legacy_ok = cfg!(windows)
         && Path::new(r"D:\Models-Runtime\Qwen4-Strata-512K").is_dir()
         && Path::new(r"D:\Models\Qwen4-Strata-512K\Qwen4-35B-A3B-Compact.strata").is_file();
-    let strata_ok = find_nemochonk_strata_runtime().is_some() || strata_legacy_ok;
+    let strata_found = find_nemochonk_strata_runtime();
+    let strata_label = strata_found
+        .as_ref()
+        .map(|(root, _, ctrl, _)| strata_version_label(root, ctrl))
+        .unwrap_or_else(|| "Strata Engine".into());
+    let strata_ok = strata_found.is_some() || strata_legacy_ok;
     let basalt_ok = find_basalt_runtime().is_some();
     let qwen4_fast_ok = cfg!(windows)
         && Path::new(r"D:\Models\qwen4_fast\src\qwen4_fast_iq.exe").is_file()
@@ -325,7 +335,7 @@ pub fn detect_backends(app: &AppHandle) -> Vec<BackendInfo> {
         },
         BackendInfo {
             id: "strata".into(),
-            label: "Strata Engine 0.2.44".into(),
+            label: strata_label,
             available: strata_ok,
             default_url: "http://127.0.0.1:8080/v1".into(),
             formats: vec!["strata".into(), "gguf".into()],
@@ -671,6 +681,22 @@ pub enum LocalEngine {
     },
 }
 
+fn version_sort_key(name: &str) -> (Vec<u64>, String) {
+    let mut nums = Vec::new();
+    let mut cur: Option<u64> = None;
+    for ch in name.chars() {
+        if let Some(d) = ch.to_digit(10) {
+            cur = Some(cur.unwrap_or(0).saturating_mul(10).saturating_add(u64::from(d)));
+        } else if let Some(n) = cur.take() {
+            nums.push(n);
+        }
+    }
+    if let Some(n) = cur {
+        nums.push(n);
+    }
+    (nums, name.to_ascii_lowercase())
+}
+
 fn pick_latest_dir(parent: &Path, prefix: &str, check: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(parent).ok()?.flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -680,7 +706,10 @@ fn pick_latest_dir(parent: &Path, prefix: &str, check: impl Fn(&Path) -> bool) -
                 .is_some_and(|n| n.starts_with(prefix)) && check(p)
         })
         .collect();
-    dirs.sort();
+    dirs.sort_by_key(|p| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        version_sort_key(name)
+    });
     dirs.pop()
 }
 
@@ -835,32 +864,131 @@ fn find_qwen4_fast_bundle(ngram_gguf: &Path) -> Option<LocalEngine> {
     })
 }
 
+fn discover_strata_roots_in(parent: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(parent) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| {
+                    let low = n.to_ascii_lowercase();
+                    low == "strata" || low.starts_with("strata-")
+                })
+        })
+        .collect();
+    dirs.sort_by(|a, b| {
+        let ka = version_sort_key(a.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+        let kb = version_sort_key(b.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+        kb.cmp(&ka)
+    });
+    dirs
+}
+
 fn strata_nemochonk_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
     if let Some(p) = env::var_os("PRISM_STRATA_RUNTIME_DIR").map(PathBuf::from) {
-        roots.push(p);
+        return vec![p];
     }
-    if cfg!(windows) {
-        roots.push(PathBuf::from(r"D:\Models-Runtime\Strata-0.2.44"));
-        roots.push(PathBuf::from(r"D:\Models-Runtime\Strata"));
+    let mut roots = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !roots.iter().any(|existing: &PathBuf| existing == &path) {
+            roots.push(path);
+        }
+    };
+    #[cfg(windows)]
+    {
+        for base in [PathBuf::from(r"D:\Models-Runtime"), PathBuf::from(r"C:\Models-Runtime")] {
+            for dir in discover_strata_roots_in(&base) {
+                push_unique(dir);
+            }
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            for dir in discover_strata_roots_in(&local) {
+                push_unique(dir);
+            }
+            push_unique(local.join("Strata"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+            for base in [
+                home.join("Models-Runtime"),
+                home.join(".local").join("share"),
+                home.join("Library").join("Application Support"),
+            ] {
+                for dir in discover_strata_roots_in(&base) {
+                    push_unique(dir);
+                }
+            }
+        }
     }
     roots
 }
 
-fn find_nemochonk_strata_runtime() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+fn strata_version_label(runtime_root: &Path, control_dir: &Path) -> String {
+    if let Some(name) = runtime_root.file_name().and_then(|n| n.to_str()) {
+        if let Some(ver) = name
+            .strip_prefix("Strata-")
+            .or_else(|| name.strip_prefix("strata-"))
+            .map(|s| s.trim_start_matches('v').trim())
+            .filter(|s| !s.is_empty() && s.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        {
+            return format!("Strata Engine {ver}");
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(control_dir.join("VERSION")) {
+        let ver = raw.trim().trim_start_matches('v');
+        if !ver.is_empty() {
+            return format!("Strata Engine {ver}");
+        }
+    }
+    "Strata Engine".into()
+}
+
+fn find_nemochonk_strata_runtime_in(roots: &[PathBuf]) -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
     let py_rel = if cfg!(windows) { Path::new("python").join("python.exe") } else { Path::new("python").join("bin").join("python3") };
     let exe_name = if cfg!(windows) { "strata-nemochonk.exe" } else { "strata-nemochonk" };
-    for root in strata_nemochonk_roots() {
+    for root in roots {
         if !root.is_dir() { continue; }
-        let Some(control_dir) = pick_latest_dir(&root, "control-", |d| {
+        let Some(control_dir) = pick_latest_dir(root, "control-", |d| {
             d.join(&py_rel).is_file() && d.join("serve").join("server.py").is_file()
         }) else { continue };
-        let Some(engine_dir) = pick_latest_dir(&root, "nemochonk-", |d| {
+        let Some(engine_dir) = pick_latest_dir(root, "nemochonk-", |d| {
             d.join(exe_name).is_file()
         }) else { continue };
-        return Some((root, control_dir.join(&py_rel), control_dir, engine_dir.join(exe_name)));
+        return Some((root.clone(), control_dir.join(&py_rel), control_dir, engine_dir.join(exe_name)));
     }
     None
+}
+
+fn find_nemochonk_strata_runtime() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    let roots = strata_nemochonk_roots();
+    find_nemochonk_strata_runtime_in(&roots)
+}
+
+fn nemochonk_asset_roots(model: &Path, runtime_root: &Path, all_roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !dirs.iter().any(|existing: &PathBuf| existing == &path) {
+            dirs.push(path);
+        }
+    };
+    if let Some(parent) = model.parent() {
+        push_unique(parent.to_path_buf());
+    }
+    push_unique(runtime_root.join("nemochonk-assets"));
+    push_unique(runtime_root.to_path_buf());
+    if let Some(parent) = runtime_root.parent() {
+        push_unique(parent.join("nemochonk-assets"));
+    }
+    for root in all_roots {
+        push_unique(root.join("nemochonk-assets"));
+        push_unique(root.clone());
+    }
+    dirs
 }
 
 fn nemochonk_served_model_id(fname_low: &str) -> String {
@@ -886,27 +1014,21 @@ fn find_nemochonk_strata_bundle(model: &Path) -> Option<LocalEngine> {
     if !ext.eq_ignore_ascii_case("gguf") && !ext.eq_ignore_ascii_case("strata") {
         return None;
     }
-    let (runtime_root, python, control_dir, engine_exe) = find_nemochonk_strata_runtime()?;
-    let tok_candidates = [
-        model.parent().map(|p| p.join("tokenizer")),
-        Some(runtime_root.join("nemochonk-assets").join("tokenizer")),
-        Some(runtime_root.join("tokenizer")),
-    ];
-    let tokenizer_dir = tok_candidates.into_iter().flatten().find(|d| {
-        d.join("tekken.json").is_file() && d.join("tokenizer.json").is_file()
-    })?;
-    let dmtp_candidates = [
-        model.parent().map(|p| p.join("NemoChonk-Nano-95B-A7B-DMTP5.strata")),
-        Some(runtime_root.join("nemochonk-assets").join("NemoChonk-Nano-95B-A7B-DMTP5.strata")),
-        Some(runtime_root.join("NemoChonk-Nano-95B-A7B-DMTP5.strata")),
-    ];
-    let dmtp5_pack = dmtp_candidates.into_iter().flatten().find(|p| p.is_file());
-    let vision_candidates = [
-        model.parent().map(|p| p.join("NemoChonk-Nano-95B-A7B-Vision.strata")),
-        Some(runtime_root.join("nemochonk-assets").join("NemoChonk-Nano-95B-A7B-Vision.strata")),
-        Some(runtime_root.join("NemoChonk-Nano-95B-A7B-Vision.strata")),
-    ];
-    let vision_pack = vision_candidates.into_iter().flatten().find(|p| p.is_file());
+    let all_roots = strata_nemochonk_roots();
+    let (runtime_root, python, control_dir, engine_exe) = find_nemochonk_strata_runtime_in(&all_roots)?;
+    let asset_dirs = nemochonk_asset_roots(model, &runtime_root, &all_roots);
+    let tokenizer_dir = asset_dirs
+        .iter()
+        .map(|d| d.join("tokenizer"))
+        .find(|d| d.join("tekken.json").is_file() && d.join("tokenizer.json").is_file())?;
+    let dmtp5_pack = asset_dirs
+        .iter()
+        .map(|d| d.join("NemoChonk-Nano-95B-A7B-DMTP5.strata"))
+        .find(|p| p.is_file());
+    let vision_pack = asset_dirs
+        .iter()
+        .map(|d| d.join("NemoChonk-Nano-95B-A7B-Vision.strata"))
+        .find(|p| p.is_file());
     Some(LocalEngine::NemoChonkStrata {
         python,
         control_dir,
@@ -1048,6 +1170,45 @@ pub fn resolve_engine(model: &Path) -> Option<LocalEngine> {
     None
 }
 
+pub fn is_moe_gguf(model: &Path) -> bool {
+    model.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+        && read_gguf_meta(model).expert_count.is_some_and(|n| n > 1)
+}
+
+/// Total weight bytes for single-file and split (`-00001-of-NNNNN.gguf`) GGUF models.
+pub fn total_model_bytes(model: &Path) -> Option<u64> {
+    let first = fs::metadata(model).ok()?.len();
+    let stem = model.file_stem()?.to_str()?;
+    let ext = model.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("gguf") {
+        return Some(first);
+    }
+    let Some((head, total_str)) = stem.rsplit_once("-of-") else {
+        return Some(first);
+    };
+    if total_str.len() != 5 || !total_str.bytes().all(|c| c.is_ascii_digit()) {
+        return Some(first);
+    }
+    let Some(prefix) = head.strip_suffix("-00001") else {
+        return Some(first);
+    };
+    let Ok(total_parts) = total_str.parse::<u32>() else {
+        return Some(first);
+    };
+    if !(2..=64).contains(&total_parts) {
+        return Some(first);
+    }
+    let parent = model.parent()?;
+    let mut sum = first;
+    for part in 2..=total_parts {
+        let shard = parent.join(format!("{prefix}-{part:05}-of-{total_str}.{ext}"));
+        if let Ok(info) = fs::metadata(&shard) {
+            sum = sum.saturating_add(info.len());
+        }
+    }
+    Some(sum)
+}
+
 pub fn needs_external(model: &Path) -> bool {
     resolve_engine(model).is_none()
 }
@@ -1184,7 +1345,7 @@ fn scan_library(root: &Path) -> Result<Vec<Model>, String> {
                         models.push(Model {
                             id: id.into(), name: name.into(), size: info.len(), vision: has_vision,
                             projector_size: extra_proj_size, needs_external: needs_ext, format, recommended_backend,
-                            architecture, layers, max_context,
+                            architecture, layers, max_context, expert_count: meta.expert_count,
                         });
                     }
                 }
@@ -1205,7 +1366,7 @@ fn scan_library(root: &Path) -> Result<Vec<Model>, String> {
                     models.push(Model {
                         id: id.into(), name: name.into(), size: safetensors_size, vision: false,
                         projector_size: 0, needs_external: true, format, recommended_backend,
-                        architecture: None, layers: None, max_context: None,
+                        architecture: None, layers: None, max_context: None, expert_count: None,
                     });
                 }
             }
@@ -1350,6 +1511,102 @@ mod tests {
 
         fs::create_dir_all(&shared).unwrap();
         assert_eq!(library_folder(&shared, roaming, local), shared);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn write_test_gguf(path: &Path, arch: &str, expert_count: Option<u32>) {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"GGUF");
+        buf.extend_from_slice(&3u32.to_le_bytes()); // version
+        buf.extend_from_slice(&0u64.to_le_bytes()); // tensors
+        let n_kv: u64 = if expert_count.is_some() { 2 } else { 1 };
+        buf.extend_from_slice(&n_kv.to_le_bytes());
+        let push_str = |b: &mut Vec<u8>, s: &str| {
+            b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+        push_str(&mut buf, "general.architecture");
+        buf.extend_from_slice(&8u32.to_le_bytes()); // string
+        push_str(&mut buf, arch);
+        if let Some(n) = expert_count {
+            push_str(&mut buf, &format!("{arch}.expert_count"));
+            buf.extend_from_slice(&4u32.to_le_bytes()); // u32
+            buf.extend_from_slice(&n.to_le_bytes());
+        }
+        fs::write(path, &buf).unwrap();
+    }
+
+    #[test]
+    fn gguf_metadata_distinguishes_moe_from_dense_models() {
+        let root = env::temp_dir().join(format!("prism-moe-test-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let moe = root.join("NemoChonk-95B.gguf");
+        let dense = root.join("Qwen3.8-27B.gguf");
+        let single = root.join("SingleExpert.gguf");
+        write_test_gguf(&moe, "nemochonk", Some(512));
+        write_test_gguf(&dense, "qwen35", None);
+        write_test_gguf(&single, "dense", Some(1));
+        assert!(is_moe_gguf(&moe));
+        assert!(!is_moe_gguf(&dense));
+        assert!(!is_moe_gguf(&single));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn total_model_bytes_sums_split_gguf_shards() {
+        let root = env::temp_dir().join(format!("prism-shards-test-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let s1 = root.join("NemoChonk-MXFP4-00001-of-00002.gguf");
+        let s2 = root.join("NemoChonk-MXFP4-00002-of-00002.gguf");
+        fs::write(&s1, vec![0u8; 1024]).unwrap();
+        fs::write(&s2, vec![0u8; 2048]).unwrap();
+        assert_eq!(total_model_bytes(&s1), Some(3072));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strata_discovery_picks_highest_semantic_version_and_shares_assets() {
+        let root = env::temp_dir().join(format!("prism-strata-disc-{}", uuid::Uuid::new_v4().simple()));
+        let py_rel = if cfg!(windows) { Path::new("python").join("python.exe") } else { Path::new("python").join("bin").join("python3") };
+        let exe_name = if cfg!(windows) { "strata-nemochonk.exe" } else { "strata-nemochonk" };
+
+        let v44 = root.join("Strata-0.2.44");
+        let v45 = root.join("Strata-0.2.45");
+        let v9 = root.join("Strata-0.2.9");
+        let unrelated = root.join("Basalt-RTX40");
+        for dir in [&v44, &v45, &v9, &unrelated] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // Populate control + engine in v44 (0.1.96) and v45 (0.1.97 and 0.1.100)
+        for (base, ctrl, eng) in [(&v44, "control-0.1.96", "nemochonk-0.1.96"), (&v45, "control-0.1.97", "nemochonk-0.1.97"), (&v45, "control-0.1.100", "nemochonk-0.1.100")] {
+            let py = base.join(ctrl).join(&py_rel);
+            fs::create_dir_all(py.parent().unwrap()).unwrap();
+            fs::write(&py, b"").unwrap();
+            let srv = base.join(ctrl).join("serve").join("server.py");
+            fs::create_dir_all(srv.parent().unwrap()).unwrap();
+            fs::write(&srv, b"").unwrap();
+            let exe = base.join(eng).join(exe_name);
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(&exe, b"").unwrap();
+        }
+        // Put nemochonk-assets ONLY in older v44 to confirm cross-version reuse
+        let tok_dir = v44.join("nemochonk-assets").join("tokenizer");
+        fs::create_dir_all(&tok_dir).unwrap();
+        fs::write(tok_dir.join("tekken.json"), b"{}").unwrap();
+        fs::write(tok_dir.join("tokenizer.json"), b"{}").unwrap();
+        fs::write(v44.join("nemochonk-assets").join("NemoChonk-Nano-95B-A7B-Vision.strata"), b"v").unwrap();
+
+        let roots = discover_strata_roots_in(&root);
+        assert_eq!(roots, vec![v45.clone(), v44.clone(), v9.clone()]);
+        let (picked_root, _, picked_ctrl, picked_exe) = find_nemochonk_strata_runtime_in(&roots).unwrap();
+        assert_eq!(picked_root, v45);
+        assert_eq!(picked_ctrl.file_name().unwrap(), "control-0.1.100");
+        assert_eq!(picked_exe.parent().unwrap().file_name().unwrap(), "nemochonk-0.1.100");
+        assert_eq!(strata_version_label(&picked_root, &picked_ctrl), "Strata Engine 0.2.45");
+
+        let model = root.join("NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XS.gguf");
+        let asset_dirs = nemochonk_asset_roots(&model, &picked_root, &roots);
+        assert!(asset_dirs.iter().any(|d| d.join("NemoChonk-Nano-95B-A7B-Vision.strata").is_file()));
         let _ = fs::remove_dir_all(&root);
     }
 }

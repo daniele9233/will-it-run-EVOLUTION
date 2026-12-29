@@ -40,6 +40,7 @@ from .gateway import SmartVramGateway
 from .hardware import HardwareService
 from .mcp_client import McpHub, parse_source
 from .paths import core_db_path, default_models_dir
+from .runtime_updates import check_runtime_updates
 from .workspace_skills import discover_workspace_skills, import_github_skills
 from .tools import ApprovalManager, Decision, classify_tool, execute_workspace_tool, get_openai_tool_schemas
 
@@ -520,6 +521,11 @@ def attach_core_routes(app: FastAPI, verify_auth: Any, memory_pool: Any, *, db_p
         if found is None:
             return {"available": False}
         return {"available": True, "paths": {k: str(v) for k, v in found.items()}}
+
+    @router.get("/v1/runtimes/updates")
+    async def runtimes_updates(force: bool = False) -> dict[str, Any]:
+        res = await run_in_threadpool(check_runtime_updates, force=force)
+        return res.model_dump()
 
     # --- 3. Safe Download Manager with Disk-Safety Gate ---
     @router.get("/v1/downloads")
