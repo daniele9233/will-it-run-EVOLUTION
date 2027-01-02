@@ -13,7 +13,7 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
    - Nessun accesso diretto al filesystem, ai token del sidecar o ai processi locali: ogni operazione privilegiata passa tramite `invoke()` verso Rust/Tauri.
    - Supporta sia la modalità desktop nativa (`nativeChat === true`) sia la preview statica sandboxed.
 2. **Livello Host Nativo (`desktop/src-tauri/src/`) — Rust + Tauri 2**
-   - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server b13799` con MoE Cache dinamica, `Basalt-RTX40` con `--fit-max-tokens`, `Strata` con discovery semantico automatico, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
+   - Gestisce il ciclo di vita completo dei runtime di inferenza locali (`llama-server` con MoE Cache dinamica, `Basalt-RTX40` con `--fit-max-tokens`, `Strata` con discovery semantico automatico, `qwen4_fast`), con chiusura pulita dell'intero albero processi all'uscita (`RunEvent::Exit`), al cambio modello e allo `Scarica VRAM`.
    - Avvia e supervisiona il sidecar Python su porta effimera `127.0.0.1` serializzato tramite `start_lock` async (prevenzione cold-start race su chiamate parallele) generando un **Bearer Token casuale per avvio** tenuto solo in memoria Rust e passando `PRISM_ACTIVE_LLAMA_SERVER` al sidecar per la rilevazione della build attiva.
    - Espone **41 comandi IPC** (chat streaming SSE + `top_logprobs`, catalogo draft, estrazione allegati universali, Computer Use 2.0 `computer_execute`/`computer_list_windows`/`computer_cursor_pos`, generatore PDF 1.4 nativo, GitHub CLI, Blender MCP, proxy autenticato `core_request`, streaming binario `core_binary`, `app_take_bench_autorun` e bridge `memory_*`).
 3. **Livello Sidecar Unico (`memory_engine/server.py` + `prism_core/routes.py`) — Python FastAPI + SQLite WAL**
@@ -22,12 +22,14 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 
 ---
 
-## Percorsi in lavorazione (dopo la v0.9.3, non ancora in un installer)
+## Percorsi in lavorazione (dopo la v0.9.3, non ancora pubblicati)
 
 | Flusso | Componenti |
 | --- | --- |
 | Errori dopo ogni modifica dell'agente | `prism_core/project_check.py` (misura, confronto, messaggi), `agent.py` (`_run_one_tool`, `_check_project`, `_tell_mistakes`, `_left_to_do`), `agent_runs.py` (`checks`, salvato con la richiesta), `tools.py` (`run_to_end`), `lib/activity.ts` (riga di attività). |
 | Lettura di un file a pezzi | `tools.py` (`read_file`): dove comincia se ci sono sia `line` sia `offset`, e dove il file finisce. |
+| Immagini di NemoChonk sulla scheda grafica | `chat/runtime.rs` (`nemochonk_config`, `vision_borrows_the_card`), `chat/catalog.rs` (`version_numbers`). |
+| Avviso aggiornamenti solo con i file pronti | `prism_core/runtime_updates.py` (`_llama_files_ready`). |
 
 ### Controllo degli errori dopo ogni modifica
 
@@ -89,12 +91,34 @@ La riga senza controllo è di prima della correzione di `read_file`, che aiuta a
 
 Test: `prism_core/tests/test_project_check.py` (29, due con `tsc` e `cargo` veri se ci sono) e, per `read_file`, `test_agent_tools_and_reasoning.py`.
 
+### Immagini di NemoChonk sulla scheda grafica
+
+Strata legge le immagini con un pacchetto a parte (`NemoChonk-Nano-95B-A7B-Vision.strata`). Fino alla v0.9.3 Prism chiedeva sempre di farlo sul processore, perché sulla scheda quel pacchetto toglieva memoria al modello. Dall'engine `0.1.99` Strata prende in prestito la memoria solo mentre legge l'immagine, poi la restituisce.
+
+- **Chi decide.** `vision_borrows_the_card()` legge la versione in `engine-component.json`, accanto all'eseguibile. Dalla `0.1.99` in su Prism scrive `nemochonk_vision_device: "gpu"` nella configurazione; con una versione più vecchia, o se il file manca o non si legge, resta `"cpu"`.
+- **Se la memoria video non basta** passa al processore il motore stesso, non Prism. Nelle prove non è mai servito: con 4,6 GB già occupati da un altro programma l'immagine è stata letta sulla scheda, con un picco di 15.918 MiB su 16.376.
+- **Misure** (`IQ2_XS`, finestra 32K, RTX 4080 SUPER): prima parola della risposta dopo 3-4 secondi invece di 22-29. Quattro immagini difficili lette senza errori nei due modi, in 31 secondi invece di 154.
+
+Test: `nemochonk_reads_pictures_on_the_card_only_where_the_engine_lends_the_memory` in `chat/runtime.rs`.
+
+### Aggiornare un motore a mano
+
+Prism avvisa e basta: non scarica e non sostituisce motori. Le cartelle che riconosce su Windows:
+
+| Motore | Dove | Che cosa serve |
+| --- | --- | --- |
+| Strata | `D:\Models-Runtime\Strata-<versione>\` (anche `C:\Models-Runtime` e `%LOCALAPPDATA%`) | `control-<engine>\` e `nemochonk-<engine>\`, dagli archivi ufficiali `strata-control-…` e `strata-nemochonk-…-cuda13`. I pacchetti condivisi (`nemochonk-assets`) possono restare nella cartella di una versione precedente, che in quel caso **non va cancellata**. |
+| Basalt-RTX40 | `D:\Models-Runtime\Basalt-RTX40\basalt-rtx40-v<versione>-windows-x64\` | L'archivio ufficiale così com'è. Usa il Python di Strata se non ha il suo. |
+| `llama-server` | Dentro l'installer: `installer/build_windows.py --runtime <cartella> --vulkan <cartella>` | Le due cartelle devono essere della stessa build; in quella CUDA servono anche `cudart64_13.dll`, `cublas64_13.dll` e `cublasLt64_13.dll`. |
+
+Strata e Basalt vengono scelti dalla versione più alta: la nuova vale dal caricamento successivo, e per tornare indietro basta spostare la sua cartella. `PRISM_STRATA_RUNTIME_DIR`, `PRISM_BASALT_RUNTIME_DIR` e `PRISM_LLAMA_SERVER` indicano un percorso preciso.
+
 ## Percorsi aggiunti nella v0.9.3
 
 | Flusso | Componenti |
 | --- | --- |
 | Cache dinamica expert MoE (`--moe-cache-fit --cache-ram 0`) & `llama.cpp b13799` | `chat/catalog.rs` (`*.expert_count`, `is_moe_gguf`, `total_model_bytes` multi-shard), `chat/window.rs` (`use_moe_cache_fit`, `engine_args`), `chat/runtime.rs` (`moe_cache_fit`, pill `MoE Cache`), `chat/mod.rs` (fallback `without_moe_cache`), `lib/chat.ts`. Attivato in `GPU auto` per MoE GGUF oltre la VRAM libera (`-2048 MiB`), evitando l'erosione della cache RAM host su PC da 32 GB. |
-| Discovery semantico Strata & asset cross-version (`Strata v0.2.45`) | `chat/catalog.rs` (`version_sort_key`, `discover_strata_roots_in`, `nemochonk_asset_roots`, `strata_version_label`), `prism_core/catalog.py` (`_version_sort_key`, `_discover_strata_roots`, `_strata_nemochonk_roots`). Rileva automaticamente la versione più recente in `Strata*` (con `PRISM_STRATA_RUNTIME_DIR` override esclusivo) e condivide `nemochonk-assets` tra versioni. |
+| Discovery semantico Strata & asset cross-version (`Strata v0.2.45`) | `chat/catalog.rs` (`version_numbers`, `version_sort_key`, `discover_strata_roots_in`, `nemochonk_asset_roots`, `strata_version_label`), `prism_core/catalog.py` (`_version_sort_key`, `_discover_strata_roots`, `_strata_nemochonk_roots`). Rileva automaticamente la versione più recente in `Strata*` (con `PRISM_STRATA_RUNTIME_DIR` override esclusivo) e condivide `nemochonk-assets` tra versioni. Ultima provata: `v0.2.49` / `0.1.101`. |
 | Fix overflow HTTP 400 Basalt-RTX40 | `chat/runtime.rs` (`Runtime::basalt_server_args` con `--fit-max-tokens`) e `prism_core/bench_suite/runners.py` (retry difensivo con clamp di `max_tokens` su HTTP 400 di context-overflow). |
 | Controllo aggiornamenti motori 24h (sola lettura) | `prism_core/runtime_updates.py` (`check_runtime_updates`, cache 24h `runtime_updates_cache.json`, GitHub Releases di `ggml-org/llama.cpp`, `Niko1221/Strata`, `FahadAlAlawi/Basalt-RTX40` / `jesdga95/basalt`), `prism_core/routes.py` (`GET /v1/runtimes/updates`), `memory.rs` (`PRISM_ACTIVE_LLAMA_SERVER`), `lib/core.ts` (`getRuntimeUpdates`), `RuntimeUpdateNotice.tsx`, `App.tsx`, `styles.css`. Avviso verde statico (0 RAF) solo se un motore installato ha una nuova release. |
 | Hardening API Frontiera & Benchmark v3.0 | `prism_core/cloud.py` (4 flagship #1, SSE con wall-clock deadline sul primo token), `prism_core/bench_suite/runners.py` (budget thinking `65K`, parser/harness audit), `scoring.py` (bootstrap stratificato IC 95%). |
@@ -114,7 +138,7 @@ Test: `prism_core/tests/test_project_check.py` (29, due con `tsc` e `cargo` veri
 | Flusso | Componenti |
 | --- | --- |
 | Basalt-RTX40 (`.basalt`) + Visione dinamica | `chat/catalog.rs` (`find_basalt_runtime`, `basalt_has_vision`, `basalt_prefers_ram_ple`), `chat/runtime.rs` (`spawn_basalt`), `prism_core/catalog.py` (`_basalt_has_vision`), `desktop/src/lib/chat.ts` (`managedEngine` con `"basalt"`). Rileva la sezione `vision/*` nell'header `BASALTMF`, attiva `--vision dynamic` e `--kv int8`, sceglie automaticamente `--ple-io direct` su NVMe e `--ple-io ram --resident-experts` su dischi secondari. |
-| Strata Engine 0.2.44 (`nemochonk-0.1.96`) + DMTP-5 + Visione CPU | `chat/catalog.rs` (`find_nemochonk_strata_bundle`), `chat/runtime.rs` (`spawn_strata_nemochonk`), `prism_core/catalog.py` (`_nemochonk_strata_info`). Avvia NemoChonk-Nano-95B a 64K con `DMTP-5` e `Vision.strata` su CPU (`nemochonk_vision_device: "cpu"`), 0 MB VRAM extra. |
+| Strata Engine 0.2.44 (`nemochonk-0.1.96`) + DMTP-5 + Visione CPU | `chat/catalog.rs` (`find_nemochonk_strata_bundle`), `chat/runtime.rs` (`spawn_strata_nemochonk`), `prism_core/catalog.py` (`_nemochonk_strata_info`). Avvia NemoChonk-Nano-95B a 64K con `DMTP-5` e `Vision.strata` su CPU (`nemochonk_vision_device: "cpu"`), 0 MB VRAM extra. *In lavorazione:* immagini sulla scheda con gli engine dalla `0.1.99`, [vedi sopra](#immagini-di-nemochonk-sulla-scheda-grafica). |
 | Readiness JSON-aware & `supports_vision` | `chat/mod.rs` (controllo JSON `/health` su `status`/`loaded`, `vision_capable` su `Runtime`) e `chat/catalog.rs` (`supports_vision`). |
 | Catalogo Muse Glimmer Ora & Intro Boot | `prism_core/catalog.py` (`oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF`), `desktop/src/components/Boot.tsx` (wordmark 2 righe `"LUNGA VITA AGLI AUDACI / RIBELLI E SOGNATORI"`, `STEP_DUR = 0.11`). |
 
@@ -227,8 +251,8 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 ### Runtime Gestiti Nativamente (Zero LM Studio)
 - **Catalogo locale (`desktop/src-tauri/src/chat/catalog.rs`):** scansiona ricorsivamente la libreria modelli (escludendo proiettori `mmproj`, draft model e shard successivi al primo), rileva automaticamente supporto visione, architettura, numero di layer e runtime ottimale.
 - **Runtime diretti supportati:**
-  - `llama-server` (`llama.cpp b13799`) con `--fit on`, `--moe-cache-fit --cache-ram 0` automatico sui MoE oversized, KV-cache `q8_0`, finestra **Automatica** (scelta dal motore, fino a 128K) oppure `8K / 16K / 32K / 64K / 128K`, MTP quando conviene (`chat/window.rs`, dettagli in [`CHAT_ARCHITECTURE.md`](../CHAT_ARCHITECTURE.md)) e supporto `top_logprobs` per guidare in diretta `Backbone 3D` e `Token Lab`.
-  - **Basalt-RTX40** (`.basalt` con `DFlash2`, `--fit-max-tokens`, `--vision dynamic`, `--kv int8`, `--ple-io direct|ram`), **Strata Engine** rilevato automaticamente alla versione semantica più recente (es. `v0.2.45` / `0.1.97`, `NemoChonk-Nano-95B` + `DMTP-5` + condivisione asset cross-version + Visione CPU e `Qwen4-35B-A3B-PLE`) e **`qwen4_fast` CUDA** (`Qwen4-35B-A3B-ngram`) avviati on-demand e terminati in modo pulito (`taskkill /F /T` su Windows) allo scaricamento.
+  - `llama-server` (`llama.cpp`: `b13799` nella v0.9.3, `b13909` in lavorazione) con `--fit on`, `--moe-cache-fit --cache-ram 0` automatico sui MoE oversized, KV-cache `q8_0`, finestra **Automatica** (scelta dal motore, fino a 128K) oppure `8K / 16K / 32K / 64K / 128K`, MTP quando conviene (`chat/window.rs`, dettagli in [`CHAT_ARCHITECTURE.md`](../CHAT_ARCHITECTURE.md)) e supporto `top_logprobs` per guidare in diretta `Backbone 3D` e `Token Lab`.
+  - **Basalt-RTX40** (`.basalt` con `DFlash2`, `--fit-max-tokens`, `--vision dynamic`, `--kv int8`, `--ple-io direct|ram`), **Strata Engine** rilevato automaticamente alla versione semantica più recente (provata fino a `v0.2.49` / `0.1.101`; `NemoChonk-Nano-95B` + `DMTP-5` + condivisione asset cross-version + Visione e `Qwen4-35B-A3B-PLE`) e **`qwen4_fast` CUDA** (`Qwen4-35B-A3B-ngram`) avviati on-demand e terminati in modo pulito (`taskkill /F /T` su Windows) allo scaricamento.
   - Connettore multi-backend opzionale per endpoint OpenAI-compatible locali (`MLX`, `vLLM`, `ExLlamaV2 / TabbyAPI`, `Ollama`).
 
 ### Anti-Spill VRAM & Apprendimento `VRAM(ctx)`
@@ -262,7 +286,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 | :--- | :--- | :--- |
 | **Directory dati** | `%LOCALAPPDATA%\com.kikkoderiso.prism` | `~/Library/Application Support/com.kikkoderiso.prism` |
 | **Telemetria GPU** | `nvidia-smi` + WMI/PDH spill probe | `system_profiler` / Unified Memory (`sysctl hw.memsize`) |
-| **Runtime Nativo** | `llama-server.exe` (`b13799` CUDA 13.5 / Vulkan), `Basalt-RTX40`, `Strata` (auto semver), `qwen4_fast` | `llama-server` (Metal), `MLX` |
+| **Runtime Nativo** | `llama-server.exe` (CUDA 13.5 / Vulkan), `Basalt-RTX40`, `Strata` (auto semver), `qwen4_fast` | `llama-server` (Metal), `MLX` |
 | **Key Vault Cloud** | Windows DPAPI (`CryptProtectData`) | macOS Keychain (`security` / `Security.framework`) |
 | **Shell Agent** | PowerShell | `zsh` |
 | **Reveal File** | `explorer.exe /select` | `open -R` |

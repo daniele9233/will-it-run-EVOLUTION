@@ -681,7 +681,7 @@ pub enum LocalEngine {
     },
 }
 
-fn version_sort_key(name: &str) -> (Vec<u64>, String) {
+pub(super) fn version_numbers(name: &str) -> Vec<u64> {
     let mut nums = Vec::new();
     let mut cur: Option<u64> = None;
     for ch in name.chars() {
@@ -691,10 +691,12 @@ fn version_sort_key(name: &str) -> (Vec<u64>, String) {
             nums.push(n);
         }
     }
-    if let Some(n) = cur {
-        nums.push(n);
-    }
-    (nums, name.to_ascii_lowercase())
+    nums.extend(cur);
+    nums
+}
+
+fn version_sort_key(name: &str) -> (Vec<u64>, String) {
+    (version_numbers(name), name.to_ascii_lowercase())
 }
 
 fn pick_latest_dir(parent: &Path, prefix: &str, check: impl Fn(&Path) -> bool) -> Option<PathBuf> {

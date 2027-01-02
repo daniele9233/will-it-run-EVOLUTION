@@ -1,7 +1,15 @@
 # Changelog
 
-## In lavorazione (non ancora in un installer)
+## In lavorazione (dopo la v0.9.3, non ancora pubblicato)
 
+Il numero di versione è ancora 0.9.3. Tutto ciò che segue è in un installer di prova locale del 2 gennaio 2027 (`release/installer/dopo-v0.9.3-motori/`, fuori dal repository); la release su GitHub non lo contiene.
+
+- **Motori aggiornati e provati contro i precedenti:** `Strata v0.2.49` (engine `0.1.101`), `Basalt-RTX40 v0.3.21`, `llama-server b13909`. Strata e Basalt stanno in `D:\Models-Runtime` e Prism usa da solo la versione più alta, anche quello già installato; `llama-server` invece viaggia dentro l'installer, quindi chi usa la v0.9.3 pubblicata ha ancora la `b13799`. `Strata-0.2.44` non va cancellata: contiene `nemochonk-assets`, usata anche dalle versioni nuove.
+- **NemoChonk legge le immagini sulla scheda grafica (`chat/runtime.rs`).** Dall'engine `0.1.99` Strata prende in prestito la memoria video per un'immagine e la restituisce; se non basta passa da solo al processore. Prism chiede `nemochonk_vision_device: "gpu"` a questi motori e lascia `"cpu"` a quelli più vecchi o che non dichiarano la versione (`vision_borrows_the_card()`, da `engine-component.json`).
+  - Misura (RTX 4080 SUPER 16 GB, 32 GB RAM, `NemoChonk-Nano-95B IQ2_XS`, finestra 32K): l'attesa della risposta a un'immagine passa da **22-29 secondi a 3-4**, anche con 4,6 GB di memoria video già occupati da altro. Quattro immagini difficili (24 numeri piccoli, 12 figure, un errore nel codice, un tavolo con tre gambe): risposte tutte giuste nei due modi, in **31 secondi invece di 154**. Con le immagini sulla scheda la velocità sul testo non cambia.
+- **Velocità degli altri motori:** `Basalt-RTX40 v0.3.21` legge circa il 19% più in fretta della `v0.3.19` (`Qwen4-35B-A3B Q3_K_XXS`, 8.023 token) e scrive alla pari; `llama-server b13909` è alla pari con la `b13799` su `Qwen3.8-27B` e `Muse-Glimmer` avviati come fa Prism (Muse nel modo usato con le immagini). Tabella completa in [`PRISM_HANDOFF.md`](PRISM_HANDOFF.md).
+- **Chiamate agli strumenti vincolate alla grammatica: nessun profilo aggiunto.** Basalt le vincola già di serie. Strata le offre solo con un componente a parte (`llguidance`), e il suo engine per NemoChonk non le supporta (`constrained_decoding: false` in `/v1/status`, anche nella `0.1.101`).
+- **L'avviso aggiornamenti aspetta i file (`prism_core/runtime_updates.py`).** `llama.cpp` pubblica una build prima di caricarne i file: la `b13909` è comparsa con 5 file, nessuno dei quali era il motore per Windows. Ora una build viene proposta solo quando ci sono i file per il sistema in uso (`_llama_files_ready`).
 - **Errori trovati subito dopo ogni modifica dell'agente (`prism_core/project_check.py`, `agent.py`).** Prima della prima modifica a un file TypeScript o Rust, Prism controlla il progetto con il suo stesso compilatore (`tsc --noEmit`, `cargo check --offline`) e ricorda gli errori che ci sono già. Quando il modello ha finito le modifiche di un giro, gli dice solo quelli **in più**, anche negli altri file. Spiega ogni errore una volta sola, poi ricorda soltanto dove sono quelli rimasti. Se il controllo dura più di 5 secondi lo fa una volta sola, prima della risposta. Se alla fine restano errori il lavoro torna indietro una volta; se restano ancora, la risposta lo dice.
   - Misura con `Qwen3.8-27B IQ3_S-mtp` su una copia dell'interfaccia di Prism: tre modifiche che toccano da 5 a 9 file, tre volte ciascuna. Con il controllo riescono **9 lavori su 9**, in media in **107 secondi**, 15 dei quali di controlli. La prima versione, che controllava dopo ogni singola modifica e ripeteva tutti gli errori, riusciva anch'essa 9 volte su 9 ma in 156 secondi; senza controllo i lavori riusciti erano 7 su 9. Uno dei due falliti è proprio ciò che il controllo segnala (una riga cambiata, 23 errori lasciati, tutti i test verdi e «Fatto» nella risposta); l'altro veniva da `read_file`, vedi sotto. Il giro senza controllo non è stato rifatto dopo la correzione di `read_file`.
   - Se il primo controllo dura più di 40 secondi si ferma, lo dice al modello e per quella richiesta non si ripete. Stop lo interrompe, e una modifica non ancora scritta non viene scritta.
@@ -11,7 +19,7 @@
 - **Interno:** `run_to_end` in `tools.py` esegue un comando fino alla fine, al limite di tempo o a **Ferma**, e serve sia agli strumenti sia al controllo. Gli errori già noti si salvano con la richiesta (`checks` in `agent_runs.py`), quindi il lavoro riprende anche dopo la chiusura di Prism.
 - **Documentazione:** funzionamento completo, casi particolari e misure in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#controllo-degli-errori-dopo-ogni-modifica); aggiornati `CHAT_ARCHITECTURE.md`, `docs/API_REFERENCE.md`, `README.md` e `PRISM_HANDOFF.md`.
 
-Verifiche: **1030 test Python**, **218 Vitest** e **52 Rust** superati; TypeScript ed ESLint senza errori.
+Verifiche: **1031 test Python**, **218 Vitest** e **53 Rust** superati; TypeScript ed ESLint senza errori.
 
 ## v0.9.3 · 29 dicembre 2026
 

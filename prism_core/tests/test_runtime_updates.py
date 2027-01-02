@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from memory_engine.server import create_app
@@ -78,6 +80,22 @@ def test_version_parsers_and_github_release_selection():
         "release_url": "https://example/v0.3.20",
         "published_at": "2026-12-28T05:33:01Z",
     }
+
+
+def test_a_llama_build_without_this_computers_files_is_not_offered_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+    def build(number: int, *files: str) -> dict[str, Any]:
+        names = ["cudart-llama-bin-win-cuda-13.5-x64.zip", *(f"llama-b{number}-bin-{name}" for name in files)]
+        return {"tag_name": f"b{number}", "html_url": f"https://example/b{number}", "assets": [{"name": name} for name in names]}
+
+    # GitHub shows a build as soon as it is tagged; its files arrive over the next hour.
+    releases = [
+        build(13909, "macos-arm64.tar.gz", "win-cpu-x64.zip"),
+        build(13908, "macos-arm64.tar.gz", "win-cpu-x64.zip", "win-cuda-13.5-x64.zip", "win-vulkan-x64.zip"),
+    ]
+    for system, offered in (("win32", "b13908"), ("darwin", "b13909")):
+        monkeypatch.setattr(sys, "platform", system)
+        found = ru._parse_github_releases("ggml-org/llama.cpp", releases, kind="llama_build")
+        assert found is not None and found["latest_version"] == offered
 
 
 def test_24h_throttle_local_upgrade_clearance_and_basalt_variant(tmp_path: Path, monkeypatch):

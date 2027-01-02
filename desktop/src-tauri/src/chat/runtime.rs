@@ -221,6 +221,17 @@ fn free_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// Strata's NemoChonk engine lends the card to a picture and takes it back since 0.1.99, and goes back to the
+/// processor by itself when there is no room. Before, the picture reader stayed on the card.
+fn vision_borrows_the_card(engine_exe: &Path) -> bool {
+    engine_exe
+        .parent()
+        .and_then(|dir| fs::read(dir.join("engine-component.json")).ok())
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|component| component["version"].as_str().map(|v| super::catalog::version_numbers(v) >= vec![0, 1, 99]))
+        .unwrap_or(false)
+}
+
 impl Runtime {
     /// llama-server ends an answer when its reader goes away, so the model can stay loaded. The other engines go on to the end.
     pub fn stops_when_nobody_listens(&self) -> bool {
@@ -474,9 +485,7 @@ impl Runtime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn spawn_strata_nemochonk(
-        model: PathBuf,
-        python: &Path,
+    fn nemochonk_config(
         control_dir: &Path,
         engine_exe: &Path,
         model_path: &Path,
@@ -484,12 +493,8 @@ impl Runtime {
         dmtp5_pack: Option<&Path>,
         vision_pack: Option<&Path>,
         served_model: &str,
-        ctx_size: u32,
-        from_autotune: bool,
-    ) -> Result<Self, String> {
-        let ctx = ctx_size.clamp(8192, 65_536);
-        let port = free_port()?;
-        let token = uuid::Uuid::new_v4().simple().to_string();
+        ctx: u32,
+    ) -> serde_json::Value {
         let mut cfg = serde_json::json!({
             "arch": "nemochonk",
             "backend": "cuda",
@@ -509,8 +514,29 @@ impl Runtime {
         }
         if let Some(vision) = vision_pack {
             cfg["nemochonk_vision"] = serde_json::json!(vision.to_string_lossy().to_string());
-            cfg["nemochonk_vision_device"] = serde_json::json!("cpu");
+            cfg["nemochonk_vision_device"] = serde_json::json!(if vision_borrows_the_card(engine_exe) { "gpu" } else { "cpu" });
         }
+        cfg
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_strata_nemochonk(
+        model: PathBuf,
+        python: &Path,
+        control_dir: &Path,
+        engine_exe: &Path,
+        model_path: &Path,
+        tokenizer_dir: &Path,
+        dmtp5_pack: Option<&Path>,
+        vision_pack: Option<&Path>,
+        served_model: &str,
+        ctx_size: u32,
+        from_autotune: bool,
+    ) -> Result<Self, String> {
+        let ctx = ctx_size.clamp(8192, 65_536);
+        let port = free_port()?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let cfg = Self::nemochonk_config(control_dir, engine_exe, model_path, tokenizer_dir, dmtp5_pack, vision_pack, served_model, ctx);
         let temp_cfg = std::env::temp_dir().join(format!(
             "prism-strata-ncx-{port}-{}.json",
             uuid::Uuid::new_v4().simple()
@@ -559,7 +585,7 @@ impl Runtime {
                 spec_type: if dmtp5_pack.is_some() { "draft-mtp".to_owned() } else { "none".to_owned() },
                 spec_draft_n_max: 5,
                 from_autotune,
-                vision_in_ram: vision_pack.is_some(),
+                vision_in_ram: vision_pack.is_some() && !vision_borrows_the_card(engine_exe),
                 moe_cache_fit: false,
             },
             actual_ctx: Some(ctx),
@@ -901,5 +927,30 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--max-context", "32768"]));
         assert!(args.windows(2).any(|w| w == ["--vision", "dynamic"]));
         assert!(!args.contains(&"--resident-experts".to_owned()));
+    }
+
+    #[test]
+    fn nemochonk_reads_pictures_on_the_card_only_where_the_engine_lends_the_memory() {
+        let root = std::env::temp_dir().join(format!("prism-ncx-{}", uuid::Uuid::new_v4().simple()));
+        let device = |engine: &str, component: Option<&str>| {
+            let dir = root.join(engine);
+            fs::create_dir_all(&dir).unwrap();
+            if let Some(text) = component {
+                fs::write(dir.join("engine-component.json"), text).unwrap();
+            }
+            let file = Path::new("file");
+            Runtime::nemochonk_config(&root, &dir.join("strata-nemochonk.exe"), file, file, None, Some(file), "m", 32_768)
+                ["nemochonk_vision_device"].as_str().unwrap().to_owned()
+        };
+        // Since 0.1.99 the engine borrows the memory for a picture and gives it back; before, it kept it.
+        assert_eq!(device("a", Some(r#"{"version": "0.1.101"}"#)), "gpu");
+        assert_eq!(device("b", Some(r#"{"version": "0.1.99"}"#)), "gpu");
+        assert_eq!(device("c", Some(r#"{"version": "0.1.97"}"#)), "cpu");
+        assert_eq!(device("d", Some("not json")), "cpu");
+        assert_eq!(device("nemochonk-0.1.101", None), "cpu", "an engine that does not say its version stays as it was");
+        let file = Path::new("file");
+        let plain = Runtime::nemochonk_config(&root, file, file, file, None, None, "m", 32_768);
+        assert!(plain.get("nemochonk_vision_device").is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 }

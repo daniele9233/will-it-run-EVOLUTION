@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -284,6 +285,16 @@ def detect_installed_basalt() -> tuple[bool, str | None, str, str]:
     return True, None, display_name, repo
 
 
+def _llama_files_ready(release: dict[str, Any]) -> bool:
+    """A build is tagged before its files are uploaded: without this computer's files it cannot be installed yet."""
+    assets = release.get("assets")
+    if not isinstance(assets, list):
+        return True
+    names = [str(asset.get("name") or "") for asset in assets if isinstance(asset, dict)]
+    wanted = {"win32": ("-bin-win-cuda-", "-bin-win-vulkan-"), "darwin": ("-bin-macos-",)}.get(sys.platform, ("-bin-ubuntu-",))
+    return all(any(name.startswith("llama-b") and part in name for name in names) for part in wanted)
+
+
 def _parse_github_releases(repo: str, payload: Any, *, kind: str) -> dict[str, str | None] | None:
     if not isinstance(payload, list):
         return None
@@ -300,7 +311,7 @@ def _parse_github_releases(repo: str, payload: Any, *, kind: str) -> dict[str, s
 
         if kind == "llama_build":
             m = _BUILD_TAG_RE.match(tag)
-            if not m:
+            if not m or not _llama_files_ready(rel):
                 continue
             build_num = int(m.group(1))
             if best_key is None or build_num > best_key:

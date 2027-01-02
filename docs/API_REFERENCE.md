@@ -62,7 +62,7 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`82` rotte), [`pr
 | `GET` | `/v1/models/search` | Ricerca live modelli GGUF su Hugging Face con filtro architettura/quantizzazione |
 | `GET` | `/v1/models/files` | Lista file `.gguf` scaricabili di un repository Hugging Face con dimensioni e stime |
 | `GET` | `/v1/models/qwen4_fast` | Rileva disponibilità e percorso del runtime locale `qwen4_fast` |
-| `GET` | `/v1/runtimes/updates` | Controllo in sola lettura (cache 24h in `runtime_updates_cache.json`, opzionale `?force=true`) di eventuali release GitHub più recenti per i motori installati `llama.cpp`, `Strata` e `Basalt`/`Basalt-RTX40` |
+| `GET` | `/v1/runtimes/updates` | Controllo in sola lettura (cache 24h in `runtime_updates_cache.json`, opzionale `?force=true`) di eventuali release GitHub più recenti per i motori installati `llama.cpp`, `Strata` e `Basalt`/`Basalt-RTX40`. *In lavorazione:* una build di `llama.cpp` ancora senza i file per il sistema in uso non viene proposta |
 
 ### Download Manager & Disk-Safety Gate
 

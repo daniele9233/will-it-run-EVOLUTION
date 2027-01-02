@@ -7,7 +7,7 @@ Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato
 | React (`LocalChat.tsx`, `lib/chat.ts`, `RuntimeUpdateNotice.tsx`) | Selezione del modello, conversazioni, allegati, invio e stop, testo in arrivo in diretta, avviso verde ogni 24 ore se un motore locale ha una nuova release. |
 | Catalogo Rust (`chat/catalog.rs`) | Ricerca dei GGUF e dei pacchetti `.basalt` nella libreria, riconoscimento di visione (`mmproj`, header `BASALTMF`, `Vision.strata`), `*.expert_count` per modelli MoE, somma degli shard multi-parte, discovery semantico automatico di `Strata*` con asset cross-version, livelli e contesto massimo. Esclude i proiettori, i draft separati e i frammenti successivi al primo. |
 | Gestore Rust (`chat/runtime.rs`, `chat/window.rs`, `chat/mod.rs`) | Avvio su richiesta serializzato con `start_lock` e `LoadingGuard`, scelta della finestra, di `--moe-cache-fit --cache-ram 0` sui MoE oversized e dell'accelerazione, `--fit-max-tokens` su Basalt-RTX40, controllo readiness JSON `/health`, cambio modello, arresto dell'intero albero di processi, scarico della VRAM dopo 10 minuti senza uso (protetto da `take_if(\|rt\| rt.ready)` per non interrompere mai un caricamento in corso). |
-| Runtime | `llama-server` (`b13799` CUDA 13.5 + Vulkan), `Basalt-RTX40`, `Strata` (rilevamento automatico versione più recente, es. `v0.2.45` / `0.1.97`) o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
+| Runtime | `llama-server` (CUDA 13.5 + Vulkan: `b13799` nella v0.9.3, `b13909` in lavorazione), `Basalt-RTX40`, `Strata` (rilevamento automatico della versione più recente; provata fino a `v0.2.49` / `0.1.101`) o `qwen4_fast`, uno alla volta, su loopback con porta e credenziale temporanee. |
 | Sidecar Python | Agente con strumenti, memoria automatica, mappa del codice, documenti, browser. |
 
 ## Due strade per una risposta
@@ -25,7 +25,7 @@ In entrambi i casi il messaggio della persona viene salvato subito nella memoria
 
 ### Errori controllati mentre lavora
 
-*In lavorazione: non ancora in un installer.* Quando l'agente cambia un file TypeScript o Rust, Prism usa il compilatore del progetto per vedere che cosa si è rotto anche negli altri file, e lo dice al modello prima che prosegua.
+*In lavorazione: non ancora pubblicato.* Quando l'agente cambia un file TypeScript o Rust, Prism usa il compilatore del progetto per vedere che cosa si è rotto anche negli altri file, e lo dice al modello prima che prosegua.
 
 - **Solo gli errori nuovi.** Quelli che il progetto aveva già non vengono nominati: il modello non si mette a sistemare altro.
 - **Una volta per giro.** Il controllo parte quando tutte le modifiche di quel giro sono fatte, non dopo ognuna. Se dura più di 5 secondi si fa una volta sola, prima della risposta.
