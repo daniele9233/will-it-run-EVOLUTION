@@ -809,6 +809,7 @@ Looking through the project: {name} ||| Cerca nel progetto: {name}
 Running {name} ||| Esegue {name}
 Running a Python program ||| Esegue un programma Python
 Running the tests ||| Esegue i test
+Checking the project for errors ({name}) ||| Controlla gli errori del progetto ({name})
 Updating the list of things to do ||| Aggiorna la lista delle cose da fare
 Using the browser: {name} ||| Usa il browser: {name}
 Searching the web: {name} ||| Cerca sul web: {name}

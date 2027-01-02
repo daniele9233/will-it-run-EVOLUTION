@@ -1,6 +1,6 @@
 # Chat locale di Prism
 
-Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato al 29 dicembre 2026. Per il quadro completo vedi [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Come la chat trova modelli e runtime, prepara il contesto e risponde. Aggiornato al 2 gennaio 2027. Per il quadro completo vedi [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 | Componente | Responsabilità |
 | --- | --- |
@@ -23,6 +23,17 @@ Il modello ritrova tutto ciò che ha fatto prima, non solo le parole della chat:
 
 In entrambi i casi il messaggio della persona viene salvato subito nella memoria del progetto.
 
+### Errori controllati mentre lavora
+
+*In lavorazione: non ancora in un installer.* Quando l'agente cambia un file TypeScript o Rust, Prism usa il compilatore del progetto per vedere che cosa si è rotto anche negli altri file, e lo dice al modello prima che prosegua.
+
+- **Solo gli errori nuovi.** Quelli che il progetto aveva già non vengono nominati: il modello non si mette a sistemare altro.
+- **Una volta per giro.** Il controllo parte quando tutte le modifiche di quel giro sono fatte, non dopo ognuna. Se dura più di 5 secondi si fa una volta sola, prima della risposta.
+- **Messaggi brevi.** Un errore è spiegato una volta; poi restano solo file e righe.
+- **Prima di dire «fatto».** Se restano errori il lavoro torna indietro una volta. Se restano ancora, la risposta lo dice: «Attenzione: dopo le modifiche il controllo del progetto trova …».
+
+Mentre controlla, la riga di attività dice «Controlla gli errori del progetto (TypeScript)» e **Ferma** funziona subito. Non c'è niente da impostare né da installare: se il progetto non ha il suo compilatore, non succede nulla. Dettagli, limiti e misure in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#controllo-degli-errori-dopo-ogni-modifica).
+
 ### Quando Prism si ferma e chiede
 
 | Risposta | Decisione | Quanto vale |
@@ -40,6 +51,7 @@ Una domanda del modello (`ask_user`) usa la stessa sospensione: la risposta arri
 | --- | --- | --- |
 | Testo che si ripete | `lib/repetition.ts` e `lib/rescue.ts`: taglia e fa ripartire, al massimo due volte | `watchdog.py`, stesse regole (casi comuni in `repetition-cases.json`) |
 | Errori o versioni di file che tornano | non serve | `watchdog.py` (`going_round`): prima avvisa il modello, poi ferma il lavoro |
+| Un file riletto senza andare avanti | non serve | `read_file` parte dalla riga chiesta anche se il modello indica pure i caratteri, e dice quando il file è finito |
 | Silenzio | `chat/pulse.rs` chiede a `llama-server` (`/slots`) se sta lavorando | `watchdog.py` (`Pulse`), stessa domanda |
 | Motore congelato | dopo 60 s mentre scrive, 300 s mentre legge, viene chiuso e riacceso | lo stesso; il lavoro riprende dall'ultimo passo (`continue_run`) |
 

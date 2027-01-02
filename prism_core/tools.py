@@ -213,26 +213,24 @@ def _command_timeout(args: dict[str, Any]) -> int:
 _ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 
-def _run_command(
-    tool: str, risk: RiskLevel, command: list[str], workspace: Path, args: dict[str, Any], cancelled: Callable[[], bool], session_id: str,
-) -> ToolExecutionResult:
+def run_to_end(command: list[str], cwd: Path, limit: float, cancelled: Callable[[], bool], env: dict[str, str] | None = None) -> tuple[int | None, str, str, str]:
     """Run a command until it ends, runs out of time or is stopped by the person; never leaves its children behind.
 
+    The exit code (None when stopped), why it was stopped, and what it printed on the two streams.
     Output goes to temporary files: with pipes, a process started in the background would keep the command waiting.
     """
     started = time.perf_counter()
-    limit = _command_timeout(args)
     stopped = ""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(
             command,
-            cwd=str(workspace.resolve()),
+            cwd=str(cwd.resolve()),
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=err,
             creationflags=NO_WINDOW,
             start_new_session=os.name != "nt",
-            env=_ENV,
+            env={**_ENV, **(env or {})},
         )
         while not stopped:
             try:
@@ -255,16 +253,24 @@ def _run_command(
         for stream in (out, err):
             stream.seek(0)
             texts.append(decoded(stream.read(MAX_COMMAND_BYTES))[0].replace("\r\n", "\n"))
+    return None if stopped else proc.returncode, stopped, texts[0], texts[1]
+
+
+def _run_command(
+    tool: str, risk: RiskLevel, command: list[str], workspace: Path, args: dict[str, Any], cancelled: Callable[[], bool], session_id: str,
+) -> ToolExecutionResult:
+    started = time.perf_counter()
+    code, stopped, *texts = run_to_end(command, workspace, _command_timeout(args), cancelled)
     label = "\n[stderr]\n" if tool == "run_python" else "\n"
     combined = (texts[0] + (label + texts[1] if texts[1] else "")).strip()
-    heading = f"ERROR: {stopped}\nOutput fino a quel momento:" if stopped else f"exit code {proc.returncode}"
-    ok = not stopped and proc.returncode == 0
+    heading = f"ERROR: {stopped}\nOutput fino a quel momento:" if stopped else f"exit code {code}"
+    ok = not stopped and code == 0
     return ToolExecutionResult(
         ok=ok,
         tool=tool,
         risk=risk,
         output=long_output.shorten(session_id, f"{heading}\n{combined}", MAX_OUTPUT),
-        exit_code=None if stopped else proc.returncode,
+        exit_code=code,
         test_passed=ok if tool == "run_tests" else None,
         duration_ms=round((time.perf_counter() - started) * 1000, 1),
     )
@@ -1546,15 +1552,21 @@ def execute_workspace_tool(
                 text = decoded(target.read_bytes())[0].replace("\r\n", "\n").replace("\r", "\n")
             offset = max(0, int(args.get("offset") or 0))
             line = int(args.get("line") or 0)
-            if line > 1 and not offset:
+            if line > 0:
                 before = text.removesuffix("\n").split("\n")
                 if line > len(before):
                     raise ValueError(f"'{args.get('path')}' ha {len(before)} righe.")
-                offset = sum(len(row) + 1 for row in before[: line - 1])
+                there = sum(len(row) + 1 for row in before[: line - 1])
+                # Models often give both: the offset repeats the line, is left from an earlier part, or goes on from this one.
+                offset = there if offset == line else max(offset, there)
+            if offset and offset >= len(text):
+                raise ValueError(f"'{args.get('path')}' finisce a {len(text)} caratteri: dopo non c'è altro da leggere.")
             chunk = text[offset : offset + MAX_OUTPUT]
             rest = len(text) - offset - len(chunk)
             if rest > 0:
                 chunk += f"\n... [altri {rest} caratteri: richiama read_file con offset={offset + len(chunk)}]"
+            elif offset:
+                chunk += f"\n... [fine del file: {len(text)} caratteri, non c'è altro da leggere]"
             return ToolExecutionResult(ok=True, tool=t, risk=cls.risk, output=redact_text(chunk), duration_ms=round((time.perf_counter() - t0) * 1000, 1))
 
         if t == "find_code":

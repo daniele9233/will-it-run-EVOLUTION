@@ -22,6 +22,73 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 
 ---
 
+## Percorsi in lavorazione (dopo la v0.9.3, non ancora in un installer)
+
+| Flusso | Componenti |
+| --- | --- |
+| Errori dopo ogni modifica dell'agente | `prism_core/project_check.py` (misura, confronto, messaggi), `agent.py` (`_run_one_tool`, `_check_project`, `_tell_mistakes`, `_left_to_do`), `agent_runs.py` (`checks`, salvato con la richiesta), `tools.py` (`run_to_end`), `lib/activity.ts` (riga di attività). |
+| Lettura di un file a pezzi | `tools.py` (`read_file`): dove comincia se ci sono sia `line` sia `offset`, e dove il file finisce. |
+
+### Controllo degli errori dopo ogni modifica
+
+Un nome cambiato in un file ne può rompere altri. `code_check.py` guarda solo se il file appena scritto si legge; `project_check.py` chiede al **compilatore del progetto** che cosa si è rotto nel resto, e al modello arrivano solo gli errori **in più** rispetto a prima della richiesta.
+
+**Il percorso di una richiesta**
+
+1. **Prima della prima modifica.** `write_file`, `edit_file`, `delete_file` o `restore_file` stanno per toccare un `.ts`, `.tsx`, `.mts`, `.cts` o `.rs`: `before` cerca la configurazione più vicina dentro il progetto (`tsconfig.json`, `Cargo.toml`), esegue il controllo e ricorda gli errori che ci sono già. Limite 40 secondi (`LIMIT_FIRST`). Una configurazione sopra la cartella scelta dalla persona non viene usata.
+2. **Dopo ogni modifica riuscita.** `changed` segna soltanto che quella parte del progetto è da riguardare.
+3. **Finite le modifiche di un giro.** `_tell_mistakes`, all'inizio del giro seguente e prima di chiamare il modello, fa **un solo controllo** (`news`) e aggiunge il testo all'ultimo risultato che il modello deve ancora leggere. Vale anche se l'ultima modifica del giro è fallita o è stata rifiutata.
+4. **Prima della risposta.** `at_the_end` ricontrolla ciò che è ancora da riguardare (limite 120 secondi, `LIMIT_LAST`). Se restano errori in più, `_left_to_do` rimanda indietro il lavoro una volta; se restano ancora, la risposta finisce con «Attenzione: dopo le modifiche il controllo del progetto trova …».
+
+**Quali comandi**
+
+| Linguaggio | Comando | Note |
+| --- | --- | --- |
+| TypeScript | `node <typescript del progetto>/bin/tsc --noEmit --incremental -p <tsconfig>` | Il `typescript` è quello in `node_modules`. Un `tsconfig.json` che elenca solo `references` viene seguito nelle sue parti. La cache sta in `prism-check` nella cartella temporanea del sistema, non nel progetto. |
+| Rust | `cargo check --workspace --offline --message-format=short` | Usa la cartella `target` del progetto, come sempre. |
+
+**Quali errori sono «in più».** Due errori sono lo stesso se coincidono file, codice e messaggio: la riga può essersi spostata. Se lo stesso errore compare una volta in più di prima, quello nuovo è quello su una riga che prima non c'era. Se all'inizio il progetto non si poteva controllare nel suo insieme, contano solo i file modificati in questa richiesta.
+
+**Che cosa legge il modello.** Un errore è spiegato una volta sola (file, righe, codice, messaggio, testo della riga), al massimo 8 tipi nuovi per volta, prima quelli nei file appena modificati. Degli altri restano file e righe: «Anche in: …» oppure «Già spiegati, ancora in: …», fino a 40. Quando la parte vecchia della conversazione viene riassunta (`_make_room`), `forgotten` fa spiegare di nuovo gli errori rimasti. Se non c'è nulla di nuovo Prism tace: il file potrebbe non essere fra quelli controllati, e «tutto bene» sarebbe falso. Lo dice invece quando gli errori segnalati spariscono. Il testo entra solo in coda, quindi la KV-cache resta valida.
+
+**Stato salvato** in `run.checks["TypeScript|<cartella>"]`, quindi sopravvive alla chiusura di Prism:
+
+| Campo | Significato |
+| --- | --- |
+| `before` | Gli errori che c'erano prima della richiesta |
+| `left` | Gli errori in più all'ultimo controllo |
+| `told` | Quelli già spiegati al modello |
+| `due` | `""` già controllato, `"now"` da controllare a fine giro, `"end"` da controllare prima della risposta |
+| `seconds` | Durata dell'ultimo controllo: oltre 5 secondi (`QUICK`) si aspetta la fine del lavoro |
+| `file` | Un file di quella parte, per ritrovare la configurazione |
+| `off` | Al posto di tutto il resto: il controllo è saltato e perché |
+
+**Quando si comporta diversamente**
+
+| Caso | Che cosa succede |
+| --- | --- |
+| Il controllo dura più di 5 secondi | Una volta sola, prima della risposta |
+| Il primo controllo supera i 40 secondi, non parte o non riesce | Si ferma, lo dice una volta al modello e per quella richiesta non si ripete |
+| `run_python`, `powershell`, `git`, `background_task`, o un file che nessun compilatore riconosce (`tsconfig.json`, `package.json`) | Possono cambiare il risultato: si ricontrolla prima della risposta |
+| La persona preme **Ferma** durante il controllo | Il compilatore viene chiuso subito; una modifica non ancora scritta non viene scritta |
+| Manca `node`, `typescript` o `cargo` | Nessun controllo e nessun messaggio; Prism non scarica nulla |
+| Nel progetto ci sono `vue-tsc`, `svelte-check` o `@astrojs/check` | Nessun controllo: `tsc` da solo non capisce quei file |
+| Python e gli altri linguaggi | Non coperti; resta il controllo di sintassi di `code_check.py` |
+
+**Lettura di un file (`read_file`).** I modelli locali indicano spesso sia `line` sia `offset` (152 letture su 410 nelle prove). Vale il punto più avanti fra i due; se i due numeri sono uguali, `offset` ripete la riga e vale la riga. L'ultima parte di un file letto a pezzi finisce con `[fine del file: N caratteri, non c'è altro da leggere]`; chiedere oltre la fine dà un errore con la lunghezza.
+
+**Misure** (2 gennaio 2027, `Qwen3.8-27B IQ3_S-mtp`, finestra 49.152, RTX 4080 SUPER): tre modifiche vere su una copia di `desktop/`, tre volte ciascuna. Riuscito vuol dire nessun errore di `tsc`, 218 test verdi e la forma nuova al posto della vecchia.
+
+| | Riusciti | Secondi per lavoro | Controlli per lavoro | Secondi di controlli | Caratteri dei messaggi |
+| --- | --- | --- | --- | --- | --- |
+| Senza controllo | 7/9 | 106 (123 i riusciti) | 0 | 0 | 0 |
+| Un controllo per modifica (prima versione) | 9/9 | 156 | 19 | 34 | 38.700 |
+| Un controllo per giro, errori spiegati una volta, `read_file` corretto | 9/9 | 107 | 4 | 15 | 2.900 |
+
+La riga senza controllo è di prima della correzione di `read_file`, che aiuta anche lì: non è un confronto alla pari con l'ultima. Nove prove per riga sono poche, e i tempi variano molto (da 72 a 203 secondi nell'ultima).
+
+Test: `prism_core/tests/test_project_check.py` (29, due con `tsc` e `cargo` veri se ci sono) e, per `read_file`, `test_agent_tools_and_reasoning.py`.
+
 ## Percorsi aggiunti nella v0.9.3
 
 | Flusso | Componenti |
@@ -71,14 +138,14 @@ L'applicazione desktop usa un'architettura rigorosamente separata in 3 processi/
 | --- | --- |
 | Una sola memoria, senza scelte | `memory_engine/server.py` (`ENGINE`, `SessionPool`): i database salvati con un altro motore vengono portati a questo al primo uso. L'interfaccia non ha più motori, budget o strategie. |
 | Che cosa ricorda, ed eliminarlo | `storage.py` (`list_projects`, `forget_scope`, tabella `forgotten_chats`, `secure_delete`), rotte `GET /v1/memory/projects` e `DELETE /v1/memory/projects/{scope_id}`, `WorkspaceBody.tsx` (`BrainMemory`). Una scrittura ancora in coda non riporta in vita una memoria eliminata. |
-| Mappa del codice | `prism_core/code_map.py` (`CodeMap`): fino a 3.000 file, riletti solo se cambiati, niente su disco. Strumento agente `find_code`; `read_file` accetta `line`. |
+| Mappa del codice | `prism_core/code_map.py` (`CodeMap`): fino a 3.000 file, riletti solo se cambiati, niente su disco. Strumento agente `find_code`; `read_file` accetta `line`, anche insieme a `offset`. |
 | Grafo del progetto | `GET /v1/memory/graph` unisce i ricordi (id positivi) e i file del codice (id negativi); un file nominato in chat resta un nodo solo. `memory.ts` (`graphEventToAtlas`), `GraphLab.tsx`. |
 | Cambi di idea | `extractor.py` riconosce le scelte nuove dette con parole proprie; `task_state.py` (`keep_settled`) impedisce al modello di annullare una scelta della persona; `types.py` (`ActiveTaskState.up_to_date`) aggiorna le regole che nominavano la scelta vecchia; `system_d_hybrid_bc.py` numera i ricordi (T1, T2…) perché valga il più recente. |
 | Lavori lunghi | `agent.py` (`_make_room`, continuazione delle risposte tagliate) e `file_claims.py`: dettagli nella tabella della sezione 2. |
 | Lavori che sopravvivono alla chiusura | `agent_runs.py` (`RunStore`, tabella nello stesso SQLite) salva la conversazione dell'agente a ogni passo; `agent.py` (`_continue_run`) riprende. Un'azione interrotta a metà viene controllata, non ripetuta. In chat: `lib/chat-turns.ts` e `ChatMessage.tsx`. |
 | Prima il piano | `agent.py` (`_LOOKS`, `_PLAN`): il motore rifiuta ogni strumento che cambia qualcosa, qualunque cosa chieda il modello. Gli strumenti offerti restano gli stessi, quindi la KV-cache resta valida. |
 | Differenze e annulla | `changes.py`: contenuto dei file prima e dopo ogni risposta, accanto a `file_copies.py`. `Watch` confronta il progetto prima e dopo un comando (fino a 3.000 file e 40 MB). Interfaccia: `AnswerWork.tsx`. |
-| Controllo finale | `agent.py` (`_left_to_do`), una volta per richiesta: elenco aperto, test falliti, codice non provato, confronto con la richiesta. |
+| Controllo finale | `agent.py` (`_left_to_do`), una volta per richiesta: elenco aperto, errori in più nel progetto (`project_check.py`), test falliti, codice non provato, confronto con la richiesta. |
 | Comandi in sottofondo | `background.py`; su Windows il Job Object di `guard.rs` li chiude anche se Prism viene chiuso di forza. |
 | Guardia sul modello | `watchdog.py`: `loop_start` trova un testo che si ripete (parole 600 caratteri, codice 6.000), `Pulse` misura il silenzio e chiede a `/slots`, ogni 4 secondi, se llama-server sta lavorando (60 s mentre scrive, 300 s mentre legge), `going_round` conta errori e versioni di file che tornano. Un modello congelato porta `model_stuck`: `chat.ts` lo scarica, lo riaccende e usa `continue_run`. |
 | Guardia nella chat semplice | `pulse.rs` legge la risposta e misura il silenzio; `repetition.ts` applica le stesse regole di `watchdog.py` (casi comuni in `repetition-cases.json`) e `rescue.ts` decide se tagliare, ripartire o fermarsi. |
@@ -142,6 +209,7 @@ I dettagli operativi sono nelle [note della v0.5.1](RELEASE_v0.5.1.md).
 | **CSP WebView** | `default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'` in `desktop/src-tauri/tauri.conf.json`. |
 | **Workspace Confinement** | Tutti i tool agentici (`list_dir`, `read_file`, `write_file`, `edit_file`, `find_code`, `grep`, `run_python`, `run_tests`, …) risolvono i path con `resolve()`. Fuori dalla root del progetto serve il consenso della persona, per cartella e separato fra lettura e scrittura (`outside.py`); vale anche per script e comandi che nominano quei percorsi. I dati di Prism e, in scrittura, le cartelle di sistema restano chiusi. |
 | **Approval Gate Agentico** | I tool sono classificati per rischio (`low` / `medium` / `high`). Il loop si sospende (`status: "approval_required"`) prima di ciò che non si può annullare: eliminare file dell'utente, toccare credenziali o `.git`, PowerShell, git distruttivo o remoto, password e azioni critiche a schermo. Le modifiche ai file del progetto non chiedono conferma perché `file_copies.py` ne salva prima una copia (nella cartella dati di Prism, 30 giorni, max 1 GiB) che `restore_file` ripristina. In Computer Use un'approvazione vale per la stessa finestra o lo stesso sito fino alla fine della richiesta; un sito fuori allowlist si approva una volta per richiesta, mentre domini sensibili, password e azioni critiche chiedono sempre. |
+| **Controllo del progetto (`project_check.py`)** | Esegue il compilatore del progetto senza chiedere, come `run_tests`: `cargo check` avvia anche `build.rs` e le macro del progetto. Nessuna rete (`--offline`) e nessun file nuovo nel progetto, a parte la cartella `target` di `cargo`. La configurazione e il `typescript` si cercano solo dentro la cartella scelta dalla persona; `cargo` è quello installato sul computer. |
 | **Web (`web.py`, `agent.py`)** | La prima ricerca chiede il permesso: sempre, solo per questa richiesta, o no; «Tutto in questa chat» per altre azioni non lo comprende. Si raggiungono solo indirizzi pubblici, controllati a ogni rinvio e usati così come sono stati controllati: mai questo PC o la rete di casa. Il testo delle pagine arriva come dato (`<UNTRUSTED_WEB_PAGE>`), senza le parti nascoste. Dopo aver letto una pagina, un indirizzo che non compare nella conversazione e uno script Python che può usare la rete chiedono conferma. Le verifiche dei siti non vengono aggirate. |
 | **Lavori lunghi (`agent.py`)** | Prima di ogni chiamata `_make_room` misura i token usati: vicino al limite riassume la parte vecchia (stesso prefisso, quindi la KV-cache resta valida) e tiene parola per parola la richiesta e gli ultimi scambi. Una risposta tagliata (`finish_reason: length`) viene continuata; se non si riesce, l'utente è avvisato e «continua» riprende. `file_claims.py` confronta ciò che la risposta dice di aver letto con i file aperti dagli strumenti: se non torna, il modello viene rimandato una volta a leggere, poi la risposta porta un avviso. |
 | **Documenti (`documents.py`)** | `markdown_blocks.py` è l'unico lettore di Markdown per PDF (`pdf_export.py`) e Word (`docx_export.py`, OOXML nativo). `export_pdf` ed `export_docx` accettano `append=true` per scrivere un documento a pezzi; una parte tagliata viene conservata, mai salvata come documento finito. Il nome scritto dall'utente vince su una sua storpiatura del modello (`meant_name`). |
@@ -282,6 +350,7 @@ will-it-run-EVOLUTION/
 │   ├── background.py                      # Comandi che restano accesi (server, compilazioni lunghe)
 │   ├── changes.py                         # File cambiati da ogni risposta: differenze, annulla e rimetti
 │   ├── code_check.py                      # Errori di sintassi trovati appena un file viene scritto
+│   ├── project_check.py                   # Errori in più nel resto del progetto dopo le modifiche di un giro (`tsc`, `cargo check`)
 │   ├── tool_args.py                       # Argomenti degli strumenti scritti male dal modello, corretti prima dell'uso
 │   ├── mcp_client.py                      # Strumenti esterni (MCP) su processo locale o HTTP
 │   ├── document_reader.py                 # Lettura di PDF, Word, Excel e PowerPoint
@@ -353,7 +422,7 @@ will-it-run-EVOLUTION/
     │   │   ├── PixelLogo.tsx              # Logo e disegni a punti
     │   │   └── Navigation.tsx             # Command Palette Ctrl+K
     │   ├── lib/                           # Client IPC, chat, allegati (chat-attachments, media), computerUse, studio3d, cad3d, bench, decoder, backbone, flow, atlas, constellation, nav, i18n, turni e file delle chat (chat-turns, chat-store), attività (activity), ripetizioni (repetition, rescue), errori (errors) + 218 test Vitest (20 file)
-    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 706 stringhe)
+    │   └── locales/                       # it.txt (sorgente) e it.ts (generato, 707 stringhe)
     └── src-tauri/
         ├── tauri.conf.json & Cargo.toml   # Configurazione Tauri 2 (productName: kikkoderiso, v0.9.3)
         ├── icons/icon.ico                 # Icona monocromatica Backbone 3-plate

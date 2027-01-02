@@ -37,6 +37,7 @@ function action(tool: string, target: string): string {
   if (tool === "powershell" || tool === "git") return t("Running {name}", { name: tool === "git" ? `git ${target}`.trim() : target || t("a command") });
   if (tool === "run_python") return t("Running a Python program");
   if (tool === "run_tests") return t("Running the tests");
+  if (tool === "project_check") return t("Checking the project for errors ({name})", { name: target });
   if (tool === "todo") return t("Updating the list of things to do");
   if (tool === "web_search") return t("Searching the web: {name}", { name: target || "…" });
   if (tool === "web_fetch") return t("Reading the page {name}", { name: target || "…" });

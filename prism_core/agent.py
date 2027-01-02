@@ -15,6 +15,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,7 +24,7 @@ from pydantic import BaseModel, Field
 
 from memory_engine.extractor import repair_and_parse_json
 
-from . import asking, blender_headless, bob_engine, changes, code_map, computer_use, documents, environment, file_claims, follow_up, long_output, mcp_client, open_on_pc, outside, pdf_export, permissions, rules, sculta_engine, web
+from . import asking, blender_headless, bob_engine, changes, code_map, computer_use, documents, environment, file_claims, follow_up, long_output, mcp_client, open_on_pc, outside, pdf_export, permissions, project_check, rules, sculta_engine, web
 from .agent_runs import AgentStepTrace, RunStore, _Progress, _SavedAgentRun
 from .agent_stream import completion_error, read_completion
 from .cloud import CloudProviderId, CloudVault
@@ -99,6 +100,7 @@ _JSON_TOOL_RE = re.compile(r'\{[^{}]*"tool"\s*:\s*"([a-z_]+)"[\s\S]*?\}', re.IGN
 _IDLE_WARNING, _IDLE_LIMIT = 3, 6
 # Code that can be tried on this computer, and the tools that try it.
 _CODE = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".java", ".kt", ".c", ".cc", ".cpp", ".cs", ".php", ".rb", ".lua", ".sh", ".ps1", ".sql"})
+_CHANGES_FILE = frozenset({"write_file", "edit_file", "delete_file", "restore_file"})
 _TRIES = frozenset({"run_python", "run_tests", "powershell", "background_task", "browser_navigate", "blender_execute"})
 
 
@@ -552,6 +554,7 @@ class AgentOrchestrator:
         tail = _shorter(tail, max(0.0, limit * 0.8 - room - size(head) - size(run.tools)), run.token_scale)
         run.messages = [*head, *tail]
         run.counted, run.seen, run.rules_given = 0, {}, []  # the text of the files went with the rest
+        project_check.forgotten(run.checks)
         return self._used_tokens(run) < used * 0.9
 
     def _summarise(self, run: _SavedAgentRun, old: list[dict[str, Any]], max_tokens: int) -> str:
@@ -887,7 +890,19 @@ class AgentOrchestrator:
         }
 
     def _run_one_tool(self, run: _SavedAgentRun, name: str, args: dict[str, Any]) -> AgentStepTrace:
+        changes_file = name in _CHANGES_FILE and bool(str(args.get("path") or "").strip())
+        if changes_file:
+            self._check_project(run, project_check.before, str(args["path"]))
+            if run.progress and run.progress.cancelled.is_set():  # stopped during the check: the file stays as it is
+                return AgentStepTrace(step=run.step_index, tool=name, arguments=args, risk="medium", status="error", output="ERROR: interrotto prima della modifica. Il file non è cambiato.")
+            if run.progress:
+                run.progress.update({"stage": "running", "tool": name, "target": target_of(args)})
         trace = self._do_one_tool(run, name, args)
+        if changes_file and trace.status == "executed":
+            with contextlib.suppress(OSError, ValueError):
+                project_check.changed(run.checks, run.workspace.resolve(), outside.target(run.workspace, str(args["path"])))
+        elif name in ("run_python", "powershell", "git", "background_task"):
+            project_check.something_changed(run.checks)
         if name in web.TOOLS or name.startswith("browser_"):
             run.read_web = True
             if web.NEEDS_BROWSER in trace.output and not any(tool["function"]["name"] == "browser_navigate" for tool in run.tools):
@@ -901,6 +916,34 @@ class AgentOrchestrator:
                 else:
                     run.seen.pop(outside.name_of(run.workspace, target), None)
         return trace
+
+    @staticmethod
+    def _check_project(run: _SavedAgentRun, look: Callable[..., str | None], path: str | None = None) -> str:
+        """Ask the project's own compiler what the changes broke. `path`: the file about to change."""
+        def telling(name: str) -> None:
+            if run.progress:
+                run.progress.update({"stage": "running", "tool": "project_check", "target": name})
+
+        root = run.workspace.resolve()
+        written = {outside.name_of(root, outside.target(root, step.saved_file)) for step in run.steps if step.saved_file and step.tool in _CHANGES_FILE}
+        where = []
+        if path is not None:
+            try:
+                where = [outside.target(root, path)]
+            except (OSError, ValueError):
+                return ""
+        return look(run.checks, root, *where, written, run.progress.cancelled.is_set if run.progress else lambda: False, telling) or ""
+
+    def _tell_mistakes(self, run: _SavedAgentRun) -> None:
+        """Before the model goes on, add to the last thing it will read what its latest changes broke."""
+        if not run.checks or run.messages[-1].get("role") != "tool":
+            return
+        started = time.perf_counter()
+        if said := self._check_project(run, project_check.news):
+            run.messages[-1]["content"] += said
+            if run.steps:
+                step = run.steps[-1]
+                run.steps[-1] = step.model_copy(update={"output": step.output + said, "duration_ms": round(step.duration_ms + (time.perf_counter() - started) * 1000, 1)})
 
     @staticmethod
     def _rules_near(run: _SavedAgentRun, trace: AgentStepTrace) -> str:
@@ -1248,6 +1291,9 @@ class AgentOrchestrator:
         while run.step_index < run.max_steps:
             if run.progress and run.progress.cancelled.is_set():
                 return AgentRunResponse(run_id=run.run_id, status="cancelled", steps=run.steps)
+            self._tell_mistakes(run)
+            if run.progress and run.progress.cancelled.is_set():
+                return AgentRunResponse(run_id=run.run_id, status="cancelled", steps=run.steps)
             if run.progress:
                 run.progress.update({"text": "", "tokens": None, "tool": None})
             run.step_index += 1
@@ -1388,7 +1434,10 @@ class AgentOrchestrator:
                         + run.user_request.rsplit("[USER_QUERY]\n", 1)[-1].strip()
                     )})
                     continue
-                left = self._left_to_do(run) if not incomplete and not run.checked else ""
+                broken = self._check_project(run, project_check.at_the_end) if not incomplete and not run.plan else ""
+                if run.progress and run.progress.cancelled.is_set():
+                    return AgentRunResponse(run_id=run.run_id, status="cancelled", steps=run.steps, answer=clean_answer)
+                left = self._left_to_do(run, broken) if not incomplete and not run.checked else ""
                 if left:
                     run.checked, run.partial = True, ""
                     run.messages.append(_said(content, reply))
@@ -1401,6 +1450,8 @@ class AgentOrchestrator:
                     final_answer = final_answer.strip()
                 if unread:
                     final_answer += f"\n\nAttenzione: la risposta parla di {', '.join(unread)} senza averne letto il codice. Quello che ne dice va verificato."
+                if broken:
+                    final_answer += f"\n\nAttenzione: dopo le modifiche il controllo del progetto trova {broken}"
                 for path, left in run.unfinished.items():
                     if _file_mark(path) == left:
                         final_answer += (
@@ -1484,7 +1535,7 @@ class AgentOrchestrator:
         )
 
     @staticmethod
-    def _left_to_do(run: _SavedAgentRun) -> str:
+    def _left_to_do(run: _SavedAgentRun, broken: str = "") -> str:
         """Why the work does not look finished, in words for the model. Empty when it does."""
         if run.plan:
             return ""
@@ -1492,6 +1543,8 @@ class AgentOrchestrator:
         waiting = [item["text"] for item in run.todo if not item["done"]]
         if waiting:
             reasons.append(f"Nel tuo elenco restano da fare: {'; '.join(waiting)}. Falli adesso e aggiorna l'elenco con todo; se uno non serve più, spiega perché.")
+        if broken:
+            reasons.append(f"Dopo le tue modifiche il controllo del progetto trova {broken}\nCorreggi adesso; se qualcosa non dipende dal tuo lavoro, dillo chiaramente.")
         untried: list[str] = []
         for step in reversed(run.steps):
             if step.tool in _TRIES and step.status in ("executed", "error"):
@@ -1504,6 +1557,8 @@ class AgentOrchestrator:
         if untried and any(tool["function"]["name"] == "run_python" for tool in run.tools):
             reasons.append(f"Non hai ancora provato quello che hai scritto in {', '.join(reversed(untried))}. Eseguilo adesso con run_tests, run_python o powershell "
                            "e correggi gli errori; se qui non si può provare, dillo nella risposta.")
+            if clean := project_check.clean(run.checks):
+                reasons.append(f"Il progetto è già controllato con {' e '.join(clean)} dopo l'ultima modifica, senza errori in più: non rilanciare il compilatore, prova che cosa fa il codice.")
         touched = {str(s.arguments.get("path")) for s in run.steps if s.tool in ("write_file", "edit_file") and s.status == "executed"}
         if not reasons and (len(touched) > 1 or any(s.tool == "edit_file" and s.status == "executed" for s in run.steps)):
             reasons.append("Prima di concludere rileggi la richiesta parola per parola e confrontala con quello che hai scritto nei file: ogni numero, nome e punto "

@@ -97,7 +97,7 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`82` rotte), [`pr
 | `POST` | `/v1/agent/message/{progress_id}` | Consegna un messaggio all'agente mentre lavora: lo legge al passo successivo |
 | `GET` | `/v1/agent/unfinished?session_id=` | Lavori non finiti di una chat (fermati, interrotti o in attesa di conferma) |
 | `DELETE` | `/v1/agent/unfinished?session_id=` | Scarta i lavori non finiti di una chat; con `forget=true` cancella anche quelli finiti e gli output salvati |
-| `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata; che cosa sta facendo (`stage`, `target`, `read`), secondi di silenzio (`quiet`) e ripetizioni tagliate (`loops`). Con `?since=N` anche gli ultimi token con le loro probabilità (`trace`, `traced`) |
+| `GET` | `/v1/agent/progress/{progress_id}` | Testo parziale, passi eseguiti e velocità misurata; che cosa sta facendo (`stage`, `tool`, `target`, `read`; con `tool: "project_check"` controlla gli errori e `target` è `TypeScript` o `Rust`), secondi di silenzio (`quiet`) e ripetizioni tagliate (`loops`). Con `?since=N` anche gli ultimi token con le loro probabilità (`trace`, `traced`) |
 | `POST` | `/v1/agent/cancel/{progress_id}` | Interrompe il turno attivo; ciò che è stato fatto resta salvato e si può riprendere |
 | `GET` | `/v1/agent/changes/{change_id}?session_id=` | File cambiati da una risposta, con le differenze riga per riga |
 | `POST` | `/v1/agent/changes/{change_id}` | Annulla quelle modifiche, o le rimette (`back: true`); `skipped` elenca i file cambiati dopo, lasciati stare |
@@ -123,6 +123,20 @@ Definiti in [`prism_core/routes.py`](../prism_core/routes.py) (`82` rotte), [`pr
 | 3D | `blender_scene_info`, `blender_execute`, `bob_spec`, `bob_eval`, `sculta_spec`, `sculta_eval`, `photoreal_3d_build` |
 | Browser | `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_scroll`, `browser_extract`, `browser_screenshot` |
 | Desktop | `desktop_list_windows`, `desktop_snapshot`, `desktop_focus_window`, `desktop_click`, `desktop_type`, `desktop_hotkey`, `desktop_screenshot` |
+
+**Da dove legge `read_file`.** Una parte è lunga al massimo 12.000 caratteri.
+
+| Argomenti | Da dove comincia |
+| :--- | :--- |
+| nessuno | Dall'inizio |
+| `line` | Da quella riga (la prima è 1); oltre l'ultima dà un errore con il numero di righe |
+| `offset` | Da quel carattere; oltre la fine dà un errore con la lunghezza del file |
+| `line` e `offset` uguali | Dalla riga: il modello ha scritto due volte lo stesso numero |
+| `line` e `offset` diversi | Dal punto più avanti fra i due |
+
+Se il file continua, la parte finisce con `[altri N caratteri: richiama read_file con offset=M]`; l'ultima parte di un file letto a pezzi finisce con `[fine del file: N caratteri, non c'è altro da leggere]`.
+
+**Controllo del progetto.** Non è uno strumento che il modello può chiamare: parte da solo dopo le modifiche a `.ts`, `.tsx`, `.mts`, `.cts` e `.rs`. Il suo testo si trova in coda a `output` dell'ultimo passo del giro (`CONTROLLO TypeScript: 3 errori in più rispetto a prima delle tue modifiche.` e l'elenco) e il tempo è compreso in `duration_ms` di quel passo. Se alla fine restano errori, `answer` termina con `Attenzione: dopo le modifiche il controllo del progetto trova …`. Nessuna rotta e nessun campo nuovo. Funzionamento in [`ARCHITECTURE.md`](ARCHITECTURE.md#controllo-degli-errori-dopo-ogni-modifica).
 
 ### Blender MCP Universale & Headless + Visual Review
 

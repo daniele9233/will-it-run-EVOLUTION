@@ -103,6 +103,7 @@ export const it: Record<string, string> = {
   "Chat history": "Cronologia chat",
   "Chat without a project": "Chat senza progetto",
   "Chats without a project": "Chat senza progetto",
+  "Checking the project for errors ({name})": "Controlla gli errori del progetto ({name})",
   "Choice": "Scelta",
   "Choose a model to download": "Scegli un modello da scaricare",
   "Choose a photo or video.": "Scegli una foto o un video.",

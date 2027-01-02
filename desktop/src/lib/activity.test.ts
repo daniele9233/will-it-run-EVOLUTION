@@ -26,6 +26,7 @@ describe("what the model is doing", () => {
   it("names the action and the file", () => {
     expect(view({ stage: "calling", tool: "write_file", target: "sito/index.html" }).label).toBe("Scrive sito/index.html");
     expect(view({ stage: "running", tool: "powershell", target: "npm test" }).label).toBe("Esegue npm test");
+    expect(view({ stage: "running", tool: "project_check", target: "TypeScript" }).label).toBe("Controlla gli errori del progetto (TypeScript)");
     expect(view({ stage: "running", tool: "mcp__meteo__oggi" }).label).toBe("Usa mcp__meteo__oggi");
     expect(view({ stage: "calling", tool: "read_file" }).label).toBe("Legge un file");
   });

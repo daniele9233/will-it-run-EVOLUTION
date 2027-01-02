@@ -127,6 +127,7 @@ class _SavedAgentRun:
         self.todo: list[dict[str, Any]] = []  # the parts of the work as the model listed them: text, done
         self.plan = False  # look at everything, change nothing, answer with a plan
         self.checked = False  # already asked once to finish or try its work before answering
+        self.checks: dict[str, Any] = {}  # the mistakes the project had before this request (`project_check.py`)
         self.inbox: list[str] = []  # what the person wrote while it was working, still to read
         self.additions: list[str] = []  # the same, once read
         self.answered: list[str] = []  # the questions of this request and what the person answered
@@ -222,7 +223,7 @@ class _SavedAgentRun:
 _PLAIN = (
     "run_id", "session_id", "project_key", "messages", "tools", "pending_call", "step_index", "max_steps", "include_blender", "visual_review", "vision_capable",
     "user_request", "failed_test_detail", "edited_after_fail", "prompt_tokens", "completion_tokens", "cost_usd", "last_scene_path", "last_preview_data_url",
-    "right_names", "sent_back", "deletions", "partial", "parts", "stalls", "visual_review_passes", "created_at", "inbox", "additions", "answered", "halted", "todo", "checked", "changes_id", "plan", "context", "seen", "rules_given", "local", "no_web", "read_web",
+    "right_names", "sent_back", "deletions", "partial", "parts", "stalls", "visual_review_passes", "created_at", "inbox", "additions", "answered", "halted", "todo", "checked", "changes_id", "plan", "context", "seen", "rules_given", "local", "no_web", "read_web", "checks",
 )
 
 

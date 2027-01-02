@@ -1,10 +1,12 @@
 # Prism — passaggio di consegne
 
-Aggiornato il 29 dicembre 2026. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
+Aggiornato il 2 gennaio 2027. Sorgenti dell'interfaccia in `desktop`, parte nativa in `desktop/src-tauri`, motore Python in `memory_engine` e `prism_core`. Controllare `git status --short` prima di preparare un commit.
 
-## Stato al 29 dicembre 2026
+## Stato al 2 gennaio 2027
 
-Versione attuale: **v0.9.3** ([note](docs/RELEASE_v0.9.3.md), [changelog](CHANGELOG.md)), sul ramo principale `main`: **cache dinamica expert MoE** in `llama.cpp` (`--moe-cache-fit --cache-ram 0`, badge `MoE Cache`) + aggiornamento a **`llama-server b13799`** (CUDA 13.5 + Vulkan), **discovery semantico automatico per Strata Engine** con condivisione cross-version di `nemochonk-assets` e supporto **`Strata v0.2.45`** (`engine 0.1.97`), **fix context-overflow HTTP 400 su Basalt-RTX40** (`--fit-max-tokens` + retry difensivo), **controllo automatico ogni 24 ore in sola lettura** (`prism_core/runtime_updates.py` + `GET /v1/runtimes/updates` + `RuntimeUpdateNotice.tsx`) con avviso verde discreto per aggiornamenti di `llama.cpp`, `Strata` e `Basalt`, e audit completo dei 4 connettori API Frontiera + classifica canonica Benchmark v3.0.0 su 5 modelli (160/160 prove). Su GitHub sono pubblicate le release fino a `v0.9.3`. L'obiettivo di roadmap resta portare l'agente al livello di Claude Code e opencode.
+**In lavorazione, dopo la v0.9.3 e non ancora in un installer:** prima parte della fase 3 dell'agente, cioè il controllo degli errori dopo ogni modifica (`prism_core/project_check.py`) e `read_file` che parte dalla riga chiesta e dice dove il file finisce. Il numero di versione non è cambiato. Funzionamento, limiti e misure in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#controllo-degli-errori-dopo-ogni-modifica).
+
+Versione pubblicata: **v0.9.3** ([note](docs/RELEASE_v0.9.3.md), [changelog](CHANGELOG.md)), sul ramo principale `main`: **cache dinamica expert MoE** in `llama.cpp` (`--moe-cache-fit --cache-ram 0`, badge `MoE Cache`) + aggiornamento a **`llama-server b13799`** (CUDA 13.5 + Vulkan), **discovery semantico automatico per Strata Engine** con condivisione cross-version di `nemochonk-assets` e supporto **`Strata v0.2.45`** (`engine 0.1.97`), **fix context-overflow HTTP 400 su Basalt-RTX40** (`--fit-max-tokens` + retry difensivo), **controllo automatico ogni 24 ore in sola lettura** (`prism_core/runtime_updates.py` + `GET /v1/runtimes/updates` + `RuntimeUpdateNotice.tsx`) con avviso verde discreto per aggiornamenti di `llama.cpp`, `Strata` e `Basalt`, e audit completo dei 4 connettori API Frontiera + classifica canonica Benchmark v3.0.0 su 5 modelli (160/160 prove). Su GitHub sono pubblicate le release fino a `v0.9.3`. L'obiettivo di roadmap resta portare l'agente al livello di Claude Code e opencode.
 
 | Area | Che cosa c'è adesso |
 | --- | --- |
@@ -12,6 +14,7 @@ Versione attuale: **v0.9.3** ([note](docs/RELEASE_v0.9.3.md), [changelog](CHANGE
 | Runtime, MoE Cache & Avvisi 24h | `llama-server b13799` (CUDA 13.5 + Vulkan) con **`--moe-cache-fit --cache-ram 0`** automatico sui MoE GGUF più grandi della VRAM (+ fallback retrocompatibile e somma multi-shard), **Basalt-RTX40** (`.basalt`, DFlash2, `--kv int8`, `--fit-max-tokens`, `--ple-io direct|ram`, `--vision dynamic`), **Strata Engine** rilevato dinamicamente per versione semantica (`Strata v0.2.45` / `0.1.97` + `DMTP-5` + condivisione cross-version `nemochonk-assets` + `Vision.strata` su CPU a 0 VRAM extra) e `qwen4_fast`. Controllo automatico ogni 24 ore in sola lettura (`runtime_updates.py` + `RuntimeUpdateNotice.tsx`) con avviso verde discreto se `llama.cpp`, `Strata` o `Basalt` pubblicano una nuova release. Avvio serializzato (`start_lock` + `LoadingGuard`) e auto-unload protetto da `take_if(|rt| rt.ready)`. |
 | Memoria | Una sola, automatica, per progetto. Capisce i cambi di idea detti con parole proprie; una frase del modello non sostituisce mai una scelta della persona. Unico comando: **Elimina memoria**. |
 | Agente in ogni chat | Con un modello locale gli strumenti ci sono sempre, web e app compresi (`web.py`, `open_on_pc.py`). Il lavoro resta noto da un messaggio all'altro (`follow_up.py`, `agent_history`), gli output lunghi si possono riaprire (`long_output.py`) e le regole del progetto comprendono `CLAUDE.md` e le sottocartelle (`rules.py`). |
+| Errori dopo le modifiche *(non ancora in un installer)* | Quando cambia file TypeScript o Rust, l'agente viene a sapere alla fine di ogni giro che cosa si è rotto in più in tutto il progetto, detto dal compilatore del progetto (`project_check.py`). Ogni errore è spiegato una volta. Se alla fine ne restano, il lavoro torna indietro una volta e poi la risposta lo dice. |
 | Permessi e domande | Un sì può valere per sempre per un solo comando, cartella o strumento, in un solo progetto (`permissions.py`, elenco in **Impostazioni**). I file fuori dal progetto si raggiungono con il consenso (`outside.py`). Il modello può fare domande a scelta (`asking.py`) e apre le guide dalla descrizione (`workspace_skills.py`). |
 | Codice | Mappa di file, funzioni e usi (`code_map.py`), usata dall'agente con `find_code` e mostrata nel **Grafo**. |
 | Lavori lunghi | Riassunto della parte vecchia quando il contesto si riempie, risposte tagliate continuate, copie dei file prima di ogni modifica. Il lavoro sopravvive alla chiusura di Prism e riprende da dove era (`agent_runs.py`); un avviso di sistema dice quando finisce o aspetta (`notify.rs`). |
@@ -33,6 +36,22 @@ Versione attuale: **v0.9.3** ([note](docs/RELEASE_v0.9.3.md), [changelog](CHANGE
 L'installer creato in locale finisce in `release/installer/`, fuori dal repository; lo stesso file è nella release su GitHub.
 
 Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`, `desktop/src-tauri/tauri.conf.json`, `Cargo.toml` e `Cargo.lock`. Un test (`installer/tests/`) controlla che siano uguali fra loro e nei documenti.
+
+### Verifiche del 2 gennaio (controllo degli errori, in lavorazione)
+
+- **Test automatici:** **1030 test Python**, **218 Vitest** (20 file) e **52 Rust** superati; TypeScript ed ESLint senza errori.
+- **Tre modifiche vere su una copia di `desktop/`, tre volte ciascuna** (`Qwen3.8-27B IQ3_S-mtp`, finestra 49.152, RTX 4080 SUPER 16 GB), controllate sui file prodotti: nessun errore di `tsc`, 218 test verdi, forma nuova al posto della vecchia.
+
+  | Lavoro | Senza controllo | Prima versione | Versione attuale |
+  | --- | --- | --- | --- |
+  | `Workspace.go` riceve un oggetto (9 file) | 2/3 · 9 (fallito), 81, 74 s | 3/3 · 168, 147, 172 s | 3/3 · 203, 75, 74 s |
+  | `ChatMetrics.timings` (7 file) | 3/3 · 149, 117, 287 s | 3/3 · 157, 149, 178 s | 3/3 · 122, 117, 144 s |
+  | `StoredMessage.stopped` diventa un oggetto (5 file) | 2/3 · 80 (fallito), 95, 61 s | 3/3 · 118, 157, 156 s | 3/3 · 72, 76, 84 s |
+
+- **Che cosa ha corretto la versione attuale:** la prima controllava dopo ogni singola modifica (19 controlli e 38.700 caratteri di messaggi per lavoro); ora controlla una volta per giro e non ripete gli errori già spiegati (4 controlli, 2.900 caratteri).
+- **I due falliti senza controllo:** in uno il modello ha cambiato una riga, ha lasciato 23 errori negli altri file e ha risposto «Fatto» con tutti i test verdi; nell'altro ha riletto 27 volte la fine di un file, perché `read_file` ignorava la riga quando il modello dava anche i caratteri. Lo stesso difetto ha fatto fallire una prova intermedia con il controllo attivo (100 passi senza una modifica): è da lì che è stato trovato e corretto.
+- **Da sapere sui numeri:** il giro senza controllo non è stato rifatto dopo la correzione di `read_file`, quindi il vantaggio vero può essere più piccolo. Su sei lavori più piccoli il controllo non cambiava gli errori finali: zero con e senza.
+- **Non provato:** la nuova frase nella riga di attività nell'app aperta (c'è solo il test), Rust con un modello vero, macOS.
 
 ### Verifiche del 29 dicembre (v0.9.3)
 
@@ -86,6 +105,9 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 
 ### Limiti noti
 
+- **Il controllo degli errori copre solo TypeScript e Rust.** Python ha bisogno di `ruff`, che oggi Prism non include; con Vue, Svelte e Astro il controllo non parte. Serve il compilatore del progetto già installato (`node_modules`, `cargo`): Prism non scarica nulla.
+- **Dopo un riassunto della conversazione il modello può rileggere gli stessi file e sbagliare modifiche scritte a memoria.** È successo in una prova su nove: 203 secondi invece di circa 75, ma lavoro riuscito.
+
 - `Qwen4-35B-A3B-ngram` a volte risponde sul codice senza aprire i file (2 volte su 4 nelle prove, con errori). Prism lo segnala con un avviso, ma non lo impedisce. Nei progetti è anche più lento: oltre 20 secondi per risposte brevi.
 - **Una finestra scelta a mano può ancora rallentare molto.** Qwen3.8-27B a 128K su 16 GiB non sta tutto sulla scheda (11 token al secondo con la v0.8.0). L'avviso sullo spill non è comparso in tre messaggi di prova. **Automatica** lo evita.
 - MTP si riconosce solo dal nome del file (`-mtp`), e la finestra automatica con una scheda AMD, Intel o un Mac non è mai stata provata.
@@ -102,10 +124,11 @@ Il numero di versione sta in `desktop/package.json`, `desktop/package-lock.json`
 
 ### Prossimi passi proposti
 
-1. Agente, fase 3: aiutanti con un contesto separato, uno alla volta, e controllo degli errori dopo ogni modifica.
-2. Provare l'installer su un PC senza nulla di installato.
-3. Firmare l'installer.
-4. Prima prova su un Mac.
+1. Nuovo installer con il controllo degli errori e la correzione di `read_file`: l'app installata non li ha ancora.
+2. Agente, resto della fase 3: aiutanti con un contesto separato, uno alla volta. Da decidere se includere `ruff` per controllare anche Python.
+3. Provare l'installer su un PC senza nulla di installato.
+4. Firmare l'installer.
+5. Prima prova su un Mac.
 
 ---
 

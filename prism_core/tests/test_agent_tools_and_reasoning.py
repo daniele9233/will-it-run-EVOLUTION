@@ -76,12 +76,35 @@ def test_model_can_page_through_a_long_file_without_losing_text(tmp_path: Path, 
             return _call("read_file", {"path": "big.py"})
         text = messages[-1]["content"]
         notice = re.search(r"\n\.\.\. \[altri \d+ caratteri: richiama read_file con offset=(\d+)\]$", text)
-        seen.append(text[: notice.start()] if notice else text)
+        seen.append(text[: notice.start()] if notice else text.split("\n... [fine del file")[0])
         return _call("read_file", {"path": "big.py", "offset": int(notice.group(1))}) if notice else _answer("fatto")
 
     _scripted(monkeypatch, reply)
     assert _turn(_orchestrator(tmp_path), ws).answer == "fatto"
     assert "".join(seen) == source
+
+
+def test_a_line_and_an_offset_together_start_where_the_model_means(ws: Path) -> None:
+    (ws / "a.txt").write_text("".join(f"riga {n:04d}\n" for n in range(1, 3001)), encoding="utf-8")  # 10 characters each
+    start = lambda **where: execute_workspace_tool("read_file", {"path": "a.txt", **where}, workspace=ws).output[:9]  # noqa: E731
+    assert start(line=287, offset=287) == "riga 0287", "i caratteri sono solo la stessa riga detta due volte"
+    assert start(line=1, offset=1) == "riga 0001"
+    assert start(line=1380, offset=1200) == "riga 1380", "i caratteri vengono da una parte già letta"
+    assert start(line=287, offset=14860) == "riga 1487", "continua da dove la parte di prima è finita"
+    assert start(line=287) == "riga 0287" and start(offset=2860) == "riga 0287"
+
+
+def test_the_end_of_a_file_is_told(ws: Path) -> None:
+    (ws / "a.txt").write_text("x" * 100, encoding="utf-8")
+    read = lambda **where: execute_workspace_tool("read_file", {"path": "a.txt", **where}, workspace=ws)  # noqa: E731
+    assert read().output == "x" * 100, "letto tutto in una volta: niente da aggiungere"
+    last = read(offset=90)
+    assert last.ok and last.output.startswith("x" * 10 + "\n") and "fine del file" in last.output and "100 caratteri" in last.output
+    for after in (100, 5000):
+        beyond = read(offset=after)
+        assert not beyond.ok and "finisce a 100 caratteri" in beyond.output
+    (ws / "vuoto.txt").write_text("", encoding="utf-8")
+    assert execute_workspace_tool("read_file", {"path": "vuoto.txt"}, workspace=ws).ok
 
 
 def test_cut_command_output_always_tells_the_model(tmp_path: Path, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
